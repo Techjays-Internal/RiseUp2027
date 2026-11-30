@@ -1,0 +1,93 @@
+# Legacy Migration Agent (LMA)
+
+Reverse-engineers multi-repo legacy PHP / .NET systems into a knowledge graph and migrates
+them to FastAPI + React. Project rules and architecture: `CLAUDE.md`. Research brief:
+`docs/research-brief.md`. Week 1 plan and status: `docs/week1-plan.md`.
+
+**Week 1 submission (framework, use case + architecture, what works, latency/guardrail
+lessons): [`docs/submission.md`](docs/submission.md).** Decision log:
+[`DECISIONS.md`](DECISIONS.md). Evidence of real runs: `docs/evidence/`.
+
+## The problem
+
+**Who it's for:** migration engineers and tech leads who inherit a legacy system: several PHP or .NET repos,
+100k+ lines each, few docs, and the original authors gone.
+
+**The task:** answer questions such as "what touches the `orders` table across all repos?",
+"trace checkout end to end", or "why is this report slow and how would we fix it?".
+- The answers must be **correct and checkable**, across repos and languages.
+- They come before any migration, so that no feature or business rule is lost.
+
+**Done means:**
+- the answer matches hand-written ground truth (`*/EXPECTED.md`);
+- every line cites `repo/path:Lx-Ly` from evidence the tools actually returned;
+- the agent says **"unknown"** when static analysis can't decide (a function name built at runtime), instead of guessing.
+
+**Why an agent and not a single LLM call:**
+- The codebase doesn't fit in one prompt, and one call can't prove its claims.
+- The path to an answer depends on what the code reveals. For example, checkout → `place_order` → an HTTP call → another repo's
+  endpoint → the `invoices` table is 5 tool calls, each chosen from the previous result.
+- Sometimes the right move is to stop and report a dynamic call as unresolvable.
+
+**How it works:**
+- Parsers build a knowledge graph (Neo4j).
+- A LangGraph workflow runs `planner → cartographer → contract → answerer`.
+- The answerer is an agent that uses only 5 read-only MCP tools.
+- Code checks every citation, and an answer that fails gets one retry.
+
+The diagram and the framework rationale are in `docs/submission.md` §2–3.
+
+## Run the evals
+
+```bash
+uv run lma eval                    # golden set: 13 cases (demo + osCommerce + eShop), ~6 min
+uv run lma eval --only demo        # one project, a tag (unknown, guardrail, real...) or a case id
+```
+- Each case runs through the full workflow.
+- Code-based checks score the answer: required facts, required citations, forbidden text
+  (leaked secrets, invented targets), "unknown" where expected, and the citation verdict.
+- The same checks also score a **no-agent baseline**, the deterministic graph briefing alone, to show what the agent adds.
+- Cases: `lma/evals/golden.yaml`.
+- The scorer's own tests run offline: `pytest tests/unit/test_golden_eval.py`.
+- Committed results: `docs/evidence/evals/`.
+
+## Quick start
+
+```bash
+make install              # uv sync (Python 3.12, .venv)
+make up                   # Neo4j :7474/:7687, Postgres+pgvector :5433 (passwords in .env)
+make verify               # ruff + mypy --strict + pytest (unit)
+make test-int             # integration tests (Neo4j, Postgres, Roslyn image if built)
+```
+
+## Demo (synthetic 3-repo legacy system, `demo-targets/`)
+
+The agent runs on your local **Claude Code login**: no `ANTHROPIC_API_KEY` is needed, and
+it must not be set in `.env` or the shell (`make demo` strips it).
+
+```bash
+uv run lma doctor         # Neo4j + project loaded, Claude Code login, Postgres
+make demo                 # ingest + 4 questions through the LangGraph workflow (~70 s)
+make demo ARGS=--no-llm   # the deterministic part only (ingest, counts, links)
+uv run lma ask -p demo "Why is the monthly revenue report slow and how would you optimize it?"
+uv run lma tool -p demo analyze_report '{"report_name": "monthly revenue"}'   # no model
+```
+
+Live script with timings and fallbacks: `docs/demo-script.md`. Ground truth:
+`demo-targets/EXPECTED.md`. The older acme walkthrough (`tests/fixtures/acme`, API-key
+gateway) is in `docs/demo-runbook.md`.
+
+## Real legacy repos (fetched read-only into `workspaces/`, never committed)
+
+```bash
+uv run lma fetch real-targets/oscommerce && uv run lma ingest real-targets/oscommerce   # PHP, 702 files
+make roslyn                                  # build the .NET sidecar image once (offline, read-only mount)
+uv run lma fetch real-targets/eshop-legacy && uv run lma ingest real-targets/eshop-legacy   # .NET, 113 files
+uv run lma ask -p oscommerce "What touches the orders table, across all repos?"
+```
+
+Results, timings and fixes: `docs/real-repo-run.md`. Ground truth: `real-targets/*/EXPECTED.md`.
+
+Other commands: `lma fetch <dir>`, `lma ingest <dir>`, `lma links -p <project>`, `lma trace -p <project> <entry>`,
+`lma mcp -p <project> [--demo]` (registered in `.mcp.json` as `lma-acme` and `lma-demo`, so
+Claude Code can query the graph), `lma tool -p <project> <tool> '<json>'`.
