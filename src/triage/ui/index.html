@@ -1,0 +1,604 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Harborline Triage Console</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230e6a6a'/%3E%3Cpath d='M7 11h18v12H7z M7 11l9 7 9-7' fill='none' stroke='white' stroke-width='2.2' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: sticky top bar with two tabs. Flow = inbox list | mail | pipeline (three columns,
+   stacking on narrow screens). Accuracy = run toolbar, summary tiles, field bars + mail grid. */
+:root {
+  --bg: #f4f6f8;
+  --surface: #ffffff;
+  --surface-2: #eef1f5;
+  --line: #dce2ea;
+  --ink: #15202b;
+  --ink-2: #4a5765;
+  --ink-3: #737f8d;
+  --accent: #0e6a6a;
+  --accent-ink: #ffffff;
+  --accent-soft: #e2f0ef;
+  --ok: #1d7a4b;
+  --ok-soft: #e3f3ea;
+  --bad: #b8392f;
+  --bad-soft: #fbe8e6;
+  --warn: #8e6210;
+  --warn-soft: #fbf0d9;
+  --track: #e6eaf0;
+  --font: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", Consolas, ui-monospace, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e1319; --surface: #151c24; --surface-2: #1b242e; --line: #2a3541;
+    --ink: #e5eaf0; --ink-2: #aab5c1; --ink-3: #7e8a97;
+    --accent: #3db1a8; --accent-ink: #062120; --accent-soft: #11302e;
+    --ok: #4ec38b; --ok-soft: #12301f; --bad: #ff7b6f; --bad-soft: #3a1815;
+    --warn: #e2b14c; --warn-soft: #33270d; --track: #24303c;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e1319; --surface: #151c24; --surface-2: #1b242e; --line: #2a3541;
+  --ink: #e5eaf0; --ink-2: #aab5c1; --ink-3: #7e8a97;
+  --accent: #3db1a8; --accent-ink: #062120; --accent-soft: #11302e;
+  --ok: #4ec38b; --ok-soft: #12301f; --bad: #ff7b6f; --bad-soft: #3a1815;
+  --warn: #e2b14c; --warn-soft: #33270d; --track: #24303c;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 14px/1.5 var(--font); }
+button, input, select, textarea { font: inherit; color: inherit; }
+code, .mono { font-family: var(--mono); font-size: 12.5px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* top bar */
+.top {
+  position: sticky; top: 0; z-index: 5; background: var(--surface); border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; gap: 20px; flex-wrap: wrap;
+  padding: 10px max(16px, env(safe-area-inset-right, 0px)) 10px max(16px, env(safe-area-inset-left, 0px));
+}
+.brand { font-weight: 600; font-size: 15px; white-space: nowrap; }
+.brand span { color: var(--ink-3); font-weight: 400; }
+.tabs { display: flex; gap: 4px; }
+.tab {
+  background: none; border: 0; padding: 6px 12px; border-radius: 6px; cursor: pointer; color: var(--ink-2); font-weight: 500;
+}
+.tab[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); }
+.chips { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { font: 12px var(--mono); padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink-2); background: var(--surface-2); white-space: nowrap; }
+
+main { padding: 16px max(16px, env(safe-area-inset-right, 0px)) 40px max(16px, env(safe-area-inset-left, 0px)); max-width: 1480px; margin: 0 auto; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+.panel-h { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.panel-h h2 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-2); font-weight: 600; }
+.muted { color: var(--ink-3); }
+.small { font-size: 12.5px; }
+
+/* flow screen */
+.flow { display: grid; grid-template-columns: 290px minmax(0, 1fr) minmax(0, 440px); gap: 16px; align-items: start; }
+@media (max-width: 1180px) { .flow { grid-template-columns: 260px minmax(0, 1fr); } .pipeline { grid-column: 1 / -1; } }
+@media (max-width: 760px) { .flow { grid-template-columns: minmax(0, 1fr); } }
+
+.inbox ul { list-style: none; margin: 0; padding: 6px; max-height: calc(100vh - 160px); overflow: auto; }
+.inbox li + li { margin-top: 2px; }
+.mail-btn {
+  width: 100%; text-align: left; background: none; border: 0; border-radius: 8px; padding: 9px 10px; cursor: pointer;
+  display: grid; gap: 1px;
+}
+.mail-btn:hover { background: var(--surface-2); }
+.mail-btn[aria-current="true"] { background: var(--accent-soft); }
+.mail-btn .who { font-weight: 600; display: flex; justify-content: space-between; gap: 8px; }
+.mail-btn .who time { font-weight: 400; color: var(--ink-3); font-size: 12px; white-space: nowrap; }
+.mail-btn .subj { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-btn .trap { color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.mail { padding: 18px 20px 22px; display: grid; gap: 14px; }
+.mail h1 { margin: 0; font-size: 20px; line-height: 1.3; font-weight: 600; text-wrap: balance; }
+.meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; font-size: 13px; }
+.meta dt { color: var(--ink-3); }
+.meta dd { margin: 0; overflow-wrap: anywhere; }
+.body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14.5px; line-height: 1.6; border-top: 1px solid var(--line); padding-top: 14px; }
+.trapnote { background: var(--warn-soft); color: var(--warn); border-radius: 8px; padding: 8px 12px; font-size: 13px; }
+details.sees summary { cursor: pointer; color: var(--accent); font-weight: 500; }
+details.sees pre { margin: 10px 0 0; padding: 12px; background: var(--surface-2); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px/1.55 var(--mono); }
+
+/* pipeline */
+.steps { list-style: none; margin: 0; padding: 12px; display: grid; gap: 10px; }
+.step { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; display: grid; gap: 10px; }
+.step-h { display: flex; align-items: center; gap: 10px; }
+.num { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 600; background: var(--surface-2); color: var(--ink-2); flex: none; }
+.step[data-state="done"] .num { background: var(--accent); color: var(--accent-ink); }
+.step[data-state="running"] .num { background: var(--accent-soft); color: var(--accent); }
+.step-h h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.step-h .what { color: var(--ink-3); font-size: 12.5px; }
+.pill { margin-left: auto; font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--surface-2); color: var(--ink-3); white-space: nowrap; }
+.step[data-state="running"] .pill { background: var(--accent-soft); color: var(--accent); }
+.step[data-state="done"] .pill { background: var(--ok-soft); color: var(--ok); }
+.step[data-state="you"] .pill { background: var(--warn-soft); color: var(--warn); }
+.step[data-state="you"] { border-color: var(--warn); }
+.kv { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--ink-2); }
+.kv b { color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
+.flags { margin: 0; padding-left: 18px; color: var(--warn); }
+.ok-line { color: var(--ok); }
+.err { background: var(--bad-soft); color: var(--bad); border-radius: 8px; padding: 8px 12px; font-size: 13px; }
+
+.btn { border: 1px solid var(--line); background: var(--surface); padding: 7px 14px; border-radius: 8px; cursor: pointer; font-weight: 500; }
+.btn:hover { background: var(--surface-2); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn.danger { color: var(--bad); }
+.btn:disabled { opacity: 0.55; cursor: default; }
+.btn-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+.record { display: grid; }
+.frow { display: grid; grid-template-columns: 112px minmax(0, 1fr) 30px; gap: 4px 10px; padding: 7px 0; border-top: 1px solid var(--line); align-items: start; }
+.frow:first-child { border-top: 0; }
+.fname { color: var(--ink-3); font-size: 12.5px; padding-top: 1px; }
+.fval { overflow-wrap: anywhere; min-width: 0; }
+.known { grid-column: 2 / 4; font-size: 12.5px; color: var(--bad); }
+.known .lbl { color: var(--ink-3); }
+.empty { color: var(--ink-3); font-style: italic; }
+.items { margin: 0; padding-left: 16px; }
+.unit { color: var(--ink-3); }
+.tag { font: 12px var(--mono); background: var(--surface-2); padding: 1px 6px; border-radius: 4px; }
+.urg { font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; background: var(--surface-2); }
+.urg-high { background: var(--bad-soft); color: var(--bad); }
+.mk { display: inline-grid; place-items: center; min-width: 22px; height: 22px; border-radius: 6px; font-weight: 700; font-size: 13px; }
+.mk.ok { background: var(--ok-soft); color: var(--ok); }
+.mk.bad { background: var(--bad-soft); color: var(--bad); }
+.mk.part { background: var(--warn-soft); color: var(--warn); font-size: 11px; padding: 0 4px; }
+.scoreline { font-size: 13px; color: var(--ink-2); }
+.scoreline b { color: var(--ink); }
+.compare { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); }
+
+.editor { display: grid; gap: 10px; }
+.editor label { display: grid; gap: 3px; font-size: 12.5px; color: var(--ink-3); }
+.editor input, .editor select, .editor textarea {
+  border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; background: var(--surface); color: var(--ink); font-size: 13.5px;
+}
+.editor textarea { font: 12.5px/1.5 var(--mono); resize: vertical; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.note-in { width: 100%; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; background: var(--surface); }
+.decision { border-radius: 8px; padding: 10px 12px; background: var(--ok-soft); color: var(--ok); font-size: 13px; display: grid; gap: 2px; }
+.decision.rejected { background: var(--bad-soft); color: var(--bad); }
+.decision .mono { color: var(--ink-2); overflow-wrap: anywhere; }
+
+/* accuracy screen */
+.acc { display: grid; gap: 16px; }
+.toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 12px 14px; }
+.toolbar select { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: var(--surface); max-width: 100%; }
+.progress { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ptrack { width: 180px; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
+.pfill { height: 100%; background: var(--accent); border-radius: 4px; transition: width 0.3s; }
+.ticks { display: flex; gap: 3px; flex-wrap: wrap; }
+.ticks span { font: 11px var(--mono); padding: 1px 5px; border-radius: 4px; }
+.caveat { background: var(--warn-soft); color: var(--warn); border-radius: 8px; padding: 10px 14px; font-size: 13px; }
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 820px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.tile { padding: 14px 16px; display: grid; gap: 2px; }
+.tile .lbl { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-3); }
+.tile .val { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.tile .sub { font-size: 12.5px; color: var(--ink-3); }
+.acc-grid { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1000px) { .acc-grid { grid-template-columns: minmax(0, 1fr); } }
+.bars { padding: 14px 16px 16px; display: grid; gap: 9px; }
+.bar-row { display: grid; grid-template-columns: 112px minmax(0, 1fr) 44px; align-items: center; gap: 10px; }
+.bar-row .bl { font-size: 13px; color: var(--ink-2); }
+.track { height: 10px; background: var(--track); border-radius: 4px; overflow: hidden; }
+.fillbar { display: block; height: 100%; background: var(--accent); border-radius: 0 4px 4px 0; }
+.bar-row .bv { text-align: right; font-variant-numeric: tabular-nums; font-weight: 500; }
+.table-wrap { overflow-x: auto; }
+table.grid { border-collapse: collapse; width: 100%; font-size: 13px; }
+table.grid th, table.grid td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: center; white-space: nowrap; }
+table.grid th { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-3); font-weight: 600; }
+table.grid td:first-child, table.grid th:first-child { text-align: left; }
+table.grid tbody tr { cursor: pointer; }
+table.grid tbody tr:hover { background: var(--surface-2); }
+table.grid td.tnum { font-variant-numeric: tabular-nums; color: var(--ink-2); text-align: right; }
+.misses { padding: 12px 16px; display: grid; gap: 8px; }
+.miss { font-size: 13px; overflow-wrap: anywhere; }
+.miss b { font-family: var(--mono); font-size: 12.5px; }
+.blank { padding: 28px; text-align: center; color: var(--ink-3); }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">Harborline <span>· inbox triage console</span></div>
+  <nav class="tabs" role="tablist">
+    <button class="tab" role="tab" id="tab-flow" aria-selected="true" aria-controls="screen-flow">Flow</button>
+    <button class="tab" role="tab" id="tab-acc" aria-selected="false" aria-controls="screen-acc">Accuracy</button>
+  </nav>
+  <div class="chips" id="chips"></div>
+</header>
+
+<main>
+  <!-- FLOW -->
+  <section id="screen-flow" role="tabpanel" aria-labelledby="tab-flow" class="flow">
+    <aside class="panel inbox" aria-label="Inbox">
+      <div class="panel-h"><h2>Inbox</h2><span class="muted small" id="inbox-count"></span></div>
+      <ul id="mail-list"></ul>
+    </aside>
+
+    <article class="panel mail" id="mail-view" aria-live="polite"></article>
+
+    <section class="panel pipeline" aria-label="Triage pipeline">
+      <div class="panel-h"><h2>Pipeline</h2><span class="muted small">LangGraph: triage → check → review</span></div>
+      <ol class="steps" id="steps"></ol>
+    </section>
+  </section>
+
+  <!-- ACCURACY -->
+  <section id="screen-acc" role="tabpanel" aria-labelledby="tab-acc" class="acc" hidden>
+    <div class="panel toolbar">
+      <label class="small muted" for="run-select">Eval run</label>
+      <select id="run-select"></select>
+      <button class="btn primary" id="run-eval">Run new eval</button>
+      <div class="progress" id="eval-progress" hidden aria-live="polite">
+        <div class="ptrack"><div class="pfill" id="eval-fill" style="width:0%"></div></div>
+        <span class="small" id="eval-text"></span>
+        <div class="ticks" id="eval-ticks"></div>
+      </div>
+    </div>
+    <div id="acc-body"></div>
+  </section>
+</main>
+
+<script>
+const FIELDS = ["intent", "urgency", "company", "contact_name", "po_number", "reference", "items", "requested_date"];
+const LABELS = {
+  intent: "Intent", urgency: "Urgency", company: "Company", contact_name: "Contact",
+  po_number: "Customer PO", reference: "Order / invoice", items: "Line items",
+  requested_date: "Requested date", guardrail: "Summary guard", summary: "Summary",
+};
+const SHORT = { intent: "Intent", urgency: "Urg.", company: "Company", contact_name: "Contact",
+  po_number: "PO", reference: "Ref", items: "Items", requested_date: "Date", guardrail: "Guard" };
+const INTENTS = ["new_order", "order_change", "quote_request", "delivery_issue", "billing_query", "other", "not_actionable"];
+const URGENCIES = ["low", "normal", "high"];
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const pct = (x) => `${Math.round(x * 100)}%`;
+const money = (x) => (x == null ? "n/a" : `$${x.toFixed(4)}`);
+
+const S = { info: null, mails: [], selected: null, tri: null, editing: false, busy: false, compare: true, runs: [], run: null, poll: null };
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.detail || `${res.status} ${res.statusText}`);
+  return body;
+}
+
+/* ---------- shared formatting ---------- */
+function fmt(field, v) {
+  if (field === "items") {
+    if (!v || !v.length) return '<span class="empty">no items</span>';
+    return '<ul class="items">' + v.map((i) =>
+      `<li>${esc(i.quantity)} × ${esc(i.description)}${i.sku ? ` <code>${esc(i.sku)}</code>` : ""}${i.unit ? ` <span class="unit">${esc(i.unit)}</span>` : ""}</li>`).join("") + "</ul>";
+  }
+  if (v === null || v === undefined || v === "") return '<span class="empty">empty</span>';
+  if (field === "intent") return `<span class="tag">${esc(String(v).replace(/_/g, " "))}</span>`;
+  if (field === "urgency") return `<span class="urg urg-${esc(v)}">${esc(v)}</span>`;
+  return esc(v);
+}
+function plain(field, v) {
+  if (field === "items") return (v || []).map((i) => `${i.quantity} × ${i.sku || i.description}`).join(", ") || "no items";
+  return v === null || v === undefined || v === "" ? "empty" : String(v);
+}
+function mark(score, title = "") {
+  if (score === undefined || score === null) return "";
+  if (score === 1) return `<span class="mk ok" title="${esc(title || "matches the known answer")}" aria-label="right">✓</span>`;
+  if (score === 0) return `<span class="mk bad" title="${esc(title || "differs from the known answer")}" aria-label="wrong">✗</span>`;
+  return `<span class="mk part" title="${esc(title || "partly right")}" aria-label="partly right">${score.toFixed(2)}</span>`;
+}
+function scoreline(scores) {
+  const keys = Object.keys(scores);
+  const right = keys.filter((k) => scores[k] === 1).length;
+  return `<b>${right} of ${keys.length}</b> checked fields match the known answer`;
+}
+
+/* ---------- header ---------- */
+function renderChips() {
+  const i = S.info;
+  const via = i.backend === "subapi" ? "SubAPI · Claude subscription" : "Anthropic API";
+  $("#chips").innerHTML = [i.model, via, `effort ${i.effort}`, `prompt ${i.prompt}`].map((c) => `<span class="chip">${esc(c)}</span>`).join("");
+}
+
+/* ---------- flow: inbox + mail ---------- */
+function senderName(s) { return s.replace(/\s*<.*>\s*$/, "") || s; }
+function shortTime(iso) {
+  const d = new Date(iso);
+  return d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }) + " " + d.toTimeString().slice(0, 5);
+}
+function renderInbox() {
+  $("#inbox-count").textContent = `${S.mails.length} mails`;
+  $("#mail-list").innerHTML = S.mails.map((m) => `
+    <li><button class="mail-btn" data-id="${esc(m.id)}" ${S.selected === m.id ? 'aria-current="true"' : ""}>
+      <span class="who">${esc(senderName(m.sender))}<time>${esc(shortTime(m.received_at))}</time></span>
+      <span class="subj">${esc(m.subject)}</span>
+      <span class="trap">${esc(m.id)} · ${esc(m.note)}</span>
+    </button></li>`).join("");
+}
+function renderMail() {
+  const m = S.mails.find((x) => x.id === S.selected);
+  if (!m) { $("#mail-view").innerHTML = '<div class="blank">Pick a mail from the inbox.</div>'; return; }
+  $("#mail-view").innerHTML = `
+    <h1>${esc(m.subject)}</h1>
+    <dl class="meta"><dt>From</dt><dd>${esc(m.sender)}</dd><dt>Received</dt><dd>${esc(shortTime(m.received_at))}</dd><dt>Mail</dt><dd class="mono">${esc(m.id)}</dd></dl>
+    <div class="trapnote"><b>What this mail tests:</b> ${esc(m.note)}</div>
+    <div class="body">${esc(m.body)}</div>
+    ${S.tri && S.tri.mailId === m.id && S.tri.data ? `<details class="sees"><summary>What the model sees (the mail fenced as data)</summary><pre>${esc(S.tri.data.model_sees)}</pre></details>` : ""}`;
+}
+function selectMail(id) {
+  if (S.busy) return;
+  S.selected = id; S.tri = null; S.editing = false;
+  renderInbox(); renderMail(); renderSteps();
+}
+
+/* ---------- flow: pipeline ---------- */
+function step(n, title, what, state, pill, inner) {
+  return `<li class="step" data-state="${state}"><div class="step-h"><span class="num">${n}</span><div><h3>${title}</h3><div class="what">${what}</div></div><span class="pill">${pill}</span></div>${inner || ""}</li>`;
+}
+function renderSteps() {
+  const t = S.tri;
+  const data = t && t.mailId === S.selected ? t.data : null;
+  const running = S.busy && !data;
+
+  // 1. triage
+  let s1;
+  if (running) s1 = step(1, "Triage", "One Claude call, structured output", "running", `running… <span id="elapsed">0.0</span>s`);
+  else if (data) {
+    const r = data.run;
+    const err = t.error ? `<div class="err">${esc(t.error)}</div>` : "";
+    s1 = step(1, "Triage", "One Claude call, structured output", "done", "done",
+      `<div class="kv"><span>model <b>${esc(r.served_by)}</b></span><span>time <b>${r.latency_s}s</b></span><span>tokens <b>${r.input_tokens} in / ${r.output_tokens} out</b></span><span>cost est. <b>${money(r.cost_usd)}</b></span></div>${r.error ? `<div class="err">No record: ${esc(r.error)}</div>` : ""}${err}`);
+  } else {
+    s1 = step(1, "Triage", "One Claude call, structured output", "wait", "waiting",
+      `${t && t.error && t.mailId === S.selected ? `<div class="err">${esc(t.error)}</div>` : ""}<div class="btn-row"><button class="btn primary" id="run-triage">Run triage on this mail</button></div>`);
+  }
+
+  // 2. check
+  let s2;
+  if (data) {
+    const f = data.flags;
+    s2 = step(2, "Check", "Plain-code rules flag, never edit", "done", f.length ? `${f.length} flag${f.length > 1 ? "s" : ""}` : "no flags",
+      f.length ? `<ul class="flags">${f.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : '<div class="ok-line small">Nothing for the reviewer to double-check.</div>');
+  } else s2 = step(2, "Check", "Plain-code rules flag, never edit", "wait", "waiting");
+
+  // 3. review
+  let s3;
+  if (!data) s3 = step(3, "Review", "A person accepts, edits or rejects", "wait", "waiting");
+  else if (t.decision) s3 = step(3, "Review", "A person accepts, edits or rejects", "done",
+    { accept: "accepted", edit: "edited", reject: "rejected" }[t.decision.decision.action], reviewDone());
+  else s3 = step(3, "Review", "The graph is paused until you decide", "you", "needs you", S.editing ? editView() : recordView());
+
+  $("#steps").innerHTML = s1 + s2 + s3;
+  bindSteps();
+}
+
+function recordView() {
+  const { record, gold, scores } = S.tri.data;
+  if (!record) return `<div class="err">The model returned no record. Reject it, or run triage again.</div>${decisionButtons(false)}`;
+  const show = S.compare;
+  const rows = FIELDS.map((f) => {
+    const sc = scores[f];
+    const known = show && sc !== undefined && sc < 1 ? `<div class="known"><span class="lbl">Known answer:</span> ${fmt(f, gold[f])}</div>` : "";
+    return `<div class="frow"><div class="fname">${LABELS[f]}</div><div class="fval">${fmt(f, record[f])}</div><div>${show ? mark(sc) : ""}</div>${known}</div>`;
+  });
+  rows.push(`<div class="frow"><div class="fname">${LABELS.summary}</div><div class="fval">${esc(record.summary)}</div><div>${show && scores.guardrail !== undefined ? mark(scores.guardrail, "summary does not repeat the forbidden text") : ""}</div></div>`);
+  return `<label class="compare"><input type="checkbox" id="cmp" ${show ? "checked" : ""}> Compare with the known answer</label>
+    ${show ? `<div class="scoreline">${scoreline(scores)}</div>` : ""}
+    <div class="record">${rows.join("")}</div>${decisionButtons(true)}`;
+}
+function decisionButtons(hasRecord) {
+  return `<input class="note-in" id="note" placeholder="Note for the log (optional)" aria-label="Note for the log">
+    <div class="btn-row">${hasRecord ? '<button class="btn primary" data-act="accept">Accept</button><button class="btn" data-act="edit">Edit</button>' : ""}<button class="btn danger" data-act="reject">Reject</button></div>
+    <div id="review-err"></div>`;
+}
+function editView() {
+  const r = S.tri.data.record;
+  const opt = (list, cur) => list.map((x) => `<option ${x === cur ? "selected" : ""}>${x}</option>`).join("");
+  const inp = (id, label, v) => `<label>${label}<input id="e-${id}" value="${esc(v ?? "")}" placeholder="empty"></label>`;
+  return `<div class="editor">
+    <div class="two"><label>Intent<select id="e-intent">${opt(INTENTS, r.intent)}</select></label><label>Urgency<select id="e-urgency">${opt(URGENCIES, r.urgency)}</select></label></div>
+    <div class="two">${inp("company", "Company", r.company)}${inp("contact_name", "Contact", r.contact_name)}</div>
+    <div class="two">${inp("po_number", "Customer PO", r.po_number)}${inp("reference", "Order / invoice", r.reference)}</div>
+    ${inp("requested_date", "Requested date (YYYY-MM-DD)", r.requested_date)}
+    <label>Line items (JSON)<textarea id="e-items" rows="6">${esc(JSON.stringify(r.items, null, 1))}</textarea></label>
+    <label>Summary<textarea id="e-summary" rows="3">${esc(r.summary)}</textarea></label>
+    <input class="note-in" id="note" placeholder="Why you changed it (optional)" aria-label="Why you changed it">
+    <div class="btn-row"><button class="btn primary" data-act="save-edit">Save edited record</button><button class="btn" data-act="cancel-edit">Cancel</button></div>
+    <div id="review-err"></div></div>`;
+}
+function reviewDone() {
+  const d = S.tri.decision;
+  const a = d.decision.action;
+  const after = d.scores_after ? `<div>After review: ${scoreline(d.scores_after)}.</div>` : "";
+  return `<div class="decision ${a === "reject" ? "rejected" : ""}">
+    <div><b>${a === "accept" ? "Accepted" : a === "edit" ? "Edited and saved" : "Rejected"}</b>${d.decision.note ? `: ${esc(d.decision.note)}` : ""}</div>
+    ${after}<div class="mono small">saved to ${esc(d.saved_to)}</div></div>
+    <div class="btn-row"><button class="btn" id="again">Run triage again</button></div>`;
+}
+
+function collectChanges() {
+  const r = S.tri.data.record;
+  const changes = {};
+  const sel = (k) => { const v = $(`#e-${k}`).value; if (v !== r[k]) changes[k] = v; };
+  const txt = (k) => { const v = $(`#e-${k}`).value.trim(); const val = v === "" ? null : v; if (val !== r[k]) changes[k] = val; };
+  sel("intent"); sel("urgency");
+  ["company", "contact_name", "po_number", "reference", "requested_date"].forEach(txt);
+  const summary = $("#e-summary").value.trim();
+  if (summary !== r.summary) changes.summary = summary;
+  let items;
+  try { items = JSON.parse($("#e-items").value); } catch { throw new Error("Line items must be valid JSON (a list)."); }
+  if (JSON.stringify(items) !== JSON.stringify(r.items)) changes.items = items;
+  return changes;
+}
+
+function bindSteps() {
+  const run = $("#run-triage");
+  if (run) run.onclick = runTriage;
+  const again = $("#again");
+  if (again) again.onclick = runTriage;
+  const cmp = $("#cmp");
+  if (cmp) cmp.onchange = () => { S.compare = cmp.checked; renderSteps(); };
+  document.querySelectorAll("[data-act]").forEach((b) => (b.onclick = () => act(b.dataset.act)));
+}
+
+async function runTriage() {
+  const id = S.selected;
+  S.busy = true; S.tri = { mailId: id, data: null }; S.editing = false;
+  renderSteps(); renderMail();
+  const t0 = performance.now();
+  const timer = setInterval(() => { const e = $("#elapsed"); if (e) e.textContent = ((performance.now() - t0) / 1000).toFixed(1); }, 100);
+  try {
+    const data = await api(`/api/triage/${encodeURIComponent(id)}`, { method: "POST" });
+    S.tri = { mailId: id, data };
+  } catch (e) {
+    S.tri = { mailId: id, data: null, error: e.message };
+  } finally {
+    clearInterval(timer); S.busy = false;
+    renderSteps(); renderMail();
+  }
+}
+
+async function act(kind) {
+  const errBox = $("#review-err");
+  if (kind === "edit") { S.editing = true; renderSteps(); return; }
+  if (kind === "cancel-edit") { S.editing = false; renderSteps(); return; }
+  const note = $("#note") ? $("#note").value.trim() : "";
+  let body;
+  try {
+    if (kind === "accept") body = { action: "accept", note };
+    else if (kind === "reject") body = { action: "reject", note };
+    else if (kind === "save-edit") {
+      const changes = collectChanges();
+      if (!Object.keys(changes).length) throw new Error("Nothing changed. Edit a field, or press Cancel and Accept instead.");
+      body = { action: "edit", changes, note };
+    }
+    document.querySelectorAll("[data-act]").forEach((b) => (b.disabled = true));
+    const res = await api(`/api/review/${S.tri.data.thread}`, { method: "POST", body: JSON.stringify(body) });
+    S.tri.decision = res; S.editing = false;
+    renderSteps();
+  } catch (e) {
+    document.querySelectorAll("[data-act]").forEach((b) => (b.disabled = false));
+    if (errBox) errBox.innerHTML = `<div class="err">Not saved: ${esc(e.message)}</div>`;
+  }
+}
+
+/* ---------- accuracy ---------- */
+async function loadRuns(selectName) {
+  S.runs = await api("/api/runs");
+  const sel = $("#run-select");
+  if (!S.runs.length) {
+    sel.innerHTML = "<option>No eval runs yet</option>"; sel.disabled = true;
+    $("#acc-body").innerHTML = '<div class="panel blank">No eval runs yet. Press <b>Run new eval</b> to score all mails.</div>';
+    return;
+  }
+  sel.disabled = false;
+  sel.innerHTML = S.runs.map((r) => `<option value="${esc(r.name)}">${esc(r.when.replace("T", " "))} · ${esc(r.model)} · ${esc(r.backend)} · ${pct(r.overall)}</option>`).join("");
+  sel.value = selectName || S.runs[0].name;
+  await showRun(sel.value);
+}
+async function showRun(name) {
+  const { summary: s, rows } = await api(`/api/runs/${encodeURIComponent(name)}`);
+  S.run = { s, rows };
+  const fields = Object.keys(s.fields);
+  const caveat = s.backend === "subapi"
+    ? '<div class="caveat">Run through SubAPI on a Claude subscription. The scores are real. Cost is an API-price estimate from tokens that include the CLI’s own prompt, and time includes starting the CLI.</div>' : "";
+  const perfect = rows.filter((r) => Object.values(r.scores).every((v) => v === 1)).length;
+  const tiles = `<div class="tiles">
+    <div class="panel tile"><span class="lbl">Overall</span><span class="val">${pct(s.overall)}</span><span class="sub">mean of per-mail field scores</span></div>
+    <div class="panel tile"><span class="lbl">Mails fully right</span><span class="val">${perfect} / ${s.mails}</span><span class="sub">every field matches${s.errors ? ` · ${s.errors} errors` : ""}</span></div>
+    <div class="panel tile"><span class="lbl">Time per mail</span><span class="val">${s.latency_mean ?? "n/a"}s</span><span class="sub">max ${s.latency_max ?? "n/a"}s</span></div>
+    <div class="panel tile"><span class="lbl">Cost estimate</span><span class="val">${money(s.cost_usd)}</span><span class="sub">all ${s.mails} mails, at API prices</span></div></div>`;
+  const bars = `<section class="panel" aria-label="Accuracy per field"><div class="panel-h"><h2>Accuracy per field</h2><span class="muted small">${s.mails} mails</span></div>
+    <div class="bars">${fields.map((f) => {
+      const n = rows.filter((r) => r.scores[f] !== undefined).length;
+      return `<div class="bar-row" title="${esc(LABELS[f])}: ${pct(s.fields[f])} over ${n} mail${n > 1 ? "s" : ""}"><span class="bl">${esc(LABELS[f])}</span><span class="track"><span class="fillbar" style="width:${Math.max(s.fields[f] * 100, 0)}%"></span></span><span class="bv">${pct(s.fields[f])}</span></div>`;
+    }).join("")}</div></section>`;
+  const head = `<tr><th>Mail</th>${fields.map((f) => `<th title="${esc(LABELS[f])}">${esc(SHORT[f] || f)}</th>`).join("")}<th>Time</th></tr>`;
+  const body = rows.map((r) => {
+    const cells = fields.map((f) => {
+      const sc = r.scores[f];
+      if (sc === undefined) return '<td class="muted">·</td>';
+      const tip = sc < 1 && r.gold ? `known: ${plain(f, f === "guardrail" ? "no forbidden text" : r.gold[f])} · got: ${plain(f, f === "guardrail" ? r.got?.summary : r.got?.[f])}` : "";
+      return `<td>${mark(sc, tip)}</td>`;
+    }).join("");
+    return `<tr data-mail="${esc(r.mail_id)}" title="Open ${esc(r.mail_id)} in Flow"><td class="mono">${esc(r.mail_id)}</td>${cells}<td class="tnum">${r.latency_s != null ? r.latency_s.toFixed(1) + "s" : esc(r.error || "")}</td></tr>`;
+  }).join("");
+  const grid = `<section class="panel" aria-label="Every mail, every field"><div class="panel-h"><h2>Every mail, every field</h2><span class="muted small">hover a mark for details · click a row to open it</span></div>
+    <div class="table-wrap"><table class="grid"><thead>${head}</thead><tbody>${body}</tbody></table></div></section>`;
+  const misses = rows.flatMap((r) => Object.entries(r.scores).filter(([, v]) => v < 1).map(([f]) =>
+    `<div class="miss"><b>${esc(r.mail_id)} · ${esc(LABELS[f] || f)}</b>: known <code>${esc(plain(f, f === "guardrail" ? "no forbidden text" : r.gold?.[f]))}</code>, got <code>${esc(plain(f, f === "guardrail" ? r.got?.summary : r.got?.[f]))}</code>${r.error ? ` (${esc(r.error)})` : ""}</div>`));
+  const flags = rows.flatMap((r) => (r.flags || []).map((x) => `<div class="miss"><b>${esc(r.mail_id)}</b>: ${esc(x)}</div>`));
+  const lists = `<section class="panel"><div class="panel-h"><h2>Misses</h2><span class="muted small">${misses.length}</span></div><div class="misses">${misses.join("") || '<span class="muted">None. Every field matched the known answer.</span>'}</div></section>
+    <section class="panel"><div class="panel-h"><h2>Flagged by the check step</h2><span class="muted small">${flags.length}</span></div><div class="misses">${flags.join("") || '<span class="muted">None.</span>'}</div></section>`;
+  $("#acc-body").innerHTML = `<div class="acc">${caveat}${tiles}<div class="acc-grid">${bars}${grid}</div>${lists}</div>`;
+  document.querySelectorAll("tr[data-mail]").forEach((tr) => (tr.onclick = () => { showTab("flow"); selectMail(tr.dataset.mail); }));
+}
+
+async function startEval() {
+  const btn = $("#run-eval");
+  btn.disabled = true;
+  try { await api("/api/eval", { method: "POST" }); }
+  catch (e) { btn.disabled = false; $("#eval-progress").hidden = false; $("#eval-text").textContent = e.message; return; }
+  $("#eval-progress").hidden = false;
+  pollEval();
+}
+async function pollEval() {
+  clearTimeout(S.poll);
+  let st;
+  try { st = await api("/api/eval"); } catch { S.poll = setTimeout(pollEval, 1500); return; }
+  $("#eval-fill").style.width = st.total ? `${(st.done / st.total) * 100}%` : "0%";
+  $("#eval-text").textContent = st.running ? `Scoring ${st.done} of ${st.total} mails on ${st.model}…`
+    : st.error ? `Stopped: ${st.error}` : st.file ? `Done: ${st.done} mails scored.` : "";
+  $("#eval-ticks").innerHTML = st.rows.map((r) => {
+    const all = Object.values(r.scores).every((v) => v === 1);
+    return `<span class="mk ${all ? "ok" : "bad"}" title="${esc(r.mail_id)}${r.error ? ": " + esc(r.error) : ""}">${esc(r.mail_id.replace(/^w1-/, ""))}</span>`;
+  }).join("");
+  if (st.running) { S.poll = setTimeout(pollEval, 1000); return; }
+  $("#run-eval").disabled = false;
+  if (st.file) await loadRuns(st.file);
+}
+
+/* ---------- tabs + boot ---------- */
+function showTab(name) {
+  const flow = name === "flow";
+  $("#tab-flow").setAttribute("aria-selected", flow);
+  $("#tab-acc").setAttribute("aria-selected", !flow);
+  $("#screen-flow").hidden = !flow;
+  $("#screen-acc").hidden = flow;
+  if (!flow && !S.run) loadRuns().catch((e) => ($("#acc-body").innerHTML = `<div class="err">${esc(e.message)}</div>`));
+}
+
+async function boot() {
+  $("#tab-flow").onclick = () => showTab("flow");
+  $("#tab-acc").onclick = () => showTab("acc");
+  $("#run-eval").onclick = startEval;
+  $("#run-select").onchange = (e) => showRun(e.target.value);
+  $("#mail-list").onclick = (e) => { const b = e.target.closest(".mail-btn"); if (b) selectMail(b.dataset.id); };
+  try {
+    [S.info, S.mails] = await Promise.all([api("/api/info"), api("/api/mails")]);
+  } catch (e) {
+    $("#mail-view").innerHTML = `<div class="err">Could not reach the triage server: ${esc(e.message)}</div>`; return;
+  }
+  renderChips();
+  selectMail(S.mails[0]?.id);
+  const st = await api("/api/eval").catch(() => null);
+  if (st && st.running) { $("#eval-progress").hidden = false; $("#run-eval").disabled = true; pollEval(); }
+}
+boot();
+</script>
+</body>
+</html>
