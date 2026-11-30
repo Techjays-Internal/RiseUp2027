@@ -1,0 +1,4 @@
+Task: use the playwright-test-generator agent to write tests for scenarios 1.4, 1.5, 1.6 and 2.1 of specs/smoke-plan.md, one file per scenario in tests/ui/. Skip 1.1 and 1.7 (already written) and 1.2 and 1.3 (covered by article-comments.spec.ts). Then run all tests once.
+Material: specs/smoke-plan.md and the app, through your browser tools.
+Rules: read-only; role and label locators; check what the user must see, with real values where the page shows them, but don't depend on feed order or counts that change when someone adds or likes an article. For 2.1, sign in as the moderator: use the seed tests/seed.role2.spec.ts and name the file so it ends in .role2.spec.ts. 1.4, 1.5 and 1.6 use the normal member. Never open .env. Don't review the tests or list their weaknesses: I'll review them myself.
+Hand back: the files, the run result, and one line per test on what it checks.

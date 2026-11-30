@@ -1,0 +1,51 @@
+# Smoke tests for the Conduit test environment, in GitHub Actions.
+# Made from ci/github-actions/smoke.yml. Plan and open questions: ci/CI-PLAN.md.
+#
+# Secrets: the values live in the repository's secret store (Settings → Secrets and variables → Actions), never in
+# this file. This file only names them.
+# The test environment must be reachable from GitHub. Today it is http://127.0.0.1:4310 (a laptop address), which
+# GitHub cannot reach. Until the dev lead gives a reachable address, this workflow cannot pass: see ci/CI-PLAN.md.
+name: Smoke tests
+
+on:
+  workflow_dispatch: {}          # run it by hand from the Actions tab
+  push:
+    branches: [qa/smoke-tests]   # the branch with the smoke tests
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Non-blocking at first: a red run does not stop anyone's work while the team gets to know the tests.
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: .     # the smoke tests are at the repository's top folder
+    env:
+      BASE_URL: ${{ secrets.BASE_URL }}
+      TEST_USER: ${{ secrets.TEST_USER }}
+      TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
+      # Second role (smoke-moderator), used by *.role2.spec.ts:
+      TEST_USER_2: ${{ secrets.TEST_USER_2 }}
+      TEST_PASSWORD_2: ${{ secrets.TEST_PASSWORD_2 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install
+        run: npm ci
+      - name: Check for secrets in the files
+        run: npm run check-secrets
+      - name: Install the browser
+        run: npx playwright install --with-deps chromium
+      - name: Run the smoke tests
+        run: npx playwright test
+      # Only the JSON result is kept. Traces and the HTML report can hold session data, so they are never uploaded.
+      - name: Keep the result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-results
+          path: last-run/results.json
+          retention-days: 7

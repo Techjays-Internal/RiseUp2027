@@ -1,0 +1,3 @@
+Task: use your browser tools to explore Conduit while signed in as the test account. For each page you can reach from the menu and main links, write down its address, what it shows, the main actions on it, and which role (member or moderator) can see it. Save it as app-map.md in this folder.
+Rules: only look and follow normal page links. Do not click anything that changes data or the account, like Publish Article, Post Comment, Delete, Follow, Favorite, Update Settings, Approve, Reject, or Logout. Do not fill in or submit any form. Never open .env. Stop after 15 pages. If you see any real customer data, stop and tell me. Don't review the map or list risks: I'll check it myself.
+Hand back: how many pages you mapped, and any page you couldn't reach and why.
