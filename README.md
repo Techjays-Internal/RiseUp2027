@@ -1,0 +1,170 @@
+# Email pipeline on a local open model, with masked real emails
+
+## The problem
+
+A recycling company's logistics desk gets thousands of emails a day: pickup requests, trailer swaps, weights,
+invoices. An existing pipeline ("v1") reads each one with paid API models, suggests the load (a "BuySell")
+it belongs to, and writes four summaries an account manager sees in the portal. I'm rebuilding it ("v2"),
+using rules wherever rules are enough and a model only where judgement is needed.
+
+**The question:** can the four steps that still need judgement run on a **small open model on our own dedicated server (CPU only, no GPU)**,
+on **masked** emails, without losing accuracy?
+
+| step | question | v1 (paid API model) |
+|---|---|---|
+| keep / skip | is this email noise for the desk? | 28.5k calls a week |
+| invoice | is it an invoice / billing email? | 3.9k calls a week |
+| intent | does a no-number email ask for a NEW load? | 25.2k calls a week (part of a routing call) |
+| summary | the 4 portal summaries for a load | 12.3k calls a week |
+
+**"Done" looks like:**
+- no email text leaves the machine, and nothing unmasked reaches a model (enforced in code, not by promise)
+- every step scored on real, labelled emails against a no-model baseline
+- an honest cost comparison with v1, using v1's own usage log
+- a pick per step (open model, plain classifier or rules), whichever wins on the numbers
+
+## How it works
+
+```
+local snapshot of emails + BuySell records ──► mask on this machine ──► ../email-pipeline-data/ (outside the repo)
+                                                                              │
+              LangGraph, in-process (pipeline/graph.py)                       ▼
+   per email:  mask ─► guard ─► keep/skip ──skip──► end
+                                    └─keep─► invoice ──invoice──► end
+                                                └─other─► intent ─► end
+   per load:   classify every email ─► summary of the kept emails ─► put names back (display only)
+                                                                              │
+                        llama-server on 127.0.0.1 (Gemma 4 E2B, 4-bit GGUF, CPU) ◄┘
+```
+
+**The agent framework: LangGraph** (`pipeline/graph.py`):
+- **State:** each email carries its raw text (never sent anywhere), its masked text, the scores so far and the
+  route. Each load carries its emails' results, the summary and the in-memory `Masker` (placeholder → real value).
+- **Nodes:** `mask` and `guard` (no model), then `keep_skip`, `invoice`, `intent` and `summary` (the local model),
+  then `restore` (no model).
+- **Conditional edges:** the model's score picks the next node. A skipped email stops after one call, an invoice
+  after two; only load emails reach intent and the summary. That's fewer model calls than running every step.
+- **Why a fixed graph, not a free tool-calling agent:** the steps always run in the same order, and the order is
+  the safety property: masking and the guard come first, so no path through the graph reaches the model with
+  unmasked text. A graph makes that something you can test. `tests/test_offline.py` runs the graph with a fake
+  model that records every prompt and checks none holds a real name, and checks that a skip stops early.
+- **Why LangGraph over Dagster:** this runs per email, in-process, with no server; Dagster schedules batch jobs
+  and needs a webserver and daemon. See `DECISIONS.md`.
+
+**Masking** (`pipeline/mask.py`), applied before anything else:
+- **Replaced with placeholders:** people's names (after greetings and sign-offs, and every sender / To / Cc name
+  from the message headers), `From:` / `To:` / `Cc:` lines in forwarded mail, email addresses (also
+  "name@company .com"), Teams / Outlook @-mentions, phone numbers, links, street addresses, and the sender's
+  company name.
+- **Companies on the load's BuySell record** (customer, supplier, hauler) become `[CUSTOMER]` / `[SUPPLIER]` /
+  `[HAULER]` in the text, and keyed codes in the record.
+- **Sender domain:** becomes a keyed code (`org_3f9a1c2b`, an HMAC whose key never leaves the work machine), so
+  "same sender" still works.
+- **Kept:** BuySell, PO, pickup, trailer and truck numbers, material, weights and dates. The model needs those,
+  and they identify a load, not a person.
+
+**Two locks:**
+1. The model client only talks to `127.0.0.1`.
+2. It refuses any prompt that still holds an email address, @-mention, phone number or link. Masking and this
+   guard are the first two nodes of the graph, so no model node can be reached with unmasked text.
+
+**Real names on screen, never in the model.** The demo page masks with numbered placeholders (`[NAME_1]`,
+`[EMAIL_2]`) and keeps the lookup table in memory for that one request. It puts the real values back into the
+model's answer only for display. The table is never written to disk and never sent to the model.
+
+## Data (masked, local only, 100 per scenario)
+
+| set | rows | label (where it comes from) |
+|---|---|---|
+| keep / skip | 100 scored (TF-IDF baseline trained on 13.6k older masked emails) | skip = v1 skipped it and it never ended up on a load an account manager linked; "mattered" = it did |
+| invoice | 100 emails with a billing hint | v1's invoice flag (a paid model, so this measures agreement, not truth) |
+| intent | 100 no-number emails on linked loads | new load = the linked load was created after the email and its order date is on or after it |
+| summary | 100 loads an account manager linked | the load's BuySell record: numbers, material, customer, supplier |
+
+All rows went through the guard: 0 failures.
+
+## Results
+
+**Final run: Gemma 4 E2B, 100 masked emails per scenario** (intent: all 139 agreed cases; summaries scored against
+each load's BuySell record):
+
+| step | no-model baseline | Gemma 4 E2B | pick |
+|---|---|---|---|
+| keep / skip (AUC) | TF-IDF 0.908 | 0.771 | TF-IDF: better and about 1 ms |
+| invoice (AUC / recall) | billing-word rules 0.626 / 43% | 0.847 / 84% | Gemma |
+| intent (AUC / accuracy) | wording rules 0.714 / 75% | 0.740 / 71% | rules: close, and free |
+| summaries | n/a | 100 of 100 valid; 67% of the BuySell numbers the emails mention; material named 77%; customer / supplier kept 65% | Gemma |
+| summaries: possible invented numbers | n/a | 18 in 100 summaries | check against the emails |
+| speed (median, CPU on the dev machine) | about 1 ms | yes/no 0.8 to 1.1 s; summary 16.8 s | |
+
+**Why Gemma, not Qwen3.5-2B.** In the first run (300 emails per yes/no step, 20 summaries, before the masking fix)
+Gemma beat Qwen on all four steps: keep/skip AUC 0.772 vs 0.723, invoice 0.764 vs 0.744, intent 0.750 vs 0.669,
+summary facts kept 91% vs 80%. It was also faster on the yes/no steps (0.8 s vs 1.3 to 1.6 s).
+
+Full tables: [evals/results/](evals/results/).
+
+## Cost
+
+The old pipeline's four steps used a cheap API model and cost about **$35 a week**, according to its own usage log:
+
+| step | calls a week | cost a week |
+|---|---|---|
+| keep / skip | 28,476 | $3.69 |
+| intent (inside routing) | 25,210 | $8.64 |
+| summaries | 12,290 | $21.03 |
+| invoice | 3,904 | $1.52 |
+
+On the open model each call costs $0. At the measured CPU speed, the same weekly volume needs about 72 CPU-hours on
+one process (summaries are 57 of them), as measured on a dev machine; a small dedicated server with a few cores covers it. Most of v1's spend
+(about $3,100 a week) is a larger model in other steps, and v2 replaces those with rules, not with an open model.
+So the dollar saving here is small. The main win is that email text never leaves the machine.
+
+## Run it
+
+For the demo everything runs locally on one machine: the model server, the pipeline and the page. In
+production the same setup moves to a dedicated server; nothing in the code changes except the machine.
+
+```powershell
+pip install -r requirements.txt
+
+# 1. a local model: the official llama.cpp CPU build + a 4-bit GGUF (check both SHA-256s first)
+powershell -ExecutionPolicy Bypass -File serve\start_model.ps1 -Model D:\models\gguf\gemma-4-E2B-it-Q4_0.gguf
+
+# 2. the demo page: made-up emails, no real data needed
+python -m uvicorn ui.app:app --host 127.0.0.1 --port 8800      # then open http://127.0.0.1:8800
+
+# 3. the same pipeline from the command line
+python -m pipeline.run examples/load_thread.json
+
+# 4. evals (need the masked data outside this folder: ../email-pipeline-data, or set PIPELINE_DATA)
+python -m evals.run_evals --n 100 --summary-n 100
+
+# offline tests: no model, no data
+python -m pytest tests -q
+```
+
+## Known limits
+
+- **Masking is rules, not a name-recognition model.** A name with no greeting before it that isn't in the
+  headers, or a company not on the BuySell record, can get through. That's why the masked data stays local.
+- **Invoice labels are v1's paid-model output**, so that score measures agreement with v1, not truth.
+- **100 per scenario** shows which approach wins, not exact percentages.
+- **Zero-shot only.** No fine-tuning: the models get instructions, no examples from the data.
+- **Speeds were measured on a dev machine** (Intel i5, 16 GB, other work running), standing in for the dedicated
+  server. A server CPU with more cores, or any GPU, is faster.
+
+## Files
+
+| file | what |
+|---|---|
+| `pipeline/mask.py` | masking, the leak guard, and the reversible `Masker` (numbered placeholders + lookup table) |
+| `pipeline/llm.py` | local model client: localhost only, guard on every prompt, yes/no scores, JSON output |
+| `pipeline/steps.py` | the 4 steps: prompts, open-model call, no-model baseline |
+| `pipeline/graph.py` | the pipeline as a LangGraph graph (per email, then per load) |
+| `pipeline/run.py` | command-line run of one load's emails through the graph |
+| `ui/` | FastAPI demo page: original, what the model sees, decisions, masked vs restored summary |
+| `evals/run_evals.py` | scores every step on the masked data; writes aggregates to `evals/results/` |
+| `serve/start_model.ps1` | starts llama-server on 127.0.0.1 |
+| `examples/load_thread.json` | made-up emails for the demo |
+| `tests/test_offline.py` | masking, guard, graph wiring with a fake model, rules, metrics (no model, no data) |
+| `DECISIONS.md` | why each choice was made |
