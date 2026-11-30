@@ -1,0 +1,76 @@
+# Confirmed rules for the freight rate card pack (source: rules.md).
+# R1 checks the ORIGINAL contract rate (amendments that explain an R1 failure are found by the investigation step).
+# R8 checks the rate in force on the invoice date (precedence.yaml, via rules/precedence.py).
+pack_id: freight_ratecard
+name: Freight invoice vs contract rate card
+
+rules:
+  - id: R1
+    template: compare
+    description: Billed rate must not exceed the contracted rate for the same lane and service (1% tolerance)
+    source_text: "Each billed rate must not exceed the contracted rate for the same lane and service, allowing up to 1% rounding."
+    params:
+      tolerance_pct: 1.0
+    investigable: true
+
+  - id: R2
+    template: calculation
+    description: Line amount must equal quantity x rate (tolerance $1)
+    source_text: "Line amount must equal quantity × rate; invoice total must equal sum of lines plus tax (tolerance $1)."
+    params:
+      mode: line_amount
+      tolerance_abs: 1.0
+
+  - id: R3
+    template: calculation
+    description: Invoice total must equal sum of line amounts plus tax (tolerance $1)
+    source_text: "Line amount must equal quantity × rate; invoice total must equal sum of lines plus tax (tolerance $1)."
+    params:
+      mode: invoice_total
+      tolerance_abs: 1.0
+
+  - id: R4
+    template: uniqueness
+    description: Invoice number must not repeat for the same vendor
+    source_text: "Invoice number must not repeat for the same vendor."
+
+  - id: R5
+    template: date_window
+    description: Invoice date must fall within the contract term
+    source_text: "Invoice date must fall within the contract term."
+
+  - id: R6
+    template: must_exist
+    description: Invoice must reference a contract number
+    source_text: "Invoice must reference a contract number."
+    params:
+      field: contract_number
+
+  - id: R7
+    template: cross_doc_match
+    description: Vendor on the invoice must match the vendor on the contract
+    source_text: "Vendor on the invoice must match the vendor on the contract."
+    params:
+      field: vendor
+
+  - id: R8
+    template: compare
+    description: Billed rate must not exceed the rate in force (latest applicable amendment) for the lane/service
+    source_text: "A newer amendment replaces the original rate from its effective date. The amended rate applies in both directions: if an amendment lowers the rate, billing the old rate is an overcharge."
+    params:
+      rate_source: effective
+      tolerance_pct: 1.0
+    investigable: true
+
+  - id: R9
+    template: cross_doc_match
+    description: Invoice currency must match the contract currency
+    source_text: "Invoice currency must match the contract currency."
+    params:
+      field: currency
+      on_fail: needs_review
+
+  - id: R10
+    template: data_quality
+    description: Invoice must have at least one valid line with finite, non-negative rates and unique line ids
+    source_text: "Invoice must have at least one valid line with non-negative finite rates and unique line ids."
