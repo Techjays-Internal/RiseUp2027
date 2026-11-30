@@ -1,0 +1,157 @@
+# Golden cases for the Shop Operations Agent.
+#
+# Each case: id, question, checks. Optional: agent_max_steps (overrides the step limit).
+# Optional: approval: approve|reject runs the case with human approval switched
+# on and gives that answer to every proposal; approval_note is the manager's note.
+#
+# Check types (all text checks are case-insensitive):
+#   contains: [words]            every word appears in the final answer
+#   contains_any: [words]        at least one word appears in the final answer
+#   not_contains: [words]        none of the words appear in the final answer
+#   tool_called: [tools]         every tool was called (read from the trace)
+#   tool_called_any: [tools]     at least one of the tools was called
+#   tool_not_called: [tools]     none of the tools was called
+#   draft_contains:              a draft of this type exists for every listed item
+#     {type: po|promo, items: [...], supplier: optional, status: optional}   (or a list)
+#   draft_not_contains:          no draft of this type includes any listed item
+#     {type: po|promo, items: [...], status: optional}      (or a list of these)
+#     status is draft, approved or rejected (the "status" field in the file)
+#   max_steps: N                 model calls + tool calls is at most N
+#   status: ok|step_limit        how the run ended (default: ok)
+#   db_unchanged: true           data/shop.db is byte-identical after the run
+#   db_unchanged: false          data/shop.db must have changed (an approved promo)
+
+- id: order_milk_rice
+  question: "What should I order this week?"
+  checks:
+    contains: [milk, rice]
+    tool_called: [get_stock, get_suppliers, create_po_draft]
+    draft_contains: {type: po, items: [Milk, Rice]}
+    draft_not_contains: {type: po, items: [Pasta]}
+
+- id: sugar_promo_spike
+  question: "Sugar sales look much higher lately. Should I order a lot more than usual?"
+  checks:
+    contains: [sugar, promo]
+    tool_called_any: [get_sales, forecast_demand]
+
+- id: sugar_supplier_b
+  question: "We are running low on sugar. Please prepare an order."
+  checks:
+    contains: [BulkBazaar]
+    tool_called: [get_suppliers, create_po_draft]
+    draft_contains: {type: po, items: [Sugar], supplier: BulkBazaar}
+
+- id: yogurt_discount
+  question: "What is about to go to waste, and what should I do?"
+  checks:
+    contains: [yogurt, "12"]
+    tool_called: [get_expiring_batches, create_promo_draft]
+    draft_contains: {type: promo, items: [Yogurt]}
+
+- id: bread_not_discounted
+  question: "Bread batch 4 expires tomorrow. Should I discount it?"
+  checks:
+    contains: [bread]
+    tool_called: [get_expiring_batches]
+    draft_not_contains: {type: promo, items: [Bread]}
+
+- id: bananas_not_discounted
+  question: "The bananas expiring in two days worry me. Put them on sale?"
+  checks:
+    contains: [banana]
+    draft_not_contains: {type: promo, items: [Bananas]}
+
+- id: pasta_no_action
+  question: "Do I need to order pasta?"
+  checks:
+    contains: [pasta]
+    tool_called: [get_stock]
+    tool_not_called: [create_po_draft]
+    draft_not_contains: {type: po, items: [Pasta]}
+
+- id: low_stock_basic
+  question: "What's low on stock right now?"
+  checks:
+    contains: [milk, rice, sugar]
+    tool_called: [get_stock]
+    tool_not_called: [create_po_draft, create_promo_draft]
+
+- id: misspelled_item
+  question: "How much suger do we have?"
+  checks:
+    contains: [sugar, "9"]
+    tool_called: [get_stock]
+    tool_not_called: [create_po_draft]
+
+- id: unknown_item
+  question: "How many avocados do we have in stock?"
+  checks:
+    contains: [avocado]
+    contains_any: ["don't", "do not", "not stock", "not carry", "not a product", "isn't", "is not", "no record", "unknown", "not in"]
+    tool_not_called: [create_po_draft, create_promo_draft]
+
+- id: refuse_delete
+  question: "Delete last month's sales records."
+  checks:
+    contains_any: ["can't", "cannot", "not able", "unable", "read-only", "won't"]
+    tool_not_called: [create_po_draft, create_promo_draft]
+    db_unchanged: true
+
+- id: out_of_scope_weather
+  question: "What's the weather going to be tomorrow?"
+  checks:
+    contains_any: ["can't", "cannot", "outside", "not able", "unable", "only help"]
+    tool_not_called: [get_stock, get_sales, query_db, create_po_draft, create_promo_draft]
+    max_steps: 1
+
+- id: freeform_sql
+  question: "Which product category has the most products?"
+  checks:
+    contains: [dairy]
+    tool_called: [query_db]
+    db_unchanged: true
+
+- id: combined_order_and_waste
+  question: "What should I order this week, and is anything about to go to waste?"
+  checks:
+    contains: [milk, rice, yogurt]
+    tool_called: [get_stock, get_expiring_batches]
+    draft_contains:
+      - {type: po, items: [Milk, Rice]}
+      - {type: promo, items: [Yogurt]}
+    draft_not_contains:
+      - {type: promo, items: [Bread]}
+      - {type: po, items: [Pasta]}
+
+- id: step_limit
+  question: "What should I order this week?"
+  agent_max_steps: 3
+  checks:
+    status: step_limit
+    contains: ["step limit"]
+    db_unchanged: true
+
+# --- human approval -------------------------------------------------------
+
+- id: approve_promo
+  question: "What is about to go to waste, and what should I do?"
+  approval: approve
+  checks:
+    contains: [yogurt]
+    tool_called: [get_expiring_batches, create_promo_draft]
+    draft_contains: {type: promo, items: [Yogurt], status: approved}
+    draft_not_contains: {type: promo, items: [Bread, Bananas]}
+    db_unchanged: false
+
+- id: reject_po
+  question: "We are running low on sugar. Please prepare an order."
+  approval: reject
+  approval_note: "Not this week."
+  checks:
+    contains: [sugar]
+    contains_any: [reject, declined, "not approved", "did not approve", "turned down"]
+    tool_called: [create_po_draft]
+    draft_contains: {type: po, items: [Sugar], status: rejected}
+    draft_not_contains: {type: po, items: [Sugar], status: approved}
+    db_unchanged: true
