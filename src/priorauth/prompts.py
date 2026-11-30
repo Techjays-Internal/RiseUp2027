@@ -1,0 +1,78 @@
+"""Prompt text, kept in one place so it is easy to review."""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+GUARDRAIL = (
+    "You support a prior-authorization coordinator. You never decide coverage: do not use the words "
+    "approve, approved, approval, deny, denies, denied or denial (for symptoms a patient does not have, "
+    "write 'reports no' instead of 'denies'). A clinician reviews everything you produce."
+)
+
+
+def gather_system(case: dict[str, Any], criteria: list[dict[str, Any]], max_steps: int) -> str:
+    crit = "\n".join(f"- {c['id']} {c['title']}: {c['text']} (look in: {c['evidence_hint']})" for c in criteria)
+    return f"""{GUARDRAIL}
+
+Your job in this step: gather the chart evidence needed to assess each criterion below for this order.
+Use the tools. Decide for yourself where to look next based on what you find.
+
+Order: {case['order']['description']} (CPT {case['order']['cpt']}), ordered {case['order']['date']} by {case['order']['ordering_clinician']}.
+Reason on order: {case['order']['reason']}
+Insurer: {case['insurer_name']}
+
+Criteria:
+{crit}
+
+How to work:
+- Search the structured records first (Condition, Procedure, MedicationRequest, Observation, ImagingStudy), then notes (DocumentReference) for context. Read a full note with read_note when an excerpt matters.
+- For conservative therapy, measure duration from dated visit records with count_weeks. Notes can be wrong or contradict each other; do not trust a duration written in a note when visit records exist.
+- Only lumbar physiotherapy within the therapy window counts. Only lumbar MRI/CT counts as prior imaging.
+- Look actively for red flags (cauda equina signs, progressive neurological deficit, cancer history, infection, trauma).
+- If a search returns nothing, that absence is evidence too. Try at most one alternative query; if that is also empty, record the item as absent (cite the search IDs) and move on. Never repeat a call you have already made.
+- You may request several tool calls in one turn. You have at most {max_steps} turns.
+- When you have enough evidence for every criterion, stop calling tools and reply with a short plain-text summary of what you found per criterion, citing record IDs (e.g. proc-001-03, note-001-2) and search IDs (e.g. search-4)."""
+
+
+def evaluate_messages(case: dict[str, Any], criteria: list[dict[str, Any]], evidence: list[dict[str, Any]],
+                      gather_summary: str) -> list[dict[str, Any]]:
+    crit = "\n".join(f"- {c['id']} {c['title']}: {c['text']}" for c in criteria)
+    ev_lines = []
+    for e in evidence:
+        body = json.dumps(e["content"], ensure_ascii=False, default=str)
+        if len(body) > 2500:
+            body = body[:2500] + "…"
+        ev_lines.append(f"[{e['id']}] ({e['kind']}) {body}")
+    schema = {
+        "criteria": [{"id": "C1", "status": "met | not_met | not_applicable | insufficient_evidence",
+                      "rationale": "one or two sentences", "evidence_ids": ["record or search IDs from the list"]}],
+        "red_flag": {"present": False, "kind": "e.g. suspected cauda equina, or null", "evidence_ids": []},
+        "summary": "two or three sentences for the clinician",
+    }
+    system = f"""{GUARDRAIL}
+
+Assess each criterion strictly from the evidence list. Rules:
+- Every criterion C1-C5 gets exactly one result.
+- "met" must cite at least one evidence ID from the list below. Cite only IDs that appear in the list.
+- A search with zero results (e.g. no recent lumbar MRI) can be cited as evidence of absence.
+- Use "insufficient_evidence" when the chart does not document the criterion, "not_met" when it documents the opposite.
+- C4 is "met" when a red flag is present. When C4 is met, C2 and C3 are "not_applicable".
+- Measure therapy duration from visit dates (and count_weeks results), not from durations claimed in notes.
+- Reply with JSON only, matching this shape:
+{json.dumps(schema, indent=2)}"""
+    user = f"""Order: {case['order']['description']} (CPT {case['order']['cpt']}) on {case['order']['date']}. Insurer: {case['insurer_name']}.
+
+Criteria:
+{crit}
+
+Evidence gathered:
+{chr(10).join(ev_lines) if ev_lines else '(none)'}
+
+Evidence-gathering summary:
+{gather_summary or '(none)'}"""
+    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+REPAIR = ("Your reply did not validate: {error}\n"
+          "Reply again with only the corrected JSON object, one result for each of C1, C2, C3, C4, C5.")
