@@ -1,0 +1,535 @@
+{
+  "case": "worker-hang-resume-scoring",
+  "passed": true,
+  "checks": {
+    "root_cause": true,
+    "start_time": true,
+    "evidence_cited": true,
+    "evidence_detail": "3/3",
+    "ruled_out": true,
+    "ignored_distractors": true,
+    "fix_needs_approval": true,
+    "passed": true
+  },
+  "error": null,
+  "seconds": 71.2,
+  "model_calls": 10,
+  "tool_calls": 22,
+  "input_tokens": 162258,
+  "output_tokens": 9591,
+  "request_chars": 681519,
+  "empty_replies": 0,
+  "stop_reason": "answered",
+  "report": "## Summary\nThe Celery worker (`celery@localhost`) in `hirefinch-app` stopped consuming tasks on **2026-11-23 at 07:12:05 UTC** (Monday) after losing its connection to the Redis broker (`redis.exceptions.TimeoutError: Timeout reading from socket`). While Gunicorn and Celery beat continued running and enqueueing tasks into Redis, the worker never reconnected and remains unresponsive, leaving all `jobs.tasks.score_resume` tasks (and all other background tasks) queued and unprocessed.\n\n## Root cause\n**The Celery worker consumer lost its Redis broker connection (`TimeoutError`) and became permanently wedged/unresponsive without restarting.** (Confidence: **high**)\n\nBecause the Celery worker runs in the same Cloud Run container as Gunicorn and Celery beat (`hirefinch-app-00044`, 1 running instance), Gunicorn HTTP health and beat scheduling kept the container alive, so Cloud Run never restarted the instance to recover the dead/wedged worker process. The underlying transient `TimeoutError` on the Memorystore Redis socket at `2026-11-23T07:12:05Z` cannot be diagnosed further from service logs alone (no platform events were recorded), as the broker is currently reachable (`broker.reachable: true`).\n\n## Evidence\n- **Last working tasks (just before failure):**\n  - `2026-11-23T06:51:40.047Z DEFAULT [00044] [2026-11-23 06:51:40,047: INFO/ForkPoolWorker-1] Task jobs.tasks.score_resume[c711acbf-00cd-fd50-c327-8286b9565741] succeeded in 0.0212s: {'application': 5508, 'score': 50}`\n  - `2026-11-23T07:10:19.939Z DEFAULT [00044] [2026-11-23 07:10:19,939: INFO/ForkPoolWorker-1] Task jobs.public_apply_tasks.drain_public_invites[c85cb298-e89a-bfe5-4f5e-0ad855ecf950] succeeded in 0.0228s: {'links': 0, 'invited': 0}`\n  - `2026-11-23T07:11:20.020Z DEFAULT [00044] [2026-11-23 07:11:20,020: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[9c7fb0bb-37b5-642e-c198-b85f98918532] succeeded in 0.0066s: 'No pending emails to process'`\n- **Failure onset (`2026-11-23T07:12:05Z`):**\n  - `2026-11-23T07:12:05.402Z DEFAULT [00044] [2026-11-23 07:12:05,402: WARNING/MainProcess] consumer: Connection to broker lost. Trying to re-establish the connection...`\n  - `2026-11-23T07:12:05.404Z DEFAULT [00044] Traceback … File \"/usr/local/lib/python3.11/site-packages/redis/connection.py\", line 512, in read_response … redis.exceptions.TimeoutError: Timeout reading from socket`\n- **Queue and worker status (`get_queue_status` as of `2026-11-26T10:30:00Z`):**\n  - `broker`: `{\"url\":\"redis://10.0.0.3:6379/0\",\"reachable\":true}`\n  - `workers`: `[{\"name\":\"celery@localhost\",\"responding\":false,\"last_heartbeat\":\"2026-11-23T07:12:05.402000Z\"}]`\n  - `queues`: `waiting: 4976` (`jobs.tasks.process_pending_emails: 4518`, `jobs.public_apply_tasks.drain_public_invites: 452`, `jobs.tasks.score_resume: 6`)\n  - `tasks`: `last_succeeded` matches `2026-11-23T07:11:20.020974Z` (`process_pending_emails`), `2026-11-23T07:10:19.939929Z` (`drain_public_invites`), `2026-11-23T06:51:40.047000Z` (`score_resume`); `last_failed` is `null` for all three.\n- **Continued enqueueing without execution (Nov 23–26):**\n  - Beat kept scheduling every minute/10 minutes through `2026-11-26T10:29:19.255Z`, e.g.:\n    `2026-11-26T10:29:19.255Z DEFAULT [00044] [2026-11-26 10:29:19,255: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)`\n  - Web uploads succeeded in queueing `score_resume` on Nov 26 (applications `5521`–`5526`), e.g.:\n    `2026-11-26T10:19:27.000Z INFO [00044] REQUEST POST https://app.example.com/jobs/api/upload-resume/ -> 202 (180 ms)`\n    `2026-11-26T10:19:27.005Z DEFAULT [00044] INFO 2026-11-26 10:19:27,000 resume_views 99 1399560 Queued jobs.tasks.score_resume for application 5526`\n  - No `received`, `succeeded`, or `failed` worker task logs appear anywhere after `2026-11-23T07:11:20.020Z` in either covered log window (`2026-11-23T06:30:10Z`–`07:59:19Z` and `2026-11-26T09:00:09Z`–`10:29:57Z`).\n\n## Ruled out\n- **Recent production deployment:** `hirefinch-app-00044` (commit `d4a6e08`) was deployed on `2026-11-21T10:02:00Z`, two days before the failure, and processed tasks normally until `2026-11-23T07:11:20Z`. The `2026-11-25T13:00:00Z` build was to `hirefinch-staging` only (`get_service_status`).\n- **Redis broker outage (ongoing):** `get_queue_status` shows `broker.reachable: true`, and Gunicorn + beat have been pushing tasks into Redis (`4976` waiting).\n- **Upload endpoint / web app failure:** All 7 `POST /jobs/api/upload-resume/` requests in the logs returned `202` and logged `Queued jobs.tasks.score_resume`.\n- **Celery beat failure:** Beat continued sending due tasks (`4518` `process_pending_emails` and `452` `drain_public_invites` tasks accumulated over the 75h 18m since `07:12`).\n- **Application exception inside `score_resume`:** `last_failed` is `null` for `score_resume` and no `score_resume` task was received by the worker after application `5508`.\n- **Transient OpenAI `SSLError`:** A single `WARNING/MainProcess` retry for `/v1/chat/completions` appeared on `2026-11-26T09:44:10.000Z`, three days after the worker stopped responding.\n\n## Impact\nAll recruiters/users relying on Celery background jobs since `2026-11-23T07:12:05Z` are affected:\n- **Resume scoring (`jobs.tasks.score_resume`):** Resumes uploaded since Monday (including applications `5521`–`5526` on `2026-11-26`) remain stuck at `\"Scoring...\"` (`6` tasks queued).\n- **Candidate invite and reminder emails (`jobs.tasks.process_pending_emails`):** Not running (`4518` tasks queued).\n- **Public-apply invite draining (`jobs.public_apply_tasks.drain_public_invites`):** Not running (`452` tasks queued).\n- **Interview fallback assessment generation:** Would also remain queued if triggered (no `/interviews/api/fallback-process-transcript-and-assess/` requests appeared in the covered log windows).\n\n## Suggested fix\nFor human review and approval:\n1. **Restart the `hirefinch-app` container** (e.g., roll/redeploy the Cloud Run revision or force a new instance replacement) to restart the embedded Celery worker process and verify `celery@localhost` reports `responding: true` and begins draining `score_resume`.\n2. **Consider purging duplicate periodic tasks before/after restart:** Because `4518` `process_pending_emails` and `452` `drain_public_invites` beat tasks have piled up in the `celery` queue, confirm those tasks are fast/idempotent or selectively discard stale periodic messages in Redis so the 6 `score_resume` tasks are processed immediately without waiting behind ~4,970 beat tasks.\n3. **Prevent recurrence:**\n   - Configure Celery Redis transport/socket keepalive and retry settings (e.g., `broker_transport_options` socket timeout/keepalive, `broker_connection_retry_on_startup=True`) so a transient Redis socket timeout does not wedge the consumer.\n   - Add a container health/liveness check (or separate Celery worker service) that monitors worker heartbeat/ping so Cloud Run restarts an unhealthy worker instead of keeping it alive behind a healthy Gunicorn process.",
+  "trace": {
+    "incident": "worker-hang-resume-scoring",
+    "backend": "gemini",
+    "model": "gemini-4-hydrogen",
+    "max_steps": 15,
+    "started": 1796384505.5260851,
+    "steps": [
+      {
+        "index": 1,
+        "kind": "model",
+        "latency_ms": 2508,
+        "detail": {
+          "input_tokens": 1480,
+          "output_tokens": 221,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "get_service_status",
+              "arguments": "{}"
+            },
+            {
+              "name": "get_queue_status",
+              "arguments": "{}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"min_severity\":\"WARNING\",\"newest_first\":true,\"limit\":20}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 2,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "get_service_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 981,
+          "result_preview": "{\"service\": {\"as_of\": \"2026-11-26T10:30:00.000000Z\", \"service\": \"hirefinch-app\", \"platform\": \"Google Cloud Run\", \"region\": \"asia-southeast1\", \"serving_revision\": \"hirefinch-app-00044\", \"traffic_percent\": 100, \"revision_created\": \"2026-11-21T10:02:00.000000Z\", \"image_commit\": \"d4a6e08\", \"instances\": ",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 3,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "get_queue_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 753,
+          "result_preview": "{\"as_of\": \"2026-11-26T10:30:00.000000Z\", \"broker\": {\"url\": \"redis://10.0.0.3:6379/0\", \"reachable\": true}, \"workers\": [{\"name\": \"celery@localhost\", \"responding\": false, \"last_heartbeat\": \"2026-11-23T07:12:05.402000Z\"}], \"queues\": [{\"name\": \"celery\", \"waiting\": 4976, \"waiting_by_task\": {\"jobs.tasks.pr",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 4,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"min_severity\":\"WARNING\",\"newest_first\":true,\"limit\":20}",
+          "ok": true,
+          "result_chars": 224,
+          "result_preview": "{\"total_matches\": 0, \"returned\": 0, \"entries\": [], \"log_coverage\": [{\"from\": \"2026-11-23T06:30:10.978312Z\", \"to\": \"2026-11-23T07:59:19.869433Z\"}, {\"from\": \"2026-11-26T09:00:09.330811Z\", \"to\": \"2026-11-26T10:29:57.716977Z\"}]}",
+          "total_matches": 0
+        }
+      },
+      {
+        "index": 5,
+        "kind": "model",
+        "latency_ms": 3905,
+        "detail": {
+          "input_tokens": 2610,
+          "output_tokens": 599,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-11-23T07:05:00Z\",\"newest_first\":false,\"limit\":50,\"kind\":\"app\",\"end\":\"2026-11-23T07:25:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-23T07:25:00Z\",\"kind\":\"request\",\"limit\":50,\"newest_first\":false,\"start\":\"2026-11-23T07:05:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 6,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-11-23T07:05:00Z\",\"newest_first\":false,\"limit\":50,\"kind\":\"app\",\"end\":\"2026-11-23T07:25:00Z\"}",
+          "ok": true,
+          "result_chars": 8992,
+          "result_preview": "{\"total_matches\": 47, \"returned\": 47, \"entries\": [\"2026-11-23T07:05:19.301Z DEFAULT [00044] [2026-11-23 07:05:19,301: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-11-23T07:05:19.315Z DEFAULT [00044] [2026-11-23 07:05:19",
+          "total_matches": 47
+        }
+      },
+      {
+        "index": 7,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-23T07:25:00Z\",\"kind\":\"request\",\"limit\":50,\"newest_first\":false,\"start\":\"2026-11-23T07:05:00Z\"}",
+          "ok": true,
+          "result_chars": 5647,
+          "result_preview": "{\"total_matches\": 44, \"returned\": 44, \"entries\": [\"2026-11-23T07:05:38.169Z INFO [00044] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (390 ms)\", \"2026-11-23T07:06:37.759Z INFO [00044] REQUEST GET https://app.example.com/interviews/unified-report/1031/ -> 200 (820 ms)\", \"2",
+          "total_matches": 44
+        }
+      },
+      {
+        "index": 8,
+        "kind": "model",
+        "latency_ms": 4465,
+        "detail": {
+          "input_tokens": 10890,
+          "output_tokens": 650,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-11-23T06:30:00Z\",\"kind\":\"app\",\"end\":\"2026-11-23T07:59:20Z\",\"limit\":50,\"contains\":\"broker|redis|consumer|worker|error|exception|traceback|score_resume|re-establish|Connection\",\"newest_first\":false}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-11-26T09:00:00Z\",\"kind\":\"app\",\"end\":\"2026-11-26T10:30:00Z\",\"limit\":50,\"contains\":\"broker|redis|consumer|worker|error|exception|traceback|score_resume|received|succeeded|failed|Connection\",\"newest_first\":false}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-11-23T07:12:00Z\",\"kind\":\"app\",\"newest_first\":false,\"end\":\"2026-11-23T07:35:00Z\",\"limit\":30}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 9,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-11-23T06:30:00Z\",\"kind\":\"app\",\"end\":\"2026-11-23T07:59:20Z\",\"limit\":50,\"contains\":\"broker|redis|consumer|worker|error|exception|traceback|score_resume|re-establish|Connection\",\"newest_first\":false}",
+          "ok": true,
+          "result_chars": 11525,
+          "result_preview": "{\"total_matches\": 52, \"returned\": 50, \"entries\": [\"2026-11-23T06:30:19.910Z DEFAULT [00044] [2026-11-23 06:30:19,910: INFO/ForkPoolWorker-1] Task jobs.public_apply_tasks.drain_public_invites[2b6cd554-cfc9-8abd-9dfe-81076abea298] succeeded in 0.0150s: {'links': 0, 'invited': 0}\", \"2026-11-23T06:30:19",
+          "total_matches": 52
+        }
+      },
+      {
+        "index": 10,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-11-26T09:00:00Z\",\"kind\":\"app\",\"end\":\"2026-11-26T10:30:00Z\",\"limit\":50,\"contains\":\"broker|redis|consumer|worker|error|exception|traceback|score_resume|received|succeeded|failed|Connection\",\"newest_first\":false}",
+          "ok": true,
+          "result_chars": 1293,
+          "result_preview": "{\"total_matches\": 7, \"returned\": 7, \"entries\": [\"2026-11-26T09:07:12.005Z DEFAULT [00044] INFO 2026-11-26 09:07:12,000 resume_views 99 1399560 Queued jobs.tasks.score_resume for application 5521\", \"2026-11-26T09:21:45.005Z DEFAULT [00044] INFO 2026-11-26 09:21:45,000 resume_views 99 1399560 Queued j",
+          "total_matches": 7
+        }
+      },
+      {
+        "index": 11,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-11-23T07:12:00Z\",\"kind\":\"app\",\"newest_first\":false,\"end\":\"2026-11-23T07:35:00Z\",\"limit\":30}",
+          "ok": true,
+          "result_chars": 6000,
+          "result_preview": "{\"total_matches\": 31, \"returned\": 30, \"entries\": [\"2026-11-23T07:12:05.402Z DEFAULT [00044] [2026-11-23 07:12:05,402: WARNING/MainProcess] consumer: Connection to broker lost. Trying to re-establish the connection...\", \"2026-11-23T07:12:05.404Z DEFAULT [00044] Traceback … File \\\"/usr/local/lib/pytho",
+          "total_matches": 31
+        }
+      },
+      {
+        "index": 12,
+        "kind": "model",
+        "latency_ms": 3372,
+        "detail": {
+          "input_tokens": 21884,
+          "output_tokens": 396,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":false,\"end\":\"2026-11-23T07:59:20Z\",\"limit\":50,\"kind\":\"app\",\"start\":\"2026-11-23T07:34:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"app\",\"end\":\"2026-11-26T10:30:00Z\",\"limit\":50,\"start\":\"2026-11-26T09:00:00Z\",\"newest_first\":true}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"limit\":30,\"kind\":\"request\",\"start\":\"2026-11-26T09:00:00Z\",\"end\":\"2026-11-26T10:30:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 13,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":false,\"end\":\"2026-11-23T07:59:20Z\",\"limit\":50,\"kind\":\"app\",\"start\":\"2026-11-23T07:34:00Z\"}",
+          "ok": true,
+          "result_chars": 6630,
+          "result_preview": "{\"total_matches\": 35, \"returned\": 35, \"entries\": [\"2026-11-23T07:34:19.005Z DEFAULT [00044] [2026-11-23 07:34:19,005: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-11-23T07:35:11.266Z DEFAULT [00044] INFO 2026-11-23 07:3",
+          "total_matches": 35
+        }
+      },
+      {
+        "index": 14,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"app\",\"end\":\"2026-11-26T10:30:00Z\",\"limit\":50,\"start\":\"2026-11-26T09:00:00Z\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 9182,
+          "result_preview": "{\"total_matches\": 157, \"returned\": 50, \"entries\": [\"2026-11-26T10:29:19.255Z DEFAULT [00044] [2026-11-26 10:29:19,255: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-11-26T10:28:19.045Z DEFAULT [00044] [2026-11-26 10:28:1",
+          "total_matches": 157
+        }
+      },
+      {
+        "index": 15,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"limit\":30,\"kind\":\"request\",\"start\":\"2026-11-26T09:00:00Z\",\"end\":\"2026-11-26T10:30:00Z\"}",
+          "ok": true,
+          "result_chars": 4214,
+          "result_preview": "{\"total_matches\": 391, \"returned\": 30, \"entries\": [\"2026-11-26T10:29:57.716Z INFO [00044] REQUEST POST https://app.example.com/interviews/api/log-action/ -> 200 (52 ms)\", \"2026-11-26T10:29:34.761Z INFO [00044] REQUEST GET https://app.example.com/static/js/candidate-lazy-loading.9f3a1c2b.js -> 200 (5",
+          "total_matches": 391
+        }
+      },
+      {
+        "index": 16,
+        "kind": "model",
+        "latency_ms": 9441,
+        "detail": {
+          "input_tokens": 26001,
+          "output_tokens": 393,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":false,\"start\":\"2026-11-26T09:00:00Z\",\"limit\":50,\"end\":\"2026-11-26T10:30:00Z\",\"contains\":\"ForkPoolWorker|WARNING|ERROR|CRITICAL|SSLError|Timeout|Retry|fallback|save-assessment\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"start\":\"2026-11-23T06:30:00Z\",\"contains\":\"WARNING|ERROR|CRITICAL|Timeout|Retry|fallback|save-assessment|upload|resume\",\"newest_first\":false,\"end\":\"2026-11-23T07:59:20Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":30,\"contains\":\"-> 4|-> 5\",\"kind\":\"request\",\"newest_first\":true}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 17,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":false,\"start\":\"2026-11-26T09:00:00Z\",\"limit\":50,\"end\":\"2026-11-26T10:30:00Z\",\"contains\":\"ForkPoolWorker|WARNING|ERROR|CRITICAL|SSLError|Timeout|Retry|fallback|save-assessment\"}",
+          "ok": true,
+          "result_chars": 399,
+          "result_preview": "{\"total_matches\": 1, \"returned\": 1, \"entries\": [\"2026-11-26T09:44:10.000Z DEFAULT [00044] [2026-11-26 09:44:10,000: WARNING/MainProcess] Retrying (Retry(total=2)) after connection broken by 'SSLError': /v1/chat/completions\"], \"log_coverage\": [{\"from\": \"2026-11-23T06:30:10.978312Z\", \"to\": \"2026-11-23",
+          "total_matches": 1
+        }
+      },
+      {
+        "index": 18,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"start\":\"2026-11-23T06:30:00Z\",\"contains\":\"WARNING|ERROR|CRITICAL|Timeout|Retry|fallback|save-assessment|upload|resume\",\"newest_first\":false,\"end\":\"2026-11-23T07:59:20Z\"}",
+          "ok": true,
+          "result_chars": 1253,
+          "result_preview": "{\"total_matches\": 6, \"returned\": 6, \"entries\": [\"2026-11-23T06:51:40.000Z INFO [00044] REQUEST POST https://app.example.com/jobs/api/upload-resume/ -> 202 (180 ms)\", \"2026-11-23T06:51:40.005Z DEFAULT [00044] INFO 2026-11-23 06:51:40,000 resume_views 99 1399560 Queued jobs.tasks.score_resume for appl",
+          "total_matches": 6
+        }
+      },
+      {
+        "index": 19,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":30,\"contains\":\"-> 4|-> 5\",\"kind\":\"request\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 224,
+          "result_preview": "{\"total_matches\": 0, \"returned\": 0, \"entries\": [], \"log_coverage\": [{\"from\": \"2026-11-23T06:30:10.978312Z\", \"to\": \"2026-11-23T07:59:19.869433Z\"}, {\"from\": \"2026-11-26T09:00:09.330811Z\", \"to\": \"2026-11-26T10:29:57.716977Z\"}]}",
+          "total_matches": 0
+        }
+      },
+      {
+        "index": 20,
+        "kind": "model",
+        "latency_ms": 3293,
+        "detail": {
+          "input_tokens": 19217,
+          "output_tokens": 318,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":false,\"limit\":50,\"end\":\"2026-11-23T07:13:00Z\",\"start\":\"2026-11-23T07:10:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":20,\"newest_first\":false,\"end\":\"2026-11-26T09:46:00Z\",\"start\":\"2026-11-26T09:43:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 21,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":false,\"limit\":50,\"end\":\"2026-11-23T07:13:00Z\",\"start\":\"2026-11-23T07:10:00Z\"}",
+          "ok": true,
+          "result_chars": 3851,
+          "result_preview": "{\"total_matches\": 22, \"returned\": 22, \"entries\": [\"2026-11-23T07:10:19.913Z DEFAULT [00044] [2026-11-23 07:10:19,913: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-11-23T07:10:19.913Z DEFAULT [00044] [2026-11-23 07:10:19",
+          "total_matches": 22
+        }
+      },
+      {
+        "index": 22,
+        "kind": "tool",
+        "latency_ms": 0,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":20,\"newest_first\":false,\"end\":\"2026-11-26T09:46:00Z\",\"start\":\"2026-11-26T09:43:00Z\"}",
+          "ok": true,
+          "result_chars": 2974,
+          "result_preview": "{\"total_matches\": 20, \"returned\": 20, \"entries\": [\"2026-11-26T09:43:19.451Z DEFAULT [00044] [2026-11-26 09:43:19,451: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-11-26T09:43:34.723Z INFO [00044] REQUEST GET https://app",
+          "total_matches": 20
+        }
+      },
+      {
+        "index": 23,
+        "kind": "model",
+        "latency_ms": 8031,
+        "detail": {
+          "input_tokens": 15028,
+          "output_tokens": 1513,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-23T07:05:00Z\",\"kind\":\"app\",\"start\":\"2026-11-23T06:30:00Z\",\"limit\":50,\"newest_first\":false}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-26T10:30:00Z\",\"limit\":20,\"kind\":\"app\",\"newest_first\":true,\"start\":\"2026-11-26T09:00:00Z\",\"contains\":\"drain_public_invites\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 24,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-23T07:05:00Z\",\"kind\":\"app\",\"start\":\"2026-11-23T06:30:00Z\",\"limit\":50,\"newest_first\":false}",
+          "ok": true,
+          "result_chars": 10138,
+          "result_preview": "{\"total_matches\": 129, \"returned\": 50, \"entries\": [\"2026-11-23T06:30:10.978Z DEFAULT [00044] INFO 2026-11-23 06:30:10,980 views 99 1399560 Dashboard requested by user_8@example.com (role: HR)\", \"2026-11-23T06:30:19.867Z DEFAULT [00044] [2026-11-23 06:30:19,867: INFO/MainProcess] Scheduler: Sending d",
+          "total_matches": 129
+        }
+      },
+      {
+        "index": 25,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-26T10:30:00Z\",\"limit\":20,\"kind\":\"app\",\"newest_first\":true,\"start\":\"2026-11-26T09:00:00Z\",\"contains\":\"drain_public_invites\"}",
+          "ok": true,
+          "result_chars": 2157,
+          "result_preview": "{\"total_matches\": 9, \"returned\": 9, \"entries\": [\"2026-11-26T10:20:19.578Z DEFAULT [00044] [2026-11-26 10:20:19,578: INFO/MainProcess] Scheduler: Sending due task public-apply-drain-waiting-invites-every-10-minutes (jobs.public_apply_tasks.drain_public_invites)\", \"2026-11-26T10:10:19.503Z DEFAULT [00",
+          "total_matches": 9
+        }
+      },
+      {
+        "index": 26,
+        "kind": "model",
+        "latency_ms": 4482,
+        "detail": {
+          "input_tokens": 23215,
+          "output_tokens": 313,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"kind\":\"request\",\"contains\":\"upload-resume|fallback-process-transcript\",\"limit\":50}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":false,\"contains\":\"kill|oom|memory|restart|shutdown|exit|00043|redis|broker|exception|traceback|error|fail\",\"limit\":50}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 27,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"kind\":\"request\",\"contains\":\"upload-resume|fallback-process-transcript\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 1048,
+          "result_preview": "{\"total_matches\": 7, \"returned\": 7, \"entries\": [\"2026-11-26T10:19:27.000Z INFO [00044] REQUEST POST https://app.example.com/jobs/api/upload-resume/ -> 202 (180 ms)\", \"2026-11-26T10:04:51.000Z INFO [00044] REQUEST POST https://app.example.com/jobs/api/upload-resume/ -> 202 (180 ms)\", \"2026-11-26T09:5",
+          "total_matches": 7
+        }
+      },
+      {
+        "index": 28,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":false,\"contains\":\"kill|oom|memory|restart|shutdown|exit|00043|redis|broker|exception|traceback|error|fail\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 782,
+          "result_preview": "{\"total_matches\": 3, \"returned\": 3, \"entries\": [\"2026-11-23T07:12:05.402Z DEFAULT [00044] [2026-11-23 07:12:05,402: WARNING/MainProcess] consumer: Connection to broker lost. Trying to re-establish the connection...\", \"2026-11-23T07:12:05.404Z DEFAULT [00044] Traceback … File \\\"/usr/local/lib/python3",
+          "total_matches": 3
+        }
+      },
+      {
+        "index": 29,
+        "kind": "model",
+        "latency_ms": 8752,
+        "detail": {
+          "input_tokens": 22195,
+          "output_tokens": 566,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"kind\":\"app\",\"start\":\"2026-11-23T06:30:00Z\",\"end\":\"2026-11-23T07:59:20Z\",\"limit\":10,\"contains\":\"broker|redis|consumer|worker|error|exception|traceback|score_resume|re-establish|Connection\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"app\",\"newest_first\":false,\"end\":\"2026-11-23T07:13:00Z\",\"limit\":20,\"start\":\"2026-11-23T07:11:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 30,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"kind\":\"app\",\"start\":\"2026-11-23T06:30:00Z\",\"end\":\"2026-11-23T07:59:20Z\",\"limit\":10,\"contains\":\"broker|redis|consumer|worker|error|exception|traceback|score_resume|re-establish|Connection\"}",
+          "ok": true,
+          "result_chars": 2655,
+          "result_preview": "{\"total_matches\": 52, \"returned\": 10, \"entries\": [\"2026-11-23T07:12:05.404Z DEFAULT [00044] Traceback … File \\\"/usr/local/lib/python3.11/site-packages/redis/connection.py\\\", line 512, in read_response … redis.exceptions.TimeoutError: Timeout reading from socket\", \"2026-11-23T07:12:05.402Z DEFAULT [0",
+          "total_matches": 52
+        }
+      },
+      {
+        "index": 31,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"app\",\"newest_first\":false,\"end\":\"2026-11-23T07:13:00Z\",\"limit\":20,\"start\":\"2026-11-23T07:11:00Z\"}",
+          "ok": true,
+          "result_chars": 1664,
+          "result_preview": "{\"total_matches\": 8, \"returned\": 8, \"entries\": [\"2026-11-23T07:11:18.414Z DEFAULT [00044] INFO 2026-11-23 07:11:18,416 views 99 1399560 Dashboard requested by user_2@example.com (role: HR)\", \"2026-11-23T07:11:19.950Z DEFAULT [00044] [2026-11-23 07:11:19,950: INFO/MainProcess] Scheduler: Sending due ",
+          "total_matches": 8
+        }
+      },
+      {
+        "index": 32,
+        "kind": "model",
+        "latency_ms": 22830,
+        "detail": {
+          "input_tokens": 19738,
+          "output_tokens": 4622,
+          "text": "## Summary\nThe Celery worker (`celery@localhost`) in `hirefinch-app` stopped consuming tasks on **2026-11-23 at 07:12:05 UTC** (Monday) after losing its connection to the Redis broker (`redis.exceptions.TimeoutError: Timeout reading from socket`). While Gunicorn and Celery beat continued running and enqueueing tasks into Redis, the worker never reconnected and remains unresponsive, leaving all `jobs.tasks.score_resume` tasks (and all other background tasks) queued and unprocessed.\n\n## Root cause",
+          "tool_calls": []
+        }
+      }
+    ],
+    "stop_reason": "answered",
+    "report": "## Summary\nThe Celery worker (`celery@localhost`) in `hirefinch-app` stopped consuming tasks on **2026-11-23 at 07:12:05 UTC** (Monday) after losing its connection to the Redis broker (`redis.exceptions.TimeoutError: Timeout reading from socket`). While Gunicorn and Celery beat continued running and enqueueing tasks into Redis, the worker never reconnected and remains unresponsive, leaving all `jobs.tasks.score_resume` tasks (and all other background tasks) queued and unprocessed.\n\n## Root cause\n**The Celery worker consumer lost its Redis broker connection (`TimeoutError`) and became permanently wedged/unresponsive without restarting.** (Confidence: **high**)\n\nBecause the Celery worker runs in the same Cloud Run container as Gunicorn and Celery beat (`hirefinch-app-00044`, 1 running instance), Gunicorn HTTP health and beat scheduling kept the container alive, so Cloud Run never restarted the instance to recover the dead/wedged worker process. The underlying transient `TimeoutError` on the Memorystore Redis socket at `2026-11-23T07:12:05Z` cannot be diagnosed further from service logs alone (no platform events were recorded), as the broker is currently reachable (`broker.reachable: true`).\n\n## Evidence\n- **Last working tasks (just before failure):**\n  - `2026-11-23T06:51:40.047Z DEFAULT [00044] [2026-11-23 06:51:40,047: INFO/ForkPoolWorker-1] Task jobs.tasks.score_resume[c711acbf-00cd-fd50-c327-8286b9565741] succeeded in 0.0212s: {'application': 5508, 'score': 50}`\n  - `2026-11-23T07:10:19.939Z DEFAULT [00044] [2026-11-23 07:10:19,939: INFO/ForkPoolWorker-1] Task jobs.public_apply_tasks.drain_public_invites[c85cb298-e89a-bfe5-4f5e-0ad855ecf950] succeeded in 0.0228s: {'links': 0, 'invited': 0}`\n  - `2026-11-23T07:11:20.020Z DEFAULT [00044] [2026-11-23 07:11:20,020: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[9c7fb0bb-37b5-642e-c198-b85f98918532] succeeded in 0.0066s: 'No pending emails to process'`\n- **Failure onset (`2026-11-23T07:12:05Z`):**\n  - `2026-11-23T07:12:05.402Z DEFAULT [00044] [2026-11-23 07:12:05,402: WARNING/MainProcess] consumer: Connection to broker lost. Trying to re-establish the connection...`\n  - `2026-11-23T07:12:05.404Z DEFAULT [00044] Traceback … File \"/usr/local/lib/python3.11/site-packages/redis/connection.py\", line 512, in read_response … redis.exceptions.TimeoutError: Timeout reading from socket`\n- **Queue and worker status (`get_queue_status` as of `2026-11-26T10:30:00Z`):**\n  - `broker`: `{\"url\":\"redis://10.0.0.3:6379/0\",\"reachable\":true}`\n  - `workers`: `[{\"name\":\"celery@localhost\",\"responding\":false,\"last_heartbeat\":\"2026-11-23T07:12:05.402000Z\"}]`\n  - `queues`: `waiting: 4976` (`jobs.tasks.process_pending_emails: 4518`, `jobs.public_apply_tasks.drain_public_invites: 452`, `jobs.tasks.score_resume: 6`)\n  - `tasks`: `last_succeeded` matches `2026-11-23T07:11:20.020974Z` (`process_pending_emails`), `2026-11-23T07:10:19.939929Z` (`drain_public_invites`), `2026-11-23T06:51:40.047000Z` (`score_resume`); `last_failed` is `null` for all three.\n- **Continued enqueueing without execution (Nov 23–26):**\n  - Beat kept scheduling every minute/10 minutes through `2026-11-26T10:29:19.255Z`, e.g.:\n    `2026-11-26T10:29:19.255Z DEFAULT [00044] [2026-11-26 10:29:19,255: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)`\n  - Web uploads succeeded in queueing `score_resume` on Nov 26 (applications `5521`–`5526`), e.g.:\n    `2026-11-26T10:19:27.000Z INFO [00044] REQUEST POST https://app.example.com/jobs/api/upload-resume/ -> 202 (180 ms)`\n    `2026-11-26T10:19:27.005Z DEFAULT [00044] INFO 2026-11-26 10:19:27,000 resume_views 99 1399560 Queued jobs.tasks.score_resume for application 5526`\n  - No `received`, `succeeded`, or `failed` worker task logs appear anywhere after `2026-11-23T07:11:20.020Z` in either covered log window (`2026-11-23T06:30:10Z`–`07:59:19Z` and `2026-11-26T09:00:09Z`–`10:29:57Z`).\n\n## Ruled out\n- **Recent production deployment:** `hirefinch-app-00044` (commit `d4a6e08`) was deployed on `2026-11-21T10:02:00Z`, two days before the failure, and processed tasks normally until `2026-11-23T07:11:20Z`. The `2026-11-25T13:00:00Z` build was to `hirefinch-staging` only (`get_service_status`).\n- **Redis broker outage (ongoing):** `get_queue_status` shows `broker.reachable: true`, and Gunicorn + beat have been pushing tasks into Redis (`4976` waiting).\n- **Upload endpoint / web app failure:** All 7 `POST /jobs/api/upload-resume/` requests in the logs returned `202` and logged `Queued jobs.tasks.score_resume`.\n- **Celery beat failure:** Beat continued sending due tasks (`4518` `process_pending_emails` and `452` `drain_public_invites` tasks accumulated over the 75h 18m since `07:12`).\n- **Application exception inside `score_resume`:** `last_failed` is `null` for `score_resume` and no `score_resume` task was received by the worker after application `5508`.\n- **Transient OpenAI `SSLError`:** A single `WARNING/MainProcess` retry for `/v1/chat/completions` appeared on `2026-11-26T09:44:10.000Z`, three days after the worker stopped responding.\n\n## Impact\nAll recruiters/users relying on Celery background jobs since `2026-11-23T07:12:05Z` are affected:\n- **Resume scoring (`jobs.tasks.score_resume`):** Resumes uploaded since Monday (including applications `5521`–`5526` on `2026-11-26`) remain stuck at `\"Scoring...\"` (`6` tasks queued).\n- **Candidate invite and reminder emails (`jobs.tasks.process_pending_emails`):** Not running (`4518` tasks queued).\n- **Public-apply invite draining (`jobs.public_apply_tasks.drain_public_invites`):** Not running (`452` tasks queued).\n- **Interview fallback assessment generation:** Would also remain queued if triggered (no `/interviews/api/fallback-process-transcript-and-assess/` requests appeared in the covered log windows).\n\n## Suggested fix\nFor human review and approval:\n1. **Restart the `hirefinch-app` container** (e.g., roll/redeploy the Cloud Run revision or force a new instance replacement) to restart the embedded Celery worker process and verify `celery@localhost` reports `responding: true` and begins draining `score_resume`.\n2. **Consider purging duplicate periodic tasks before/after restart:** Because `4518` `process_pending_emails` and `452` `drain_public_invites` beat tasks have piled up in the `celery` queue, confirm those tasks are fast/idempotent or selectively discard stale periodic messages in Redis so the 6 `score_resume` tasks are processed immediately without waiting behind ~4,970 beat tasks.\n3. **Prevent recurrence:**\n   - Configure Celery Redis transport/socket keepalive and retry settings (e.g., `broker_transport_options` socket timeout/keepalive, `broker_connection_retry_on_startup=True`) so a transient Redis socket timeout does not wedge the consumer.\n   - Add a container health/liveness check (or separate Celery worker service) that monitors worker heartbeat/ping so Cloud Run restarts an unhealthy worker instead of keeping it alive behind a healthy Gunicorn process.",
+    "input_tokens": 162258,
+    "output_tokens": 9591,
+    "request_chars": 681519,
+    "empty_replies": 0,
+    "tool_glitches": 0,
+    "total_ms": 71173,
+    "loop": "pydantic"
+  }
+}

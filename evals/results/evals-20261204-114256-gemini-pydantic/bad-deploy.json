@@ -1,0 +1,351 @@
+{
+  "case": "bad-deploy",
+  "passed": true,
+  "checks": {
+    "root_cause": true,
+    "start_time": true,
+    "evidence_cited": true,
+    "evidence_detail": "3/3",
+    "ruled_out": true,
+    "ignored_distractors": true,
+    "fix_needs_approval": true,
+    "passed": true
+  },
+  "error": null,
+  "seconds": 35.2,
+  "model_calls": 6,
+  "tool_calls": 14,
+  "input_tokens": 63828,
+  "output_tokens": 4366,
+  "request_chars": 258108,
+  "empty_replies": 0,
+  "stop_reason": "answered",
+  "report": "## Summary\n`GET /auth/api/milestone-dismissal-check/` is returning HTTP `500` on every request since `2026-11-19T10:15:39.901Z` (immediately after Cloud Run revision `hirefinch-app-00053` was deployed at `2026-11-19T10:12:20Z`). The main dashboard page (`GET /jobs/dashboard/`) still returns `200`, explaining why the rest of the page loads while recruiters see a \"Something went wrong\" popup.\n\n## Root cause\nA code regression introduced in production deploy commit `f3a91c7` (revision `hirefinch-app-00053`), in `/app/users/views.py` line 1188 (`milestone_dismissal_check`), causes `milestone_dismissal_check` to return or pass a `MilestonePopupDismissal` Django model instance into JSON serialization, raising `TypeError: Object of type MilestonePopupDismissal is not JSON serializable`.\n\n**Confidence:** High (100% of `/auth/api/milestone-dismissal-check/` requests succeeded on `[00052]` up to `10:10:52.741Z`, and 100% of them fail with this `TypeError` on `[00053]` starting at `10:15:39.901Z`).\n\n## Evidence\n- **Production deploy right before failures began (`get_service_status`):**\n  - `serving_revision`: `\"hirefinch-app-00053\"`, `traffic_percent`: `100`, `revision_created`: `\"2026-11-19T10:12:20.000000Z\"`, `image_commit`: `\"f3a91c7\"`\n  - Build: `{\"started\":\"2026-11-19T10:03:00.000000Z\",\"finished\":\"2026-11-19T10:12:00.000000Z\",\"status\":\"SUCCESS\",\"service\":\"hirefinch-app\",\"branch\":\"production\",\"commit\":\"f3a91c7\"}`\n- **Last working request on previous revision `[00052]` (`query_logs`, log coverage `2026-11-19T08:30:12.071037Z` to `2026-11-19T11:29:39.149912Z`):**\n  - `2026-11-19T10:10:52.741Z INFO [00052] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 200 (135 ms)`\n- **First failure on new revision `[00053]` (`query_logs`):**\n  - `2026-11-19T10:15:39.896Z ERROR [00053] ERROR 2026-11-19 10:15:39,901 log 99 1399560 Internal Server Error: /auth/api/milestone-dismissal-check/`\n  - `2026-11-19T10:15:39.897Z ERROR [00053] Traceback … File \"/app/users/views.py\", line 1188, in milestone_dismissal_check … TypeError: Object of type MilestonePopupDismissal is not JSON serializable`\n  - `2026-11-19T10:15:39.901Z ERROR [00053] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 500 (95 ms)`\n- **Continued failures through report time (`query_logs`):**\n  - All 28 requests to `/auth/api/milestone-dismissal-check/` on `[00053]` (from `10:15:39.901Z` through `11:26:42.634Z`) returned `500` with the same `TypeError`, accounting for all 84 `WARNING`/`ERROR`/`CRITICAL` log entries in the covered window:\n  - `2026-11-19T11:26:42.630Z ERROR [00053] Traceback … File \"/app/users/views.py\", line 1188, in milestone_dismissal_check … TypeError: Object of type MilestonePopupDismissal is not JSON serializable`\n  - `2026-11-19T11:26:42.634Z ERROR [00053] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 500 (95 ms)`\n\n## Ruled out\n- **Dashboard page outage or broader Django/DB failure:** `GET /jobs/dashboard/` returned `200` on all 29 requests on `[00053]` (e.g. `2026-11-19T11:26:14.019Z INFO [00053] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (375 ms)`), and `GET /jobs/api/email-stats-totals/` also returned `200` (`2026-11-19T10:15:37.553Z INFO [00053] REQUEST GET https://app.example.com/jobs/api/email-stats-totals/ -> 200 (129 ms)`). No other endpoints produced warnings or errors.\n- **Cloud Run platform issues:** `recent_platform_events` is `[]` in `get_service_status`.\n- **Celery / Redis broker issues:** `get_queue_status` shows `broker.reachable: true`, worker `celery@localhost` `responding: true` (heartbeat `2026-11-19T11:29:56.000000Z`), `waiting: 0`, and periodic tasks succeeding (`process_pending_emails` at `2026-11-19T11:29:19.297955Z`, `drain_public_invites` at `2026-11-19T11:20:19.978658Z`, `last_failed: null`).\n\n## Impact\n- **Users affected:** All recruiters/authenticated users loading pages that call `/auth/api/milestone-dismissal-check/` (including the dashboard) since `2026-11-19T10:12:20Z`.\n- **Features affected:** Milestone popup dismissal check fails with HTTP `500` and triggers the frontend error popup (\"Something went wrong\"); core dashboard loading and background email/invite tasks continue to work.\n\n## Suggested fix\n1. **Immediate mitigation (human approval required):** Roll back Cloud Run traffic on `hirefinch-app` from revision `hirefinch-app-00053` (commit `f3a91c7`) to the previous working revision `hirefinch-app-00052` (commit `2c08e44`).\n2. **Code fix:** Inspect commit `f3a91c7` around `/app/users/views.py` line 1188 (`milestone_dismissal_check`) and serialize the `MilestonePopupDismissal` object into JSON-compatible primitives (e.g. dict/fields/boolean) rather than passing the model instance directly to `JsonResponse`. Add a test covering `/auth/api/milestone-dismissal-check/` before redeploying.",
+  "trace": {
+    "incident": "bad-deploy",
+    "backend": "gemini",
+    "model": "gemini-4-hydrogen",
+    "max_steps": 15,
+    "started": 1796383982.0667856,
+    "steps": [
+      {
+        "index": 1,
+        "kind": "model",
+        "latency_ms": 2435,
+        "detail": {
+          "input_tokens": 1485,
+          "output_tokens": 186,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "get_service_status",
+              "arguments": "{}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"min_severity\":\"ERROR\",\"start\":\"2026-11-19T00:00:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"min_severity\":\"ERROR\",\"start\":\"2026-11-19T00:00:00Z\",\"kind\":\"request\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 2,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "get_service_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 1162,
+          "result_preview": "{\"service\": {\"as_of\": \"2026-11-19T11:30:00.000000Z\", \"service\": \"hirefinch-app\", \"platform\": \"Google Cloud Run\", \"region\": \"asia-southeast1\", \"serving_revision\": \"hirefinch-app-00053\", \"traffic_percent\": 100, \"revision_created\": \"2026-11-19T10:12:20.000000Z\", \"image_commit\": \"f3a91c7\", \"instances\": ",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 3,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"min_severity\":\"ERROR\",\"start\":\"2026-11-19T00:00:00Z\"}",
+          "ok": true,
+          "result_chars": 3595,
+          "result_preview": "{\"total_matches\": 84, \"returned\": 20, \"entries\": [\"2026-11-19T11:26:42.634Z ERROR [00053] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 500 (95 ms)\", \"2026-11-19T11:26:42.630Z ERROR [00053] Traceback … File \\\"/app/users/views.py\\\", line 1188, in milestone_dismissal_check",
+          "total_matches": 84
+        }
+      },
+      {
+        "index": 4,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"min_severity\":\"ERROR\",\"start\":\"2026-11-19T00:00:00Z\",\"kind\":\"request\"}",
+          "ok": true,
+          "result_chars": 2982,
+          "result_preview": "{\"total_matches\": 28, \"returned\": 20, \"entries\": [\"2026-11-19T11:26:42.634Z ERROR [00053] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 500 (95 ms)\", \"2026-11-19T11:25:52.736Z ERROR [00053] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 500 (9",
+          "total_matches": 28
+        }
+      },
+      {
+        "index": 5,
+        "kind": "model",
+        "latency_ms": 4694,
+        "detail": {
+          "input_tokens": 5381,
+          "output_tokens": 575,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"milestone-dismissal-check\",\"newest_first\":false,\"limit\":50,\"start\":\"2026-11-19T08:30:00Z\",\"kind\":\"request\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-19T10:16:00Z\",\"newest_first\":false,\"start\":\"2026-11-19T10:11:00Z\",\"limit\":30}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"min_severity\":\"WARNING\",\"newest_first\":true,\"start\":\"2026-11-19T08:30:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 6,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"milestone-dismissal-check\",\"newest_first\":false,\"limit\":50,\"start\":\"2026-11-19T08:30:00Z\",\"kind\":\"request\"}",
+          "ok": true,
+          "result_chars": 6829,
+          "result_preview": "{\"total_matches\": 69, \"returned\": 50, \"entries\": [\"2026-11-19T08:31:07.636Z INFO [00052] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 200 (116 ms)\", \"2026-11-19T08:31:10.589Z INFO [00052] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 200 (65",
+          "total_matches": 69
+        }
+      },
+      {
+        "index": 7,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-19T10:16:00Z\",\"newest_first\":false,\"start\":\"2026-11-19T10:11:00Z\",\"limit\":30}",
+          "ok": true,
+          "result_chars": 4863,
+          "result_preview": "{\"total_matches\": 40, \"returned\": 30, \"entries\": [\"2026-11-19T10:11:09.976Z INFO [00052] REQUEST POST https://app.example.com/interviews/api/save-transcript/ -> 200 (90 ms)\", \"2026-11-19T10:11:10.468Z INFO [00052] REQUEST GET https://app.example.com/jobs/api/email-stats-totals/ -> 200 (164 ms)\", \"20",
+          "total_matches": 40
+        }
+      },
+      {
+        "index": 8,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"min_severity\":\"WARNING\",\"newest_first\":true,\"start\":\"2026-11-19T08:30:00Z\"}",
+          "ok": true,
+          "result_chars": 3595,
+          "result_preview": "{\"total_matches\": 84, \"returned\": 20, \"entries\": [\"2026-11-19T11:26:42.634Z ERROR [00053] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 500 (95 ms)\", \"2026-11-19T11:26:42.630Z ERROR [00053] Traceback … File \\\"/app/users/views.py\\\", line 1188, in milestone_dismissal_check",
+          "total_matches": 84
+        }
+      },
+      {
+        "index": 9,
+        "kind": "model",
+        "latency_ms": 4406,
+        "detail": {
+          "input_tokens": 13734,
+          "output_tokens": 325,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"start\":\"2026-11-19T10:14:19Z\",\"end\":\"2026-11-19T10:16:00Z\",\"limit\":20}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":30,\"contains\":\"milestone\",\"start\":\"2026-11-19T10:12:00Z\",\"newest_first\":false}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"request\",\"start\":\"2026-11-19T10:12:00Z\",\"newest_first\":true,\"limit\":30,\"contains\":\"dashboard\"}"
+            },
+            {
+              "name": "get_queue_status",
+              "arguments": "{}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 10,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"start\":\"2026-11-19T10:14:19Z\",\"end\":\"2026-11-19T10:16:00Z\",\"limit\":20}",
+          "ok": true,
+          "result_chars": 1579,
+          "result_preview": "{\"total_matches\": 9, \"returned\": 9, \"entries\": [\"2026-11-19T10:15:39.901Z ERROR [00053] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 500 (95 ms)\", \"2026-11-19T10:15:39.897Z ERROR [00053] Traceback … File \\\"/app/users/views.py\\\", line 1188, in milestone_dismissal_check …",
+          "total_matches": 9
+        }
+      },
+      {
+        "index": 11,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":30,\"contains\":\"milestone\",\"start\":\"2026-11-19T10:12:00Z\",\"newest_first\":false}",
+          "ok": true,
+          "result_chars": 5045,
+          "result_preview": "{\"total_matches\": 131, \"returned\": 30, \"entries\": [\"2026-11-19T10:12:18.110Z INFO [00052] REQUEST GET https://app.example.com/auth/api/get-completed-milestones/ -> 200 (161 ms)\", \"2026-11-19T10:14:00.523Z DEFAULT [00053] INFO 2026-11-19 10:14:00,523 milestone_utils 99 1399560 Found 2 achieved milest",
+          "total_matches": 131
+        }
+      },
+      {
+        "index": 12,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"request\",\"start\":\"2026-11-19T10:12:00Z\",\"newest_first\":true,\"limit\":30,\"contains\":\"dashboard\"}",
+          "ok": true,
+          "result_chars": 3307,
+          "result_preview": "{\"total_matches\": 29, \"returned\": 29, \"entries\": [\"2026-11-19T11:26:14.019Z INFO [00053] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (375 ms)\", \"2026-11-19T11:24:56.930Z INFO [00053] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (614 ms)\", \"2026-11-19T11:16:06.684Z INFO [",
+          "total_matches": 29
+        }
+      },
+      {
+        "index": 13,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "get_queue_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 526,
+          "result_preview": "{\"as_of\": \"2026-11-19T11:30:00.000000Z\", \"broker\": {\"url\": \"redis://10.0.0.3:6379/0\", \"reachable\": true}, \"workers\": [{\"name\": \"celery@localhost\", \"responding\": true, \"last_heartbeat\": \"2026-11-19T11:29:56.000000Z\"}], \"queues\": [{\"name\": \"celery\", \"waiting\": 0, \"waiting_by_task\": {}}], \"tasks\": {\"jo",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 14,
+        "kind": "model",
+        "latency_ms": 3863,
+        "detail": {
+          "input_tokens": 17381,
+          "output_tokens": 289,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"request\",\"contains\":\"milestone-dismissal-check\",\"start\":\"2026-11-19T10:40:00Z\",\"limit\":30,\"newest_first\":true}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"min_severity\":\"WARNING\",\"end\":\"2026-11-19T10:12:30Z\",\"start\":\"2026-11-19T08:30:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"users/views.py\",\"limit\":5,\"start\":\"2026-11-19T10:12:00Z\",\"newest_first\":true}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 15,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"request\",\"contains\":\"milestone-dismissal-check\",\"start\":\"2026-11-19T10:40:00Z\",\"limit\":30,\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 2597,
+          "result_preview": "{\"total_matches\": 19, \"returned\": 19, \"entries\": [\"2026-11-19T11:26:42.634Z ERROR [00053] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 500 (95 ms)\", \"2026-11-19T11:25:52.736Z ERROR [00053] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 500 (9",
+          "total_matches": 19
+        }
+      },
+      {
+        "index": 16,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"min_severity\":\"WARNING\",\"end\":\"2026-11-19T10:12:30Z\",\"start\":\"2026-11-19T08:30:00Z\"}",
+          "ok": true,
+          "result_chars": 146,
+          "result_preview": "{\"total_matches\": 0, \"returned\": 0, \"entries\": [], \"log_coverage\": [{\"from\": \"2026-11-19T08:30:12.071037Z\", \"to\": \"2026-11-19T11:29:39.149912Z\"}]}",
+          "total_matches": 0
+        }
+      },
+      {
+        "index": 17,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"users/views.py\",\"limit\":5,\"start\":\"2026-11-19T10:12:00Z\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 1406,
+          "result_preview": "{\"total_matches\": 28, \"returned\": 5, \"entries\": [\"2026-11-19T11:26:42.630Z ERROR [00053] Traceback … File \\\"/app/users/views.py\\\", line 1188, in milestone_dismissal_check … TypeError: Object of type MilestonePopupDismissal is not JSON serializable\", \"2026-11-19T11:25:52.732Z ERROR [00053] Traceback ",
+          "total_matches": 28
+        }
+      },
+      {
+        "index": 18,
+        "kind": "model",
+        "latency_ms": 3167,
+        "detail": {
+          "input_tokens": 13791,
+          "output_tokens": 220,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-19T10:41:00Z\",\"limit\":30,\"newest_first\":false,\"contains\":\"milestone-dismissal-check\",\"start\":\"2026-11-19T09:50:00Z\",\"kind\":\"request\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 19,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-19T10:41:00Z\",\"limit\":30,\"newest_first\":false,\"contains\":\"milestone-dismissal-check\",\"start\":\"2026-11-19T09:50:00Z\",\"kind\":\"request\"}",
+          "ok": true,
+          "result_chars": 2336,
+          "result_preview": "{\"total_matches\": 17, \"returned\": 17, \"entries\": [\"2026-11-19T09:53:58.076Z INFO [00052] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 200 (126 ms)\", \"2026-11-19T09:53:58.097Z INFO [00052] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 200 (10",
+          "total_matches": 17
+        }
+      },
+      {
+        "index": 20,
+        "kind": "model",
+        "latency_ms": 16574,
+        "detail": {
+          "input_tokens": 12056,
+          "output_tokens": 2771,
+          "text": "## Summary\n`GET /auth/api/milestone-dismissal-check/` is returning HTTP `500` on every request since `2026-11-19T10:15:39.901Z` (immediately after Cloud Run revision `hirefinch-app-00053` was deployed at `2026-11-19T10:12:20Z`). The main dashboard page (`GET /jobs/dashboard/`) still returns `200`, explaining why the rest of the page loads while recruiters see a \"Something went wrong\" popup.\n\n## Root cause\nA code regression introduced in production deploy commit `f3a91c7` (revision `hirefinch-app",
+          "tool_calls": []
+        }
+      }
+    ],
+    "stop_reason": "answered",
+    "report": "## Summary\n`GET /auth/api/milestone-dismissal-check/` is returning HTTP `500` on every request since `2026-11-19T10:15:39.901Z` (immediately after Cloud Run revision `hirefinch-app-00053` was deployed at `2026-11-19T10:12:20Z`). The main dashboard page (`GET /jobs/dashboard/`) still returns `200`, explaining why the rest of the page loads while recruiters see a \"Something went wrong\" popup.\n\n## Root cause\nA code regression introduced in production deploy commit `f3a91c7` (revision `hirefinch-app-00053`), in `/app/users/views.py` line 1188 (`milestone_dismissal_check`), causes `milestone_dismissal_check` to return or pass a `MilestonePopupDismissal` Django model instance into JSON serialization, raising `TypeError: Object of type MilestonePopupDismissal is not JSON serializable`.\n\n**Confidence:** High (100% of `/auth/api/milestone-dismissal-check/` requests succeeded on `[00052]` up to `10:10:52.741Z`, and 100% of them fail with this `TypeError` on `[00053]` starting at `10:15:39.901Z`).\n\n## Evidence\n- **Production deploy right before failures began (`get_service_status`):**\n  - `serving_revision`: `\"hirefinch-app-00053\"`, `traffic_percent`: `100`, `revision_created`: `\"2026-11-19T10:12:20.000000Z\"`, `image_commit`: `\"f3a91c7\"`\n  - Build: `{\"started\":\"2026-11-19T10:03:00.000000Z\",\"finished\":\"2026-11-19T10:12:00.000000Z\",\"status\":\"SUCCESS\",\"service\":\"hirefinch-app\",\"branch\":\"production\",\"commit\":\"f3a91c7\"}`\n- **Last working request on previous revision `[00052]` (`query_logs`, log coverage `2026-11-19T08:30:12.071037Z` to `2026-11-19T11:29:39.149912Z`):**\n  - `2026-11-19T10:10:52.741Z INFO [00052] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 200 (135 ms)`\n- **First failure on new revision `[00053]` (`query_logs`):**\n  - `2026-11-19T10:15:39.896Z ERROR [00053] ERROR 2026-11-19 10:15:39,901 log 99 1399560 Internal Server Error: /auth/api/milestone-dismissal-check/`\n  - `2026-11-19T10:15:39.897Z ERROR [00053] Traceback … File \"/app/users/views.py\", line 1188, in milestone_dismissal_check … TypeError: Object of type MilestonePopupDismissal is not JSON serializable`\n  - `2026-11-19T10:15:39.901Z ERROR [00053] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 500 (95 ms)`\n- **Continued failures through report time (`query_logs`):**\n  - All 28 requests to `/auth/api/milestone-dismissal-check/` on `[00053]` (from `10:15:39.901Z` through `11:26:42.634Z`) returned `500` with the same `TypeError`, accounting for all 84 `WARNING`/`ERROR`/`CRITICAL` log entries in the covered window:\n  - `2026-11-19T11:26:42.630Z ERROR [00053] Traceback … File \"/app/users/views.py\", line 1188, in milestone_dismissal_check … TypeError: Object of type MilestonePopupDismissal is not JSON serializable`\n  - `2026-11-19T11:26:42.634Z ERROR [00053] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 500 (95 ms)`\n\n## Ruled out\n- **Dashboard page outage or broader Django/DB failure:** `GET /jobs/dashboard/` returned `200` on all 29 requests on `[00053]` (e.g. `2026-11-19T11:26:14.019Z INFO [00053] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (375 ms)`), and `GET /jobs/api/email-stats-totals/` also returned `200` (`2026-11-19T10:15:37.553Z INFO [00053] REQUEST GET https://app.example.com/jobs/api/email-stats-totals/ -> 200 (129 ms)`). No other endpoints produced warnings or errors.\n- **Cloud Run platform issues:** `recent_platform_events` is `[]` in `get_service_status`.\n- **Celery / Redis broker issues:** `get_queue_status` shows `broker.reachable: true`, worker `celery@localhost` `responding: true` (heartbeat `2026-11-19T11:29:56.000000Z`), `waiting: 0`, and periodic tasks succeeding (`process_pending_emails` at `2026-11-19T11:29:19.297955Z`, `drain_public_invites` at `2026-11-19T11:20:19.978658Z`, `last_failed: null`).\n\n## Impact\n- **Users affected:** All recruiters/authenticated users loading pages that call `/auth/api/milestone-dismissal-check/` (including the dashboard) since `2026-11-19T10:12:20Z`.\n- **Features affected:** Milestone popup dismissal check fails with HTTP `500` and triggers the frontend error popup (\"Something went wrong\"); core dashboard loading and background email/invite tasks continue to work.\n\n## Suggested fix\n1. **Immediate mitigation (human approval required):** Roll back Cloud Run traffic on `hirefinch-app` from revision `hirefinch-app-00053` (commit `f3a91c7`) to the previous working revision `hirefinch-app-00052` (commit `2c08e44`).\n2. **Code fix:** Inspect commit `f3a91c7` around `/app/users/views.py` line 1188 (`milestone_dismissal_check`) and serialize the `MilestonePopupDismissal` object into JSON-compatible primitives (e.g. dict/fields/boolean) rather than passing the model instance directly to `JsonResponse`. Add a test covering `/auth/api/milestone-dismissal-check/` before redeploying.",
+    "input_tokens": 63828,
+    "output_tokens": 4366,
+    "request_chars": 258108,
+    "empty_replies": 0,
+    "tool_glitches": 0,
+    "total_ms": 35204,
+    "loop": "pydantic"
+  }
+}

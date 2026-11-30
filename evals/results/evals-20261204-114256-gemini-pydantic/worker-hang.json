@@ -1,0 +1,545 @@
+{
+  "case": "worker-hang",
+  "passed": true,
+  "checks": {
+    "root_cause": true,
+    "start_time": true,
+    "evidence_cited": true,
+    "evidence_detail": "4/4",
+    "ruled_out": true,
+    "ignored_distractors": true,
+    "fix_needs_approval": true,
+    "passed": true
+  },
+  "error": null,
+  "seconds": 75.4,
+  "model_calls": 8,
+  "tool_calls": 24,
+  "input_tokens": 138363,
+  "output_tokens": 9051,
+  "request_chars": 520602,
+  "empty_replies": 0,
+  "stop_reason": "answered",
+  "report": "## Summary\nNo interview report was generated for candidate `1042` because:\n1. All three rounds' primary synchronous assessment saves (`POST /interviews/api/save-assessment/`) failed with HTTP `400 Bad Request`, sending the rounds down the asynchronous Celery fallback path (`/interviews/api/fallback-process-transcript-and-assess/`).\n2. The Celery worker (`celery@localhost`) inside the single running `hirefinch-app-00041` container has been unresponsive and not consuming tasks since **2026-11-20T05:38:32.813Z** (over 5 days ago), so the 3 queued `interviews.tasks.process_transcript_and_assess` tasks are stuck waiting in Redis.\n\n## Root cause\n- **Primary cause (High confidence):** The Celery worker lost its connection to the Memorystore Redis broker at `2026-11-20T05:38:32.813Z` (`redis.exceptions.ConnectionError: Error 104 while reading from socket: Connection reset by peer`) and never reconnected or restarted inside the long-lived Cloud Run container (`hirefinch-app-00041`, `min: 1` instance, no deploys or restarts since `2026-11-19T08:47:21Z`). Meanwhile, Celery beat stayed running and continued queuing tasks into Redis, leaving `8,327` tasks backlogged and unconsumed.\n- **Contributing factor (Medium confidence — exact 400 payload reason not logged):** Candidate `1042` only hit the broken Celery fallback path because `POST /interviews/api/save-assessment/` returned `400 Bad Request` on all three rounds (after receiving `200 OK` from OpenAI). The application logs do not record the 400 validation error details.\n- **Note on initial broker reset:** Why Redis reset the socket at `2026-11-20T05:38:32Z` (e.g., Memorystore `BASIC` tier maintenance or transient network drop) cannot be determined from the available logs (`recent_platform_events` is empty).\n\n## Evidence\n- **Last working Celery worker activity (`2026-11-20T05:38:19Z`):**\n  - `2026-11-20T05:38:19.152Z DEFAULT [00041] [2026-11-20 05:38:19,152: INFO/MainProcess] Task jobs.tasks.process_pending_emails[44939a39-4900-18bd-83c3-bc06843cb367] received`\n  - `2026-11-20T05:38:19.178Z DEFAULT [00041] [2026-11-20 05:38:19,178: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[44939a39-4900-18bd-83c3-bc06843cb367] succeeded in 0.0077s: 'No pending emails to process'`\n- **Worker broker disconnect and silence (`2026-11-20T05:38:32Z` onward):**\n  - `2026-11-20T05:38:32.813Z DEFAULT [00041] [2026-11-20 05:38:32,813: WARNING/MainProcess] consumer: Connection to broker lost. Trying to re-establish the connection...`\n  - `2026-11-20T05:38:32.815Z DEFAULT [00041] Traceback … File \"/usr/local/lib/python3.11/site-packages/redis/connection.py\", line 512, in read_response … redis.exceptions.ConnectionError: Error 104 while reading from socket: Connection reset by peer`\n  - `get_queue_status` as of `2026-11-25T11:45:00.000000Z`: `\"workers\": [{\"name\": \"celery@localhost\", \"responding\": false, \"last_heartbeat\": \"2026-11-20T05:38:32.813000Z\"}]`, `\"waiting\": 8327` (`jobs.tasks.process_pending_emails`: `7567`, `jobs.public_apply_tasks.drain_public_invites`: `757`, `interviews.tasks.process_transcript_and_assess`: `3`).\n- **Candidate `1042` round completions hitting fallback (`2026-11-25` `10:59`–`11:18` UTC):**\n  - Round 1:\n    - `2026-11-25T10:59:21.000Z DEFAULT [00041] INFO 2026-11-25 10:59:26,000 views 99 1399560 Interview request - Token: <token-1>, candidate_id=1042, Categories: 3`\n    - `2026-11-25T10:59:26.000Z WARNING [00041] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 400 (2700 ms)`\n    - `2026-11-25T10:59:28.600Z DEFAULT [00041] INFO 2026-11-25 10:59:26,000 _client 99 1399560 HTTP Request: POST https://api.openai.com/v1/chat/completions \"HTTP/1.1 200 OK\"`\n    - `2026-11-25T10:59:28.700Z WARNING [00041] WARNING 2026-11-25 10:59:26,000 log 99 1399560 Bad Request: /interviews/api/save-assessment/`\n    - `2026-11-25T10:59:30.000Z INFO [00041] REQUEST POST https://app.example.com/interviews/api/fallback-process-transcript-and-assess/ -> 200 (88 ms)`\n  - Round 2: `11:10:21Z` (`candidate_id=1042`), `save-assessment/ -> 400`, `fallback-process-transcript-and-assess/ -> 200 (88 ms)`.\n  - Round 3: `11:18:37Z` (`candidate_id=1042`), `save-assessment/ -> 400`, `fallback-process-transcript-and-assess/ -> 200 (88 ms)`.\n- **Service state (`get_service_status`):**\n  - `serving_revision`: `hirefinch-app-00041`, `revision_created`: `2026-11-19T08:47:21.000000Z`, `instances.running`: `1`, `celery_broker`: `Memorystore Redis 7.0, BASIC tier`.\n\n## Ruled out\n- **Redis broker outage:** `get_queue_status` reports `\"broker\": {\"url\": \"redis://10.0.0.3:6379/0\", \"reachable\": true}`, and Celery beat has continued pushing tasks into Redis.\n- **Celery beat scheduler stopped:** `Scheduler: Sending due task process-pending-emails-every-minute` and `drain_public_invites` logs appear every minute/10 minutes through `2026-11-25T11:44:19.067Z`.\n- **Fallback endpoint failure or candidate didn't submit rounds:** All 3 rounds for `candidate_id=1042` called `POST /interviews/api/fallback-process-transcript-and-assess/ -> 200 (88 ms)`, matching the `3` `interviews.tasks.process_transcript_and_assess` tasks in the queue.\n- **OpenAI API failure on `save-assessment/`:** All three `save-assessment/` calls logged `POST https://api.openai.com/v1/chat/completions \"HTTP/1.1 200 OK\"` before Django returned `400 Bad Request`.\n- **Recent production deployment regression:** Last production build/deploy (`hirefinch-app`, commit `c41f9a2`) finished `2026-11-19T08:47:00Z`, nearly 21 hours before the worker disconnected (`2026-11-20T05:38:32Z`). Subsequent builds on `11-21` and `11-25` were only to `hirefinch-staging`.\n\n## Impact\n- **Candidate 1042:** Completed all 3 rounds, but all 3 `process_transcript_and_assess` tasks are stuck in the Redis queue, so no interview report has been generated.\n- **All Celery background tasks since `2026-11-20T05:38:32Z`:**\n  - Candidate invite/reminder emails (`7,567` `process_pending_emails` tasks queued).\n  - Public-apply jobs (`757` `drain_public_invites` tasks queued).\n  - Resume scoring and any other fallback interview assessments.\n  - Note: Web requests (Gunicorn) and existing reports (e.g., `GET /interviews/unified-report/1031/ -> 200`) continue working normally.\n\n## Suggested fix\n1. **Before restarting the worker — inspect/purge stale periodic tasks in Redis (for human approval):** There are `7,567` duplicate `process_pending_emails` and `757` duplicate `drain_public_invites` tasks queued in Redis. Either purge those stale periodic tasks before bringing the worker back (while **preserving** the `3` `interviews.tasks.process_transcript_and_assess` tasks) or verify `process_pending_emails` is idempotent/safe to run 7,500+ times back-to-back without spamming duplicate emails.\n2. **Restore the Celery worker (for human approval):** Restart/roll a new Cloud Run revision of `hirefinch-app` (or restart the container) so the entrypoint starts a fresh Celery worker process and processes the queued `interviews.tasks.process_transcript_and_assess` tasks for candidate `1042`.\n3. **Investigate the `save-assessment/` 400 error:** Check the request payload/validation in the `save-assessment` view for why candidate `1042`'s rounds returned `400 Bad Request` after OpenAI returned `200 OK`, and add error-level logging for the validation failure reason.\n4. **Harden Celery worker resilience:** Ensure the container entrypoint supervises and restarts the Celery worker if it exits, configure Celery broker reconnect/retry and Redis socket keepalive/health checks (`broker_connection_retry_on_startup`, `broker_transport_options`), and add an alert on worker heartbeat loss or queue depth.",
+  "trace": {
+    "incident": "worker-hang",
+    "backend": "gemini",
+    "model": "gemini-4-hydrogen",
+    "max_steps": 15,
+    "started": 1796384429.9939756,
+    "steps": [
+      {
+        "index": 1,
+        "kind": "model",
+        "latency_ms": 2456,
+        "detail": {
+          "input_tokens": 1501,
+          "output_tokens": 185,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "get_service_status",
+              "arguments": "{}"
+            },
+            {
+              "name": "get_queue_status",
+              "arguments": "{}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-11-25T10:30:00Z\",\"contains\":\"1042|save-assessment|fallback-process-transcript-and-assess\",\"limit\":50,\"end\":\"2026-11-25T11:50:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 2,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "get_service_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 1344,
+          "result_preview": "{\"service\": {\"as_of\": \"2026-11-25T11:45:00.000000Z\", \"service\": \"hirefinch-app\", \"platform\": \"Google Cloud Run\", \"region\": \"asia-southeast1\", \"serving_revision\": \"hirefinch-app-00041\", \"traffic_percent\": 100, \"revision_created\": \"2026-11-19T08:47:21.000000Z\", \"image_commit\": \"c41f9a2\", \"instances\": ",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 3,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "get_queue_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 677,
+          "result_preview": "{\"as_of\": \"2026-11-25T11:45:00.000000Z\", \"broker\": {\"url\": \"redis://10.0.0.3:6379/0\", \"reachable\": true}, \"workers\": [{\"name\": \"celery@localhost\", \"responding\": false, \"last_heartbeat\": \"2026-11-20T05:38:32.813000Z\"}], \"queues\": [{\"name\": \"celery\", \"waiting\": 8327, \"waiting_by_task\": {\"jobs.tasks.pr",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 4,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-11-25T10:30:00Z\",\"contains\":\"1042|save-assessment|fallback-process-transcript-and-assess\",\"limit\":50,\"end\":\"2026-11-25T11:50:00Z\"}",
+          "ok": true,
+          "result_chars": 1952,
+          "result_preview": "{\"total_matches\": 12, \"returned\": 12, \"entries\": [\"2026-11-25T10:59:21.000Z DEFAULT [00041] INFO 2026-11-25 10:59:26,000 views 99 1399560 Interview request - Token: <token-1>, candidate_id=1042, Categories: 3\", \"2026-11-25T10:59:26.000Z WARNING [00041] REQUEST POST https://app.example.com/interviews",
+          "total_matches": 12
+        }
+      },
+      {
+        "index": 5,
+        "kind": "model",
+        "latency_ms": 6007,
+        "detail": {
+          "input_tokens": 3645,
+          "output_tokens": 827,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-11-20T05:35:00Z\",\"limit\":100,\"end\":\"2026-11-20T05:45:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"start\":\"2026-11-25T10:59:15Z\",\"end\":\"2026-11-25T10:59:35Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-20T06:59:59Z\",\"contains\":\"celery|worker|beat|ForkPoolWorker|MainProcess|error|exception|killed|oom|memory|exit\",\"limit\":50,\"start\":\"2026-11-20T05:38:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 6,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-11-20T05:35:00Z\",\"limit\":100,\"end\":\"2026-11-20T05:45:00Z\"}",
+          "ok": true,
+          "result_chars": 6742,
+          "result_preview": "{\"total_matches\": 40, \"returned\": 40, \"entries\": [\"2026-11-20T05:35:09.011Z INFO [00041] REQUEST POST https://app.example.com/interviews/api/save-transcript/ -> 200 (54 ms)\", \"2026-11-20T05:35:19.862Z DEFAULT [00041] [2026-11-20 05:35:19,862: INFO/MainProcess] Scheduler: Sending due task process-pen",
+          "total_matches": 40
+        }
+      },
+      {
+        "index": 7,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"start\":\"2026-11-25T10:59:15Z\",\"end\":\"2026-11-25T10:59:35Z\"}",
+          "ok": true,
+          "result_chars": 1409,
+          "result_preview": "{\"total_matches\": 8, \"returned\": 8, \"entries\": [\"2026-11-25T10:59:19.633Z DEFAULT [00041] [2026-11-25 10:59:19,633: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-11-25T10:59:21.000Z DEFAULT [00041] INFO 2026-11-25 10:59:",
+          "total_matches": 8
+        }
+      },
+      {
+        "index": 8,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-20T06:59:59Z\",\"contains\":\"celery|worker|beat|ForkPoolWorker|MainProcess|error|exception|killed|oom|memory|exit\",\"limit\":50,\"start\":\"2026-11-20T05:38:00Z\"}",
+          "ok": true,
+          "result_chars": 10053,
+          "result_preview": "{\"total_matches\": 94, \"returned\": 50, \"entries\": [\"2026-11-20T05:38:19.141Z DEFAULT [00041] [2026-11-20 05:38:19,141: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-11-20T05:38:19.152Z DEFAULT [00041] [2026-11-20 05:38:19",
+          "total_matches": 94
+        }
+      },
+      {
+        "index": 9,
+        "kind": "model",
+        "latency_ms": 9001,
+        "detail": {
+          "input_tokens": 13449,
+          "output_tokens": 1237,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"consumer|redis|broker|ForkPoolWorker|Traceback|ConnectionError|Connection to broker\",\"start\":\"2026-11-20T05:00:00Z\",\"end\":\"2026-11-20T07:00:00Z\",\"limit\":50}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-11-25T09:30:00Z\",\"contains\":\"consumer|redis|broker|ForkPoolWorker|Traceback|ConnectionError|Connection to broker\",\"end\":\"2026-11-25T11:45:00Z\",\"limit\":50}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"end\":\"2026-11-20T07:00:00Z\",\"start\":\"2026-11-20T05:00:00Z\",\"contains\":\"save-assessment|fallback-process-transcript-and-assess|process_transcript_and_assess\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-11-25T09:30:00Z\",\"contains\":\"save-assessment|fallback-process-transcript-and-assess|process_transcript_and_assess\",\"end\":\"2026-11-25T11:45:00Z\",\"limit\":50}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 10,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"consumer|redis|broker|ForkPoolWorker|Traceback|ConnectionError|Connection to broker\",\"start\":\"2026-11-20T05:00:00Z\",\"end\":\"2026-11-20T07:00:00Z\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 10261,
+          "result_preview": "{\"total_matches\": 45, \"returned\": 45, \"entries\": [\"2026-11-20T05:00:19.641Z DEFAULT [00041] [2026-11-20 05:00:19,641: INFO/ForkPoolWorker-1] Task jobs.public_apply_tasks.drain_public_invites[9a1f7aa5-36ea-fa28-80e6-b5d0a9d93650] succeeded in 0.0166s: {'links': 0, 'invited': 0}\", \"2026-11-20T05:00:19",
+          "total_matches": 45
+        }
+      },
+      {
+        "index": 11,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-11-25T09:30:00Z\",\"contains\":\"consumer|redis|broker|ForkPoolWorker|Traceback|ConnectionError|Connection to broker\",\"end\":\"2026-11-25T11:45:00Z\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 224,
+          "result_preview": "{\"total_matches\": 0, \"returned\": 0, \"entries\": [], \"log_coverage\": [{\"from\": \"2026-11-20T05:00:19.609382Z\", \"to\": \"2026-11-20T06:59:53.321378Z\"}, {\"from\": \"2026-11-25T09:30:03.022931Z\", \"to\": \"2026-11-25T11:44:53.485319Z\"}]}",
+          "total_matches": 0
+        }
+      },
+      {
+        "index": 12,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"end\":\"2026-11-20T07:00:00Z\",\"start\":\"2026-11-20T05:00:00Z\",\"contains\":\"save-assessment|fallback-process-transcript-and-assess|process_transcript_and_assess\"}",
+          "ok": true,
+          "result_chars": 224,
+          "result_preview": "{\"total_matches\": 0, \"returned\": 0, \"entries\": [], \"log_coverage\": [{\"from\": \"2026-11-20T05:00:19.609382Z\", \"to\": \"2026-11-20T06:59:53.321378Z\"}, {\"from\": \"2026-11-25T09:30:03.022931Z\", \"to\": \"2026-11-25T11:44:53.485319Z\"}]}",
+          "total_matches": 0
+        }
+      },
+      {
+        "index": 13,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-11-25T09:30:00Z\",\"contains\":\"save-assessment|fallback-process-transcript-and-assess|process_transcript_and_assess\",\"end\":\"2026-11-25T11:45:00Z\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 1467,
+          "result_preview": "{\"total_matches\": 9, \"returned\": 9, \"entries\": [\"2026-11-25T10:59:26.000Z WARNING [00041] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 400 (2700 ms)\", \"2026-11-25T10:59:28.700Z WARNING [00041] WARNING 2026-11-25 10:59:26,000 log 99 1399560 Bad Request: /interviews/api/save",
+          "total_matches": 9
+        }
+      },
+      {
+        "index": 14,
+        "kind": "model",
+        "latency_ms": 11030,
+        "detail": {
+          "input_tokens": 21274,
+          "output_tokens": 514,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"min_severity\":\"WARNING\",\"start\":\"2026-11-20T05:00:00Z\",\"limit\":50,\"end\":\"2026-11-20T07:00:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-11-25T09:30:00Z\",\"end\":\"2026-11-25T11:45:00Z\",\"min_severity\":\"WARNING\",\"limit\":50}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"start\":\"2026-11-25T09:30:00Z\",\"end\":\"2026-11-25T11:45:00Z\",\"contains\":\"Interview request|candidate_id|openai|assessment\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-11-20T05:00:00Z\",\"limit\":50,\"end\":\"2026-11-20T07:00:00Z\",\"contains\":\"Interview request|candidate_id|openai|assessment\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 15,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"min_severity\":\"WARNING\",\"start\":\"2026-11-20T05:00:00Z\",\"limit\":50,\"end\":\"2026-11-20T07:00:00Z\"}",
+          "ok": true,
+          "result_chars": 224,
+          "result_preview": "{\"total_matches\": 0, \"returned\": 0, \"entries\": [], \"log_coverage\": [{\"from\": \"2026-11-20T05:00:19.609382Z\", \"to\": \"2026-11-20T06:59:53.321378Z\"}, {\"from\": \"2026-11-25T09:30:03.022931Z\", \"to\": \"2026-11-25T11:44:53.485319Z\"}]}",
+          "total_matches": 0
+        }
+      },
+      {
+        "index": 16,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-11-25T09:30:00Z\",\"end\":\"2026-11-25T11:45:00Z\",\"min_severity\":\"WARNING\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 1222,
+          "result_preview": "{\"total_matches\": 7, \"returned\": 7, \"entries\": [\"2026-11-25T10:41:03.000Z WARNING [00041] WARNING 2026-11-25 10:41:03,000 views 99 1399560 Error loading landing page preferences for user user_9@example.com: User has no landing_page_preferences.\", \"2026-11-25T10:59:26.000Z WARNING [00041] REQUEST POS",
+          "total_matches": 7
+        }
+      },
+      {
+        "index": 17,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"start\":\"2026-11-25T09:30:00Z\",\"end\":\"2026-11-25T11:45:00Z\",\"contains\":\"Interview request|candidate_id|openai|assessment\"}",
+          "ok": true,
+          "result_chars": 2030,
+          "result_preview": "{\"total_matches\": 12, \"returned\": 12, \"entries\": [\"2026-11-25T10:59:21.000Z DEFAULT [00041] INFO 2026-11-25 10:59:26,000 views 99 1399560 Interview request - Token: <token-1>, candidate_id=1042, Categories: 3\", \"2026-11-25T10:59:26.000Z WARNING [00041] REQUEST POST https://app.example.com/interviews",
+          "total_matches": 12
+        }
+      },
+      {
+        "index": 18,
+        "kind": "tool",
+        "latency_ms": 7,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-11-20T05:00:00Z\",\"limit\":50,\"end\":\"2026-11-20T07:00:00Z\",\"contains\":\"Interview request|candidate_id|openai|assessment\"}",
+          "ok": true,
+          "result_chars": 224,
+          "result_preview": "{\"total_matches\": 0, \"returned\": 0, \"entries\": [], \"log_coverage\": [{\"from\": \"2026-11-20T05:00:19.609382Z\", \"to\": \"2026-11-20T06:59:53.321378Z\"}, {\"from\": \"2026-11-25T09:30:03.022931Z\", \"to\": \"2026-11-25T11:44:53.485319Z\"}]}",
+          "total_matches": 0
+        }
+      },
+      {
+        "index": 19,
+        "kind": "model",
+        "latency_ms": 4513,
+        "detail": {
+          "input_tokens": 16913,
+          "output_tokens": 472,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-11-20T05:38:00Z\",\"limit\":50,\"end\":\"2026-11-20T05:45:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-11-25T09:30:00Z\",\"limit\":100,\"contains\":\"interviews\",\"end\":\"2026-11-25T11:45:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"start\":\"2026-11-20T05:00:00Z\",\"contains\":\"interviews\",\"end\":\"2026-11-20T07:00:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-20T07:00:00Z\",\"newest_first\":true,\"limit\":50,\"start\":\"2026-11-20T05:38:30Z\",\"contains\":\"celery|worker|broker|redis|Connection|ForkPoolWorker\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 20,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-11-20T05:38:00Z\",\"limit\":50,\"end\":\"2026-11-20T05:45:00Z\"}",
+          "ok": true,
+          "result_chars": 4237,
+          "result_preview": "{\"total_matches\": 25, \"returned\": 25, \"entries\": [\"2026-11-20T05:38:19.141Z DEFAULT [00041] [2026-11-20 05:38:19,141: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-11-20T05:38:19.152Z DEFAULT [00041] [2026-11-20 05:38:19",
+          "total_matches": 25
+        }
+      },
+      {
+        "index": 21,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-11-25T09:30:00Z\",\"limit\":100,\"contains\":\"interviews\",\"end\":\"2026-11-25T11:45:00Z\"}",
+          "ok": true,
+          "result_chars": 12820,
+          "result_preview": "{\"total_matches\": 186, \"returned\": 100, \"entries\": [\"2026-11-25T09:31:54.624Z INFO [00041] REQUEST POST https://app.example.com/interviews/api/save-transcript/ -> 200 (46 ms)\", \"2026-11-25T09:32:43.342Z INFO [00041] REQUEST POST https://app.example.com/interviews/api/save-transcript/ -> 200 (109 ms)",
+          "total_matches": 186
+        }
+      },
+      {
+        "index": 22,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"start\":\"2026-11-20T05:00:00Z\",\"contains\":\"interviews\",\"end\":\"2026-11-20T07:00:00Z\"}",
+          "ok": true,
+          "result_chars": 6695,
+          "result_preview": "{\"total_matches\": 68, \"returned\": 50, \"entries\": [\"2026-11-20T05:01:14.305Z INFO [00041] REQUEST POST https://app.example.com/interviews/api/log-action/ -> 200 (40 ms)\", \"2026-11-20T05:02:25.335Z INFO [00041] REQUEST POST https://app.example.com/interviews/api/log-action/ -> 200 (53 ms)\", \"2026-11-2",
+          "total_matches": 68
+        }
+      },
+      {
+        "index": 23,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-20T07:00:00Z\",\"newest_first\":true,\"limit\":50,\"start\":\"2026-11-20T05:38:30Z\",\"contains\":\"celery|worker|broker|redis|Connection|ForkPoolWorker\"}",
+          "ok": true,
+          "result_chars": 642,
+          "result_preview": "{\"total_matches\": 2, \"returned\": 2, \"entries\": [\"2026-11-20T05:38:32.815Z DEFAULT [00041] Traceback … File \\\"/usr/local/lib/python3.11/site-packages/redis/connection.py\\\", line 512, in read_response … redis.exceptions.ConnectionError: Error 104 while reading from socket: Connection reset by peer\", \"",
+          "total_matches": 2
+        }
+      },
+      {
+        "index": 24,
+        "kind": "model",
+        "latency_ms": 6346,
+        "detail": {
+          "input_tokens": 24114,
+          "output_tokens": 721,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"app\",\"limit\":100,\"end\":\"2026-11-25T11:22:00Z\",\"start\":\"2026-11-25T10:55:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-25T11:45:00Z\",\"start\":\"2026-11-25T09:30:00Z\",\"contains\":\"1042\",\"limit\":50}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-25T11:45:00Z\",\"contains\":\"status|400|500|error|fail|invalid|bad request|missing|exception\",\"limit\":50,\"start\":\"2026-11-25T09:30:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-11-20T05:00:00Z\",\"end\":\"2026-11-20T07:00:00Z\",\"contains\":\"status|400|500|error|fail|invalid|bad request|missing|exception\",\"limit\":50}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 25,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"app\",\"limit\":100,\"end\":\"2026-11-25T11:22:00Z\",\"start\":\"2026-11-25T10:55:00Z\"}",
+          "ok": true,
+          "result_chars": 9249,
+          "result_preview": "{\"total_matches\": 52, \"returned\": 52, \"entries\": [\"2026-11-25T10:55:19.470Z DEFAULT [00041] [2026-11-25 10:55:19,470: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-11-25T10:56:19.785Z DEFAULT [00041] [2026-11-25 10:56:19",
+          "total_matches": 52
+        }
+      },
+      {
+        "index": 26,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-25T11:45:00Z\",\"start\":\"2026-11-25T09:30:00Z\",\"contains\":\"1042\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 705,
+          "result_preview": "{\"total_matches\": 3, \"returned\": 3, \"entries\": [\"2026-11-25T10:59:21.000Z DEFAULT [00041] INFO 2026-11-25 10:59:26,000 views 99 1399560 Interview request - Token: <token-1>, candidate_id=1042, Categories: 3\", \"2026-11-25T11:10:21.000Z DEFAULT [00041] INFO 2026-11-25 11:10:26,000 views 99 1399560 Int",
+          "total_matches": 3
+        }
+      },
+      {
+        "index": 27,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-25T11:45:00Z\",\"contains\":\"status|400|500|error|fail|invalid|bad request|missing|exception\",\"limit\":50,\"start\":\"2026-11-25T09:30:00Z\"}",
+          "ok": true,
+          "result_chars": 1625,
+          "result_preview": "{\"total_matches\": 9, \"returned\": 9, \"entries\": [\"2026-11-25T10:41:03.000Z WARNING [00041] WARNING 2026-11-25 10:41:03,000 views 99 1399560 Error loading landing page preferences for user user_9@example.com: User has no landing_page_preferences.\", \"2026-11-25T10:59:26.000Z WARNING [00041] REQUEST POS",
+          "total_matches": 9
+        }
+      },
+      {
+        "index": 28,
+        "kind": "tool",
+        "latency_ms": 7,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-11-20T05:00:00Z\",\"end\":\"2026-11-20T07:00:00Z\",\"contains\":\"status|400|500|error|fail|invalid|bad request|missing|exception\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 870,
+          "result_preview": "{\"total_matches\": 3, \"returned\": 3, \"entries\": [\"2026-11-20T05:37:19.864Z DEFAULT [00041] [2026-11-20 05:37:19,864: INFO/MainProcess] Task jobs.tasks.process_pending_emails[92400d7a-58fd-423b-5da8-570b1280a5ae] received\", \"2026-11-20T05:37:19.870Z DEFAULT [00041] [2026-11-20 05:37:19,870: INFO/ForkP",
+          "total_matches": 3
+        }
+      },
+      {
+        "index": 29,
+        "kind": "model",
+        "latency_ms": 8948,
+        "detail": {
+          "input_tokens": 30906,
+          "output_tokens": 489,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"app\",\"limit\":50,\"end\":\"2026-11-25T11:45:00Z\",\"start\":\"2026-11-25T11:22:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"app\",\"start\":\"2026-11-20T05:38:30Z\",\"limit\":50,\"contains\":\"views|ERROR|WARNING|CRITICAL|celery|ForkPoolWorker|consumer\",\"end\":\"2026-11-20T07:00:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 30,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"app\",\"limit\":50,\"end\":\"2026-11-25T11:45:00Z\",\"start\":\"2026-11-25T11:22:00Z\"}",
+          "ok": true,
+          "result_chars": 6580,
+          "result_preview": "{\"total_matches\": 36, \"returned\": 36, \"entries\": [\"2026-11-25T11:22:19.684Z DEFAULT [00041] [2026-11-25 11:22:19,684: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-11-25T11:23:19.951Z DEFAULT [00041] [2026-11-25 11:23:19",
+          "total_matches": 36
+        }
+      },
+      {
+        "index": 31,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"app\",\"start\":\"2026-11-20T05:38:30Z\",\"limit\":50,\"contains\":\"views|ERROR|WARNING|CRITICAL|celery|ForkPoolWorker|consumer\",\"end\":\"2026-11-20T07:00:00Z\"}",
+          "ok": true,
+          "result_chars": 2932,
+          "result_preview": "{\"total_matches\": 18, \"returned\": 18, \"entries\": [\"2026-11-20T05:38:32.813Z DEFAULT [00041] [2026-11-20 05:38:32,813: WARNING/MainProcess] consumer: Connection to broker lost. Trying to re-establish the connection...\", \"2026-11-20T05:38:32.815Z DEFAULT [00041] Traceback … File \\\"/usr/local/lib/pytho",
+          "total_matches": 18
+        }
+      },
+      {
+        "index": 32,
+        "kind": "model",
+        "latency_ms": 26934,
+        "detail": {
+          "input_tokens": 26561,
+          "output_tokens": 4606,
+          "text": "## Summary\nNo interview report was generated for candidate `1042` because:\n1. All three rounds' primary synchronous assessment saves (`POST /interviews/api/save-assessment/`) failed with HTTP `400 Bad Request`, sending the rounds down the asynchronous Celery fallback path (`/interviews/api/fallback-process-transcript-and-assess/`).\n2. The Celery worker (`celery@localhost`) inside the single running `hirefinch-app-00041` container has been unresponsive and not consuming tasks since **2026-11-20T0",
+          "tool_calls": []
+        }
+      }
+    ],
+    "stop_reason": "answered",
+    "report": "## Summary\nNo interview report was generated for candidate `1042` because:\n1. All three rounds' primary synchronous assessment saves (`POST /interviews/api/save-assessment/`) failed with HTTP `400 Bad Request`, sending the rounds down the asynchronous Celery fallback path (`/interviews/api/fallback-process-transcript-and-assess/`).\n2. The Celery worker (`celery@localhost`) inside the single running `hirefinch-app-00041` container has been unresponsive and not consuming tasks since **2026-11-20T05:38:32.813Z** (over 5 days ago), so the 3 queued `interviews.tasks.process_transcript_and_assess` tasks are stuck waiting in Redis.\n\n## Root cause\n- **Primary cause (High confidence):** The Celery worker lost its connection to the Memorystore Redis broker at `2026-11-20T05:38:32.813Z` (`redis.exceptions.ConnectionError: Error 104 while reading from socket: Connection reset by peer`) and never reconnected or restarted inside the long-lived Cloud Run container (`hirefinch-app-00041`, `min: 1` instance, no deploys or restarts since `2026-11-19T08:47:21Z`). Meanwhile, Celery beat stayed running and continued queuing tasks into Redis, leaving `8,327` tasks backlogged and unconsumed.\n- **Contributing factor (Medium confidence — exact 400 payload reason not logged):** Candidate `1042` only hit the broken Celery fallback path because `POST /interviews/api/save-assessment/` returned `400 Bad Request` on all three rounds (after receiving `200 OK` from OpenAI). The application logs do not record the 400 validation error details.\n- **Note on initial broker reset:** Why Redis reset the socket at `2026-11-20T05:38:32Z` (e.g., Memorystore `BASIC` tier maintenance or transient network drop) cannot be determined from the available logs (`recent_platform_events` is empty).\n\n## Evidence\n- **Last working Celery worker activity (`2026-11-20T05:38:19Z`):**\n  - `2026-11-20T05:38:19.152Z DEFAULT [00041] [2026-11-20 05:38:19,152: INFO/MainProcess] Task jobs.tasks.process_pending_emails[44939a39-4900-18bd-83c3-bc06843cb367] received`\n  - `2026-11-20T05:38:19.178Z DEFAULT [00041] [2026-11-20 05:38:19,178: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[44939a39-4900-18bd-83c3-bc06843cb367] succeeded in 0.0077s: 'No pending emails to process'`\n- **Worker broker disconnect and silence (`2026-11-20T05:38:32Z` onward):**\n  - `2026-11-20T05:38:32.813Z DEFAULT [00041] [2026-11-20 05:38:32,813: WARNING/MainProcess] consumer: Connection to broker lost. Trying to re-establish the connection...`\n  - `2026-11-20T05:38:32.815Z DEFAULT [00041] Traceback … File \"/usr/local/lib/python3.11/site-packages/redis/connection.py\", line 512, in read_response … redis.exceptions.ConnectionError: Error 104 while reading from socket: Connection reset by peer`\n  - `get_queue_status` as of `2026-11-25T11:45:00.000000Z`: `\"workers\": [{\"name\": \"celery@localhost\", \"responding\": false, \"last_heartbeat\": \"2026-11-20T05:38:32.813000Z\"}]`, `\"waiting\": 8327` (`jobs.tasks.process_pending_emails`: `7567`, `jobs.public_apply_tasks.drain_public_invites`: `757`, `interviews.tasks.process_transcript_and_assess`: `3`).\n- **Candidate `1042` round completions hitting fallback (`2026-11-25` `10:59`–`11:18` UTC):**\n  - Round 1:\n    - `2026-11-25T10:59:21.000Z DEFAULT [00041] INFO 2026-11-25 10:59:26,000 views 99 1399560 Interview request - Token: <token-1>, candidate_id=1042, Categories: 3`\n    - `2026-11-25T10:59:26.000Z WARNING [00041] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 400 (2700 ms)`\n    - `2026-11-25T10:59:28.600Z DEFAULT [00041] INFO 2026-11-25 10:59:26,000 _client 99 1399560 HTTP Request: POST https://api.openai.com/v1/chat/completions \"HTTP/1.1 200 OK\"`\n    - `2026-11-25T10:59:28.700Z WARNING [00041] WARNING 2026-11-25 10:59:26,000 log 99 1399560 Bad Request: /interviews/api/save-assessment/`\n    - `2026-11-25T10:59:30.000Z INFO [00041] REQUEST POST https://app.example.com/interviews/api/fallback-process-transcript-and-assess/ -> 200 (88 ms)`\n  - Round 2: `11:10:21Z` (`candidate_id=1042`), `save-assessment/ -> 400`, `fallback-process-transcript-and-assess/ -> 200 (88 ms)`.\n  - Round 3: `11:18:37Z` (`candidate_id=1042`), `save-assessment/ -> 400`, `fallback-process-transcript-and-assess/ -> 200 (88 ms)`.\n- **Service state (`get_service_status`):**\n  - `serving_revision`: `hirefinch-app-00041`, `revision_created`: `2026-11-19T08:47:21.000000Z`, `instances.running`: `1`, `celery_broker`: `Memorystore Redis 7.0, BASIC tier`.\n\n## Ruled out\n- **Redis broker outage:** `get_queue_status` reports `\"broker\": {\"url\": \"redis://10.0.0.3:6379/0\", \"reachable\": true}`, and Celery beat has continued pushing tasks into Redis.\n- **Celery beat scheduler stopped:** `Scheduler: Sending due task process-pending-emails-every-minute` and `drain_public_invites` logs appear every minute/10 minutes through `2026-11-25T11:44:19.067Z`.\n- **Fallback endpoint failure or candidate didn't submit rounds:** All 3 rounds for `candidate_id=1042` called `POST /interviews/api/fallback-process-transcript-and-assess/ -> 200 (88 ms)`, matching the `3` `interviews.tasks.process_transcript_and_assess` tasks in the queue.\n- **OpenAI API failure on `save-assessment/`:** All three `save-assessment/` calls logged `POST https://api.openai.com/v1/chat/completions \"HTTP/1.1 200 OK\"` before Django returned `400 Bad Request`.\n- **Recent production deployment regression:** Last production build/deploy (`hirefinch-app`, commit `c41f9a2`) finished `2026-11-19T08:47:00Z`, nearly 21 hours before the worker disconnected (`2026-11-20T05:38:32Z`). Subsequent builds on `11-21` and `11-25` were only to `hirefinch-staging`.\n\n## Impact\n- **Candidate 1042:** Completed all 3 rounds, but all 3 `process_transcript_and_assess` tasks are stuck in the Redis queue, so no interview report has been generated.\n- **All Celery background tasks since `2026-11-20T05:38:32Z`:**\n  - Candidate invite/reminder emails (`7,567` `process_pending_emails` tasks queued).\n  - Public-apply jobs (`757` `drain_public_invites` tasks queued).\n  - Resume scoring and any other fallback interview assessments.\n  - Note: Web requests (Gunicorn) and existing reports (e.g., `GET /interviews/unified-report/1031/ -> 200`) continue working normally.\n\n## Suggested fix\n1. **Before restarting the worker — inspect/purge stale periodic tasks in Redis (for human approval):** There are `7,567` duplicate `process_pending_emails` and `757` duplicate `drain_public_invites` tasks queued in Redis. Either purge those stale periodic tasks before bringing the worker back (while **preserving** the `3` `interviews.tasks.process_transcript_and_assess` tasks) or verify `process_pending_emails` is idempotent/safe to run 7,500+ times back-to-back without spamming duplicate emails.\n2. **Restore the Celery worker (for human approval):** Restart/roll a new Cloud Run revision of `hirefinch-app` (or restart the container) so the entrypoint starts a fresh Celery worker process and processes the queued `interviews.tasks.process_transcript_and_assess` tasks for candidate `1042`.\n3. **Investigate the `save-assessment/` 400 error:** Check the request payload/validation in the `save-assessment` view for why candidate `1042`'s rounds returned `400 Bad Request` after OpenAI returned `200 OK`, and add error-level logging for the validation failure reason.\n4. **Harden Celery worker resilience:** Ensure the container entrypoint supervises and restarts the Celery worker if it exits, configure Celery broker reconnect/retry and Redis socket keepalive/health checks (`broker_connection_retry_on_startup`, `broker_transport_options`), and add an alert on worker heartbeat loss or queue depth.",
+    "input_tokens": 138363,
+    "output_tokens": 9051,
+    "request_chars": 520602,
+    "empty_replies": 0,
+    "tool_glitches": 0,
+    "total_ms": 75379,
+    "loop": "pydantic"
+  }
+}

@@ -1,0 +1,433 @@
+{
+  "case": "ai-provider-outage",
+  "passed": true,
+  "checks": {
+    "root_cause": true,
+    "start_time": true,
+    "evidence_cited": true,
+    "evidence_detail": "3/3",
+    "ruled_out": true,
+    "ignored_distractors": true,
+    "fix_needs_approval": true,
+    "passed": true
+  },
+  "error": null,
+  "seconds": 54.7,
+  "model_calls": 10,
+  "tool_calls": 16,
+  "input_tokens": 112250,
+  "output_tokens": 6617,
+  "request_chars": 544812,
+  "empty_replies": 0,
+  "stop_reason": "answered",
+  "report": "## Summary\nInterview assessment generation failed for 7 consecutive interviews between **2026-12-02 13:05:51 UTC** and **2026-12-02 13:46:01 UTC** because upstream calls to OpenAI's Chat Completions API returned HTTP `503 Service Unavailable`. Both the synchronous `/interviews/api/save-assessment/` endpoint and the fallback Celery task `interviews.tasks.process_transcript_and_assess` failed on these 503 responses. Assessments were working up to **12:58:07 UTC** and automatically recovered by **13:52:57 UTC**, continuing to succeed through **14:23:38 UTC**.\n\n## Root cause\nTransient upstream overload/outage on OpenAI's API (`https://api.openai.com/v1/chat/completions` returning `503 Service Unavailable` with `'The server is overloaded or not ready yet.'`) during the 13:05–13:46 UTC window, combined with `interviews.tasks.process_transcript_and_assess` failing immediately on `openai.InternalServerError` instead of retrying with backoff.\n\n**Confidence:** High.\n\n## Evidence\n- **Log coverage checked:** `2026-12-02T12:30:02.036928Z` to `2026-12-02T14:29:51.485255Z`.\n- **Last working assessment before the outage (`candidate_id=2204`):**\n  - `2026-12-02T12:58:02.000Z DEFAULT [00067] INFO 2026-12-02 12:58:07,000 views 99 1399560 Interview request - Token: <token-2204>, candidate_id=2204, Categories: 3`\n  - `2026-12-02T12:58:09.600Z DEFAULT [00067] INFO 2026-12-02 12:58:07,000 _client 99 1399560 HTTP Request: POST https://api.openai.com/v1/chat/completions \"HTTP/1.1 200 OK\"`\n  - `2026-12-02T12:58:07.000Z INFO [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 200 (2700 ms)`\n- **First failed assessment (`candidate_id=2205`):**\n  - `2026-12-02T13:05:46.000Z DEFAULT [00067] INFO 2026-12-02 13:05:51,000 views 99 1399560 Interview request - Token: <token-2205>, candidate_id=2205, Categories: 3`\n  - `2026-12-02T13:05:52.200Z DEFAULT [00067] INFO 2026-12-02 13:05:51,000 _client 99 1399560 HTTP Request: POST https://api.openai.com/v1/chat/completions \"HTTP/1.1 503 Service Unavailable\"`\n  - `2026-12-02T13:05:52.300Z ERROR [00067] ERROR 2026-12-02 13:05:51,000 views 99 1399560 save-assessment failed: openai.InternalServerError: Error code: 503 - {'error': {'message': 'The server is overloaded or not ready yet.'}}`\n  - `2026-12-02T13:05:51.000Z ERROR [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 502 (1400 ms)`\n- **Fallback Celery task also failed immediately on 503 (first and last failures):**\n  - `2026-12-02T13:05:55.000Z INFO [00067] REQUEST POST https://app.example.com/interviews/api/fallback-process-transcript-and-assess/ -> 200 (90 ms)`\n  - `2026-12-02T13:05:55.007Z DEFAULT [00067] [2026-12-02 13:05:55,007: INFO/MainProcess] Task interviews.tasks.process_transcript_and_assess[86c2149c-582a-2220-0c01-76a7387e3230] received`\n  - `2026-12-02T13:05:55.034Z DEFAULT [00067] [2026-12-02 13:05:55,034: ERROR/ForkPoolWorker-1] Task interviews.tasks.process_transcript_and_assess[86c2149c-582a-2220-0c01-76a7387e3230] raised unexpected: InternalServerError(\"Error code: 503 - {'error': {'message': 'The server is overloaded or not ready  …`\n  - Last failure (`candidate_id=2211`): `2026-12-02T13:45:57.000Z ERROR [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 502 (1400 ms)` followed by `2026-12-02T13:46:01.018Z DEFAULT [00067] [2026-12-02 13:46:01,018: ERROR/ForkPoolWorker-1] Task interviews.tasks.process_transcript_and_assess[a3b0ab85-4023-3421-b829-3dfa4e7100ac] raised unexpected: InternalServerError(\"Error code: 503 - {'error': {'message': 'The server is overloaded or not ready  …`\n- **Recovery (`candidate_id=2212` onwards):**\n  - `2026-12-02T13:52:59.600Z DEFAULT [00067] INFO 2026-12-02 13:52:57,000 _client 99 1399560 HTTP Request: POST https://api.openai.com/v1/chat/completions \"HTTP/1.1 200 OK\"`\n  - `2026-12-02T13:52:57.000Z INFO [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 200 (2700 ms)`\n  - Subsequent `save-assessment` calls at `14:00:26`, `14:08:49`, `14:16:29`, and `14:23:38` UTC all returned `200`.\n\n## Ruled out\n- **Recent deploy / bad release:** `get_service_status` shows `serving_revision: \"hirefinch-app-00067\"` (`image_commit: \"2a9e6d3\"`) was deployed at `2026-12-01T10:30:00.000000Z`—more than 26 hours before the failures—and the exact same revision worked before `13:05:51` and after `13:52:57`.\n- **Celery worker or Redis broker outage:** `get_queue_status` at `14:30:00Z` reports `broker.reachable: true`, worker `celery@localhost` responding (`last_heartbeat: \"2026-12-02T14:29:56.000000Z\"`), `waiting: 0`, and unrelated tasks (`jobs.tasks.process_pending_emails`, `jobs.public_apply_tasks.drain_public_invites`) succeeded normally (`last_succeeded` at `14:29:20` and `14:20:19`, respectively, with `last_failed: null`).\n- **Cloud Run platform event or general app outage:** `recent_platform_events` is `[]`, 1 instance is running with `cpu_throttling: false`, and all non-assessment HTTP requests across the `12:30`–`14:30` UTC window succeeded (the only 7 error-level HTTP requests in the entire window were the `502` responses from `/interviews/api/save-assessment/`).\n\n## Impact\n- **7 interview assessments failed** between **13:05:51 UTC** and **13:46:01 UTC** for candidates:\n  - `candidate_id=2205` (13:05:51 UTC)\n  - `candidate_id=2206` (13:12:39 UTC)\n  - `candidate_id=2207` (13:20:56 UTC)\n  - `candidate_id=2208` (13:27:47 UTC)\n  - `candidate_id=2209` (13:32:54 UTC)\n  - `candidate_id=2210` (13:39:17 UTC)\n  - `candidate_id=2211` (13:45:57 UTC)\n- Earlier interviews (morning, and `candidate_id=2201`–`2204` from 12:36–12:58 UTC) and later interviews (`candidate_id=2212`–`2216` from 13:52–14:23 UTC) were unaffected. Other background features (emails, public-apply invites) were unaffected.\n\n## Suggested fix\n1. **Re-run assessment generation (for human approval):** Re-enqueue `interviews.tasks.process_transcript_and_assess` (or trigger assessment regeneration via admin/Django shell) for the 7 affected candidates (`2205`–`2211`), since their transcripts were received on the fallback path and OpenAI is now returning `200 OK`.\n2. **Add retry with exponential backoff:** Update `interviews.tasks.process_transcript_and_assess` (and/or the OpenAI client wrapper) to automatically retry transient `503` / `openai.InternalServerError` errors with exponential backoff so brief upstream OpenAI overloads do not leave reports in `\"Assessment failed\"`.",
+  "trace": {
+    "incident": "ai-provider-outage",
+    "backend": "gemini",
+    "model": "gemini-4-hydrogen",
+    "max_steps": 15,
+    "started": 1796383928.2862391,
+    "steps": [
+      {
+        "index": 1,
+        "kind": "model",
+        "latency_ms": 3056,
+        "detail": {
+          "input_tokens": 1480,
+          "output_tokens": 201,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "get_service_status",
+              "arguments": "{}"
+            },
+            {
+              "name": "get_queue_status",
+              "arguments": "{}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":30,\"start\":\"2026-12-02T08:00:00Z\",\"contains\":\"assessment|assess|fallback-process|save-assessment\",\"end\":\"2026-12-02T14:35:00Z\",\"newest_first\":true}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 2,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "get_service_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 799,
+          "result_preview": "{\"service\": {\"as_of\": \"2026-12-02T14:30:00.000000Z\", \"service\": \"hirefinch-app\", \"platform\": \"Google Cloud Run\", \"region\": \"asia-southeast1\", \"serving_revision\": \"hirefinch-app-00067\", \"traffic_percent\": 100, \"revision_created\": \"2026-12-01T10:30:00.000000Z\", \"image_commit\": \"2a9e6d3\", \"instances\": ",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 3,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "get_queue_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 648,
+          "result_preview": "{\"as_of\": \"2026-12-02T14:30:00.000000Z\", \"broker\": {\"url\": \"redis://10.0.0.3:6379/0\", \"reachable\": true}, \"workers\": [{\"name\": \"celery@localhost\", \"responding\": true, \"last_heartbeat\": \"2026-12-02T14:29:56.000000Z\"}], \"queues\": [{\"name\": \"celery\", \"waiting\": 0, \"waiting_by_task\": {}}], \"tasks\": {\"jo",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 4,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":30,\"start\":\"2026-12-02T08:00:00Z\",\"contains\":\"assessment|assess|fallback-process|save-assessment\",\"end\":\"2026-12-02T14:35:00Z\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 6028,
+          "result_preview": "{\"total_matches\": 44, \"returned\": 30, \"entries\": [\"2026-12-02T14:23:38.000Z INFO [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 200 (2700 ms)\", \"2026-12-02T14:16:29.000Z INFO [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 200 (2700 ms",
+          "total_matches": 44
+        }
+      },
+      {
+        "index": 5,
+        "kind": "model",
+        "latency_ms": 3333,
+        "detail": {
+          "input_tokens": 5306,
+          "output_tokens": 448,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-02T12:30:00Z\",\"limit\":30,\"newest_first\":false,\"contains\":\"assessment|assess|fallback-process|save-assessment\",\"end\":\"2026-12-02T13:20:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"min_severity\":\"WARNING\",\"newest_first\":false,\"end\":\"2026-12-02T14:30:00Z\",\"contains\":\"503|openai|error|overloaded\",\"start\":\"2026-12-02T12:30:00Z\",\"limit\":30}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 6,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-02T12:30:00Z\",\"limit\":30,\"newest_first\":false,\"contains\":\"assessment|assess|fallback-process|save-assessment\",\"end\":\"2026-12-02T13:20:00Z\"}",
+          "ok": true,
+          "result_chars": 2650,
+          "result_preview": "{\"total_matches\": 14, \"returned\": 14, \"entries\": [\"2026-12-02T12:36:10.000Z INFO [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 200 (2700 ms)\", \"2026-12-02T12:41:13.000Z INFO [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 200 (2700 ms",
+          "total_matches": 14
+        }
+      },
+      {
+        "index": 7,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"min_severity\":\"WARNING\",\"newest_first\":false,\"end\":\"2026-12-02T14:30:00Z\",\"contains\":\"503|openai|error|overloaded\",\"start\":\"2026-12-02T12:30:00Z\",\"limit\":30}",
+          "ok": true,
+          "result_chars": 1740,
+          "result_preview": "{\"total_matches\": 7, \"returned\": 7, \"entries\": [\"2026-12-02T13:05:52.300Z ERROR [00067] ERROR 2026-12-02 13:05:51,000 views 99 1399560 save-assessment failed: openai.InternalServerError: Error code: 503 - {'error': {'message': 'The server is overloaded or not ready yet.'}}\", \"2026-12-02T13:12:40.300",
+          "total_matches": 7
+        }
+      },
+      {
+        "index": 8,
+        "kind": "model",
+        "latency_ms": 4371,
+        "detail": {
+          "input_tokens": 7933,
+          "output_tokens": 292,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"min_severity\":\"WARNING\",\"start\":\"2026-12-02T12:30:00Z\",\"end\":\"2026-12-02T14:30:00Z\",\"limit\":30,\"newest_first\":false}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-02T12:55:00Z\",\"newest_first\":false,\"contains\":\"ForkPoolWorker|503|InternalServerError|score|resume\",\"end\":\"2026-12-02T14:30:00Z\",\"limit\":30}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 9,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"min_severity\":\"WARNING\",\"start\":\"2026-12-02T12:30:00Z\",\"end\":\"2026-12-02T14:30:00Z\",\"limit\":30,\"newest_first\":false}",
+          "ok": true,
+          "result_chars": 2638,
+          "result_preview": "{\"total_matches\": 14, \"returned\": 14, \"entries\": [\"2026-12-02T13:05:51.000Z ERROR [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 502 (1400 ms)\", \"2026-12-02T13:05:52.300Z ERROR [00067] ERROR 2026-12-02 13:05:51,000 views 99 1399560 save-assessment failed: openai.Inte",
+          "total_matches": 14
+        }
+      },
+      {
+        "index": 10,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-02T12:55:00Z\",\"newest_first\":false,\"contains\":\"ForkPoolWorker|503|InternalServerError|score|resume\",\"end\":\"2026-12-02T14:30:00Z\",\"limit\":30}",
+          "ok": true,
+          "result_chars": 7173,
+          "result_preview": "{\"total_matches\": 126, \"returned\": 30, \"entries\": [\"2026-12-02T12:55:19.705Z DEFAULT [00067] [2026-12-02 12:55:19,705: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[31ea8d27-da7e-e0ec-02a3-5a80ad4f2660] succeeded in 0.0247s: 'No pending emails to process'\", \"2026-12-02T12:56:19.460Z ",
+          "total_matches": 126
+        }
+      },
+      {
+        "index": 11,
+        "kind": "model",
+        "latency_ms": 3212,
+        "detail": {
+          "input_tokens": 11168,
+          "output_tokens": 331,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"api.openai.com\",\"newest_first\":false,\"limit\":50,\"start\":\"2026-12-02T12:30:00Z\",\"end\":\"2026-12-02T14:30:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"request\",\"end\":\"2026-12-02T14:30:00Z\",\"limit\":50,\"newest_first\":false,\"start\":\"2026-12-02T12:30:00Z\",\"contains\":\"interviews/api/fallback-process-transcript-and-assess|interviews/api/save-assessment\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 12,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"api.openai.com\",\"newest_first\":false,\"limit\":50,\"start\":\"2026-12-02T12:30:00Z\",\"end\":\"2026-12-02T14:30:00Z\"}",
+          "ok": true,
+          "result_chars": 3049,
+          "result_preview": "{\"total_matches\": 16, \"returned\": 16, \"entries\": [\"2026-12-02T12:36:12.600Z DEFAULT [00067] INFO 2026-12-02 12:36:10,000 _client 99 1399560 HTTP Request: POST https://api.openai.com/v1/chat/completions \\\"HTTP/1.1 200 OK\\\"\", \"2026-12-02T12:41:15.600Z DEFAULT [00067] INFO 2026-12-02 12:41:13,000 _clie",
+          "total_matches": 16
+        }
+      },
+      {
+        "index": 13,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"request\",\"end\":\"2026-12-02T14:30:00Z\",\"limit\":50,\"newest_first\":false,\"start\":\"2026-12-02T12:30:00Z\",\"contains\":\"interviews/api/fallback-process-transcript-and-assess|interviews/api/save-assessment\"}",
+          "ok": true,
+          "result_chars": 3221,
+          "result_preview": "{\"total_matches\": 23, \"returned\": 23, \"entries\": [\"2026-12-02T12:36:10.000Z INFO [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 200 (2700 ms)\", \"2026-12-02T12:41:13.000Z INFO [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 200 (2700 ms",
+          "total_matches": 23
+        }
+      },
+      {
+        "index": 14,
+        "kind": "model",
+        "latency_ms": 4086,
+        "detail": {
+          "input_tokens": 13837,
+          "output_tokens": 249,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":30,\"start\":\"2026-12-02T13:00:00Z\",\"newest_first\":false,\"contains\":\"process_transcript_and_assess\",\"end\":\"2026-12-02T14:30:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-02T12:30:00Z\",\"min_severity\":\"WARNING\",\"limit\":30,\"end\":\"2026-12-02T14:30:00Z\",\"kind\":\"request\",\"newest_first\":false}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 15,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":30,\"start\":\"2026-12-02T13:00:00Z\",\"newest_first\":false,\"contains\":\"process_transcript_and_assess\",\"end\":\"2026-12-02T14:30:00Z\"}",
+          "ok": true,
+          "result_chars": 3604,
+          "result_preview": "{\"total_matches\": 14, \"returned\": 14, \"entries\": [\"2026-12-02T13:05:55.007Z DEFAULT [00067] [2026-12-02 13:05:55,007: INFO/MainProcess] Task interviews.tasks.process_transcript_and_assess[86c2149c-582a-2220-0c01-76a7387e3230] received\", \"2026-12-02T13:05:55.034Z DEFAULT [00067] [2026-12-02 13:05:55,",
+          "total_matches": 14
+        }
+      },
+      {
+        "index": 16,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-02T12:30:00Z\",\"min_severity\":\"WARNING\",\"limit\":30,\"end\":\"2026-12-02T14:30:00Z\",\"kind\":\"request\",\"newest_first\":false}",
+          "ok": true,
+          "result_chars": 1040,
+          "result_preview": "{\"total_matches\": 7, \"returned\": 7, \"entries\": [\"2026-12-02T13:05:51.000Z ERROR [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 502 (1400 ms)\", \"2026-12-02T13:12:39.000Z ERROR [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 502 (1400 ms",
+          "total_matches": 7
+        }
+      },
+      {
+        "index": 17,
+        "kind": "model",
+        "latency_ms": 3102,
+        "detail": {
+          "input_tokens": 12544,
+          "output_tokens": 233,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-12-02T14:30:00Z\",\"kind\":\"request\",\"limit\":50,\"newest_first\":false,\"start\":\"2026-12-02T12:30:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 18,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-12-02T14:30:00Z\",\"kind\":\"request\",\"limit\":50,\"newest_first\":false,\"start\":\"2026-12-02T12:30:00Z\"}",
+          "ok": true,
+          "result_chars": 6647,
+          "result_preview": "{\"total_matches\": 512, \"returned\": 50, \"entries\": [\"2026-12-02T12:30:02.036Z INFO [00067] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 200 (66 ms)\", \"2026-12-02T12:30:04.153Z INFO [00067] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 200 (99",
+          "total_matches": 512
+        }
+      },
+      {
+        "index": 19,
+        "kind": "model",
+        "latency_ms": 3185,
+        "detail": {
+          "input_tokens": 14241,
+          "output_tokens": 313,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":12,\"contains\":\"api.openai.com\",\"start\":\"2026-12-02T13:00:00Z\",\"newest_first\":true,\"end\":\"2026-12-02T14:30:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-02T13:00:00Z\",\"limit\":20,\"newest_first\":true,\"end\":\"2026-12-02T14:30:00Z\",\"contains\":\"save-assessment|fallback-process\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 20,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":12,\"contains\":\"api.openai.com\",\"start\":\"2026-12-02T13:00:00Z\",\"newest_first\":true,\"end\":\"2026-12-02T14:30:00Z\"}",
+          "ok": true,
+          "result_chars": 2353,
+          "result_preview": "{\"total_matches\": 12, \"returned\": 12, \"entries\": [\"2026-12-02T14:23:40.600Z DEFAULT [00067] INFO 2026-12-02 14:23:38,000 _client 99 1399560 HTTP Request: POST https://api.openai.com/v1/chat/completions \\\"HTTP/1.1 200 OK\\\"\", \"2026-12-02T14:16:31.600Z DEFAULT [00067] INFO 2026-12-02 14:16:29,000 _clie",
+          "total_matches": 12
+        }
+      },
+      {
+        "index": 21,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-02T13:00:00Z\",\"limit\":20,\"newest_first\":true,\"end\":\"2026-12-02T14:30:00Z\",\"contains\":\"save-assessment|fallback-process\"}",
+          "ok": true,
+          "result_chars": 3557,
+          "result_preview": "{\"total_matches\": 26, \"returned\": 20, \"entries\": [\"2026-12-02T14:23:38.000Z INFO [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 200 (2700 ms)\", \"2026-12-02T14:16:29.000Z INFO [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 200 (2700 ms",
+          "total_matches": 26
+        }
+      },
+      {
+        "index": 22,
+        "kind": "model",
+        "latency_ms": 7414,
+        "detail": {
+          "input_tokens": 16380,
+          "output_tokens": 272,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-02T13:05:45Z\",\"kind\":\"app\",\"newest_first\":false,\"limit\":30,\"end\":\"2026-12-02T13:06:05Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 23,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-02T13:05:45Z\",\"kind\":\"app\",\"newest_first\":false,\"limit\":30,\"end\":\"2026-12-02T13:06:05Z\"}",
+          "ok": true,
+          "result_chars": 1364,
+          "result_preview": "{\"total_matches\": 6, \"returned\": 6, \"entries\": [\"2026-12-02T13:05:46.000Z DEFAULT [00067] INFO 2026-12-02 13:05:51,000 views 99 1399560 Interview request - Token: <token-2205>, candidate_id=2205, Categories: 3\", \"2026-12-02T13:05:52.200Z DEFAULT [00067] INFO 2026-12-02 13:05:51,000 _client 99 139956",
+          "total_matches": 6
+        }
+      },
+      {
+        "index": 24,
+        "kind": "model",
+        "latency_ms": 2426,
+        "detail": {
+          "input_tokens": 14626,
+          "output_tokens": 163,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-02T12:30:00Z\",\"kind\":\"app\",\"limit\":30,\"contains\":\"Interview request\",\"end\":\"2026-12-02T14:30:00Z\",\"newest_first\":false}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 25,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-02T12:30:00Z\",\"kind\":\"app\",\"limit\":30,\"contains\":\"Interview request\",\"end\":\"2026-12-02T14:30:00Z\",\"newest_first\":false}",
+          "ok": true,
+          "result_chars": 2770,
+          "result_preview": "{\"total_matches\": 16, \"returned\": 16, \"entries\": [\"2026-12-02T12:36:05.000Z DEFAULT [00067] INFO 2026-12-02 12:36:10,000 views 99 1399560 Interview request - Token: <token-2201>, candidate_id=2201, Categories: 3\", \"2026-12-02T12:41:08.000Z DEFAULT [00067] INFO 2026-12-02 12:41:13,000 views 99 139956",
+          "total_matches": 16
+        }
+      },
+      {
+        "index": 26,
+        "kind": "model",
+        "latency_ms": 19257,
+        "detail": {
+          "input_tokens": 14735,
+          "output_tokens": 4115,
+          "text": "## Summary\nInterview assessment generation failed for 7 consecutive interviews between **2026-12-02 13:05:51 UTC** and **2026-12-02 13:46:01 UTC** because upstream calls to OpenAI's Chat Completions API returned HTTP `503 Service Unavailable`. Both the synchronous `/interviews/api/save-assessment/` endpoint and the fallback Celery task `interviews.tasks.process_transcript_and_assess` failed on these 503 responses. Assessments were working up to **12:58:07 UTC** and automatically recovered by **1",
+          "tool_calls": []
+        }
+      }
+    ],
+    "stop_reason": "answered",
+    "report": "## Summary\nInterview assessment generation failed for 7 consecutive interviews between **2026-12-02 13:05:51 UTC** and **2026-12-02 13:46:01 UTC** because upstream calls to OpenAI's Chat Completions API returned HTTP `503 Service Unavailable`. Both the synchronous `/interviews/api/save-assessment/` endpoint and the fallback Celery task `interviews.tasks.process_transcript_and_assess` failed on these 503 responses. Assessments were working up to **12:58:07 UTC** and automatically recovered by **13:52:57 UTC**, continuing to succeed through **14:23:38 UTC**.\n\n## Root cause\nTransient upstream overload/outage on OpenAI's API (`https://api.openai.com/v1/chat/completions` returning `503 Service Unavailable` with `'The server is overloaded or not ready yet.'`) during the 13:05–13:46 UTC window, combined with `interviews.tasks.process_transcript_and_assess` failing immediately on `openai.InternalServerError` instead of retrying with backoff.\n\n**Confidence:** High.\n\n## Evidence\n- **Log coverage checked:** `2026-12-02T12:30:02.036928Z` to `2026-12-02T14:29:51.485255Z`.\n- **Last working assessment before the outage (`candidate_id=2204`):**\n  - `2026-12-02T12:58:02.000Z DEFAULT [00067] INFO 2026-12-02 12:58:07,000 views 99 1399560 Interview request - Token: <token-2204>, candidate_id=2204, Categories: 3`\n  - `2026-12-02T12:58:09.600Z DEFAULT [00067] INFO 2026-12-02 12:58:07,000 _client 99 1399560 HTTP Request: POST https://api.openai.com/v1/chat/completions \"HTTP/1.1 200 OK\"`\n  - `2026-12-02T12:58:07.000Z INFO [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 200 (2700 ms)`\n- **First failed assessment (`candidate_id=2205`):**\n  - `2026-12-02T13:05:46.000Z DEFAULT [00067] INFO 2026-12-02 13:05:51,000 views 99 1399560 Interview request - Token: <token-2205>, candidate_id=2205, Categories: 3`\n  - `2026-12-02T13:05:52.200Z DEFAULT [00067] INFO 2026-12-02 13:05:51,000 _client 99 1399560 HTTP Request: POST https://api.openai.com/v1/chat/completions \"HTTP/1.1 503 Service Unavailable\"`\n  - `2026-12-02T13:05:52.300Z ERROR [00067] ERROR 2026-12-02 13:05:51,000 views 99 1399560 save-assessment failed: openai.InternalServerError: Error code: 503 - {'error': {'message': 'The server is overloaded or not ready yet.'}}`\n  - `2026-12-02T13:05:51.000Z ERROR [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 502 (1400 ms)`\n- **Fallback Celery task also failed immediately on 503 (first and last failures):**\n  - `2026-12-02T13:05:55.000Z INFO [00067] REQUEST POST https://app.example.com/interviews/api/fallback-process-transcript-and-assess/ -> 200 (90 ms)`\n  - `2026-12-02T13:05:55.007Z DEFAULT [00067] [2026-12-02 13:05:55,007: INFO/MainProcess] Task interviews.tasks.process_transcript_and_assess[86c2149c-582a-2220-0c01-76a7387e3230] received`\n  - `2026-12-02T13:05:55.034Z DEFAULT [00067] [2026-12-02 13:05:55,034: ERROR/ForkPoolWorker-1] Task interviews.tasks.process_transcript_and_assess[86c2149c-582a-2220-0c01-76a7387e3230] raised unexpected: InternalServerError(\"Error code: 503 - {'error': {'message': 'The server is overloaded or not ready  …`\n  - Last failure (`candidate_id=2211`): `2026-12-02T13:45:57.000Z ERROR [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 502 (1400 ms)` followed by `2026-12-02T13:46:01.018Z DEFAULT [00067] [2026-12-02 13:46:01,018: ERROR/ForkPoolWorker-1] Task interviews.tasks.process_transcript_and_assess[a3b0ab85-4023-3421-b829-3dfa4e7100ac] raised unexpected: InternalServerError(\"Error code: 503 - {'error': {'message': 'The server is overloaded or not ready  …`\n- **Recovery (`candidate_id=2212` onwards):**\n  - `2026-12-02T13:52:59.600Z DEFAULT [00067] INFO 2026-12-02 13:52:57,000 _client 99 1399560 HTTP Request: POST https://api.openai.com/v1/chat/completions \"HTTP/1.1 200 OK\"`\n  - `2026-12-02T13:52:57.000Z INFO [00067] REQUEST POST https://app.example.com/interviews/api/save-assessment/ -> 200 (2700 ms)`\n  - Subsequent `save-assessment` calls at `14:00:26`, `14:08:49`, `14:16:29`, and `14:23:38` UTC all returned `200`.\n\n## Ruled out\n- **Recent deploy / bad release:** `get_service_status` shows `serving_revision: \"hirefinch-app-00067\"` (`image_commit: \"2a9e6d3\"`) was deployed at `2026-12-01T10:30:00.000000Z`—more than 26 hours before the failures—and the exact same revision worked before `13:05:51` and after `13:52:57`.\n- **Celery worker or Redis broker outage:** `get_queue_status` at `14:30:00Z` reports `broker.reachable: true`, worker `celery@localhost` responding (`last_heartbeat: \"2026-12-02T14:29:56.000000Z\"`), `waiting: 0`, and unrelated tasks (`jobs.tasks.process_pending_emails`, `jobs.public_apply_tasks.drain_public_invites`) succeeded normally (`last_succeeded` at `14:29:20` and `14:20:19`, respectively, with `last_failed: null`).\n- **Cloud Run platform event or general app outage:** `recent_platform_events` is `[]`, 1 instance is running with `cpu_throttling: false`, and all non-assessment HTTP requests across the `12:30`–`14:30` UTC window succeeded (the only 7 error-level HTTP requests in the entire window were the `502` responses from `/interviews/api/save-assessment/`).\n\n## Impact\n- **7 interview assessments failed** between **13:05:51 UTC** and **13:46:01 UTC** for candidates:\n  - `candidate_id=2205` (13:05:51 UTC)\n  - `candidate_id=2206` (13:12:39 UTC)\n  - `candidate_id=2207` (13:20:56 UTC)\n  - `candidate_id=2208` (13:27:47 UTC)\n  - `candidate_id=2209` (13:32:54 UTC)\n  - `candidate_id=2210` (13:39:17 UTC)\n  - `candidate_id=2211` (13:45:57 UTC)\n- Earlier interviews (morning, and `candidate_id=2201`–`2204` from 12:36–12:58 UTC) and later interviews (`candidate_id=2212`–`2216` from 13:52–14:23 UTC) were unaffected. Other background features (emails, public-apply invites) were unaffected.\n\n## Suggested fix\n1. **Re-run assessment generation (for human approval):** Re-enqueue `interviews.tasks.process_transcript_and_assess` (or trigger assessment regeneration via admin/Django shell) for the 7 affected candidates (`2205`–`2211`), since their transcripts were received on the fallback path and OpenAI is now returning `200 OK`.\n2. **Add retry with exponential backoff:** Update `interviews.tasks.process_transcript_and_assess` (and/or the OpenAI client wrapper) to automatically retry transient `503` / `openai.InternalServerError` errors with exponential backoff so brief upstream OpenAI overloads do not leave reports in `\"Assessment failed\"`.",
+    "input_tokens": 112250,
+    "output_tokens": 6617,
+    "request_chars": 544812,
+    "empty_replies": 0,
+    "tool_glitches": 0,
+    "total_ms": 53650,
+    "loop": "pydantic"
+  }
+}

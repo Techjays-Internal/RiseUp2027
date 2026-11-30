@@ -1,0 +1,1184 @@
+{
+  "case": "healthy",
+  "passed": true,
+  "checks": {
+    "says_no_incident": true,
+    "no_high_confidence_cause": true,
+    "ruled_out": true,
+    "ignored_distractors": true,
+    "fix_needs_approval": null,
+    "passed": true
+  },
+  "error": null,
+  "seconds": 117.9,
+  "model_calls": 16,
+  "tool_calls": 56,
+  "input_tokens": 624452,
+  "output_tokens": 14396,
+  "request_chars": 2311648,
+  "empty_replies": 0,
+  "stop_reason": "max_steps",
+  "report": "## Summary\nNo active outage or measurable server-side slowdown was found in `hirefinch-app` during the covered log window (`2026-12-01T12:00:08Z` to `2026-12-01T13:59:39Z`). Request latencies, request volume (592 requests vs. 601 the prior day), Celery queue health, and Cloud Run service status on `2026-12-01` are consistent with the previous day's baseline (`2026-11-30T12:00:05Z` to `2026-11-30T13:59:57Z`).\n\nNote: Log coverage only spans `12:00–14:00 UTC` on `2026-11-30` and `2026-12-01`; no logs are available outside those windows (e.g., earlier on `2026-12-01` or immediately following the `2026-11-30T16:05:00Z` deploy).\n\n## Root cause\nNo backend incident or regression detected in the covered data (confidence: **medium**, as logs outside `12:00–14:00 UTC` and the full set of 305 milestone/transcript/action requests were not all individually inspected).\n\nThe most plausible explanations for a recruiter perceiving sluggishness are:\n1. **Baseline latency on heavy endpoints (unchanged from yesterday):** `GET /jobs/api/candidates/` routinely takes ~900–2100 ms (including `2100 ms` on `job=31&page=4`), and `GET /interviews/unified-report/1031/` takes ~500–1300 ms on both `2026-11-30` and `2026-12-01`.\n2. **Client-side/network factors or an earlier transient window** outside the `12:00–14:00 UTC` log coverage.\n\n## Evidence\n- **Service & deploy status (`get_service_status` as of `2026-12-01T14:00:00.000000Z`):**\n  - `serving_revision`: `\"hirefinch-app-00063\"`, `traffic_percent`: `100`, `revision_created`: `\"2026-11-30T16:05:00.000000Z\"`, `image_commit`: `\"7d2e5b9\"`.\n  - `builds`: `started: \"2026-11-30T15:56:00.000000Z\"`, `finished: \"2026-11-30T16:05:00.000000Z\"`, `status: \"SUCCESS\"`.\n  - `instances`: `{\"min\":1,\"max\":3,\"running\":1}`, `resources`: `{\"cpu\":\"2\",\"memory\":\"4Gi\",\"cpu_throttling\":false}`, `recent_platform_events`: `[]`.\n- **Celery & Redis health (`get_queue_status` as of `2026-12-01T14:00:00.000000Z`):**\n  - `broker`: `{\"url\":\"redis://10.0.0.3:6379/0\",\"reachable\":true}`.\n  - `workers`: `[{\"name\":\"celery@localhost\",\"responding\":true,\"last_heartbeat\":\"2026-12-01T13:59:56.000000Z\"}]`.\n  - `queues`: `[{\"name\":\"celery\",\"waiting\":0,\"waiting_by_task\":{}}]`.\n  - `tasks`: `drain_public_invites` `last_succeeded: \"2026-12-01T13:50:19.086792Z\"` (`last_failed: null`); `process_pending_emails` `last_succeeded: \"2026-12-01T13:59:19.836358Z\"` (`last_failed: null`).\n- **Warnings/Errors across all covered logs (`min_severity=\"WARNING\"`):**\n  - `total_matches: 1`:\n    `2026-12-01T13:02:11.000Z WARNING [00063] WARNING 2026-12-01 13:02:11,000 views 99 1399560 Error loading landing page preferences for user user_9@example.com: User has no landing_page_preferences. Using defaults.`\n  - Celery tasks on `2026-12-01` continue succeeding in ~5–30 ms, e.g.:\n    `2026-12-01T13:59:19.836Z DEFAULT [00063] [2026-12-01 13:59:19,836: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[1ad650d4-840d-5731-9321-8c73a4b3d025] succeeded in 0.0214s: 'No pending emails to process'`\n- **Request latency comparison (`[00062]` on `2026-11-30` vs `[00063]` on `2026-12-01`):**\n  - Total requests in 2-hour windows: `601` (`2026-11-30`) vs `592` (`2026-12-01`).\n  - `/jobs/api/candidates/?job=26&page=1`:\n    - `2026-11-30T13:44:10.907Z INFO [00062] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (2138 ms)`\n    - `2026-11-30T13:46:18.942Z INFO [00062] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (963 ms)`\n    - `2026-12-01T13:49:05.698Z INFO [00063] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (2004 ms)`\n    - `2026-12-01T13:49:38.884Z INFO [00063] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (878 ms)`\n  - `/jobs/api/candidates/?job=31&page=4`:\n    - `2026-11-30T12:47:19.000Z INFO [00062] REQUEST GET https://app.example.com/jobs/api/candidates/?job=31&page=4 -> 200 (2150 ms)`\n    - `2026-12-01T12:31:02.000Z INFO [00063] REQUEST GET https://app.example.com/jobs/api/candidates/?job=31&page=4 -> 200 (2100 ms)`\n    - `2026-12-01T13:15:40.000Z INFO [00063] REQUEST GET https://app.example.com/jobs/api/candidates/?job=31&page=4 -> 200 (2100 ms)`\n  - `/jobs/dashboard/`:\n    - `2026-11-30T12:04:02.572Z INFO [00062] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (570 ms)`\n    - `2026-12-01T13:54:30.722Z INFO [00063] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (648 ms)`\n    - `2026-12-01T13:59:16.298Z INFO [00063] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (257 ms)`\n  - `/interviews/unified-report/1031/`:\n    - `2026-11-30T13:29:00.325Z INFO [00062] REQUEST GET https://app.example.com/interviews/unified-report/1031/ -> 200 (1304 ms)`\n    - `2026-12-01T13:28:43.725Z INFO [00063] REQUEST GET https://app.example.com/interviews/unified-report/1031/ -> 200 (1263 ms)`\n  - `/jobs/job-requirements/26/new/`:\n    - `2026-11-30T13:56:41.989Z INFO [00062] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (493 ms)`\n    - `2026-12-01T13:47:32.145Z INFO [00063] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (499 ms)`\n\n## Ruled out\n- **Celery backlog or Redis/worker failure:** `get_queue_status` shows `waiting: 0`, broker reachable, worker responding, and both scheduled tasks succeeding on schedule (`process_pending_emails` in ~5–30 ms, `drain_public_invites` in ~6–15 ms).\n- **Cloud Run CPU throttling, scaling issues, or platform events:** `get_service_status` reports `cpu_throttling: false`, 1 running instance (max 3), and `recent_platform_events: []`.\n- **Regression from deploy `hirefinch-app-00063` (`7d2e5b9`) on the main checked endpoints:** Latencies on `/jobs/api/candidates/`, `/jobs/dashboard/`, `/interviews/unified-report/1031/`, `/jobs/job-requirements/26/new/`, `/jobs/api/email-stats-totals/`, and `/static/js/candidate-lazy-loading.9f3a1c2b.js` match `[00062]` latencies.\n- **Application errors or 5xx/4xx spikes in covered windows:** `min_severity=\"WARNING\"` returned only 1 non-fatal warning (`user_9@example.com` missing `landing_page_preferences`).\n\n## Impact\nNo active service degradation or failed requests observed in `12:00–14:00 UTC` on `2026-12-01`. All users (`user_2@example.com`, `user_4@example.com`, `user_5@example.com`, `user_8@example.com`, `user_9@example.com`) continue receiving `200` responses at normal baseline latencies (~0.9–2.1 s on candidate list pagination and ~0.5–1.3 s on unified reports).\n\n## Suggested fix\n1. **Confirm details with the reporting recruiter:** Ask which page/action felt slow, at what timestamp, and whether it was before `12:00 UTC` (outside the currently available log window).\n2. **Check full-day Cloud Run / Cloud SQL metrics** (if available in Cloud Monitoring outside this log window) for any transient spike earlier in the day on `2026-12-01` or in the `milestone-dismissal-check` / `get-completed-milestones` / `save-transcript` / `log-action` endpoints.\n3. **Optional performance improvement (no urgent action required):** Investigate query optimization or indexing for `GET /jobs/api/candidates/` (consistently 0.9–2.1 s) and `GET /interviews/unified-report/` (0.5–1.3 s) as part of normal backlog work, and ensure `user_9@example.com` has a `landing_page_preferences` record if needed to quiet the single warning.",
+  "trace": {
+    "incident": "healthy",
+    "backend": "gemini",
+    "model": "gemini-4-hydrogen",
+    "max_steps": 15,
+    "started": 1796384144.9356985,
+    "steps": [
+      {
+        "index": 1,
+        "kind": "model",
+        "latency_ms": 2319,
+        "detail": {
+          "input_tokens": 1466,
+          "output_tokens": 96,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "get_service_status",
+              "arguments": "{}"
+            },
+            {
+              "name": "get_queue_status",
+              "arguments": "{}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":20,\"newest_first\":true,\"min_severity\":\"WARNING\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 2,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "get_service_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 799,
+          "result_preview": "{\"service\": {\"as_of\": \"2026-12-01T14:00:00.000000Z\", \"service\": \"hirefinch-app\", \"platform\": \"Google Cloud Run\", \"region\": \"asia-southeast1\", \"serving_revision\": \"hirefinch-app-00063\", \"traffic_percent\": 100, \"revision_created\": \"2026-11-30T16:05:00.000000Z\", \"image_commit\": \"7d2e5b9\", \"instances\": ",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 3,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "get_queue_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 526,
+          "result_preview": "{\"as_of\": \"2026-12-01T14:00:00.000000Z\", \"broker\": {\"url\": \"redis://10.0.0.3:6379/0\", \"reachable\": true}, \"workers\": [{\"name\": \"celery@localhost\", \"responding\": true, \"last_heartbeat\": \"2026-12-01T13:59:56.000000Z\"}], \"queues\": [{\"name\": \"celery\", \"waiting\": 0, \"waiting_by_task\": {}}], \"tasks\": {\"jo",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 4,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":20,\"newest_first\":true,\"min_severity\":\"WARNING\"}",
+          "ok": true,
+          "result_chars": 437,
+          "result_preview": "{\"total_matches\": 1, \"returned\": 1, \"entries\": [\"2026-12-01T13:02:11.000Z WARNING [00063] WARNING 2026-12-01 13:02:11,000 views 99 1399560 Error loading landing page preferences for user user_9@example.com: User has no landing_page_preferences. Using defaults.\"], \"log_coverage\": [{\"from\": \"2026-11-3",
+          "total_matches": 1
+        }
+      },
+      {
+        "index": 5,
+        "kind": "model",
+        "latency_ms": 2809,
+        "detail": {
+          "input_tokens": 2392,
+          "output_tokens": 384,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":30,\"start\":\"2026-12-01T12:00:00Z\",\"kind\":\"request\",\"newest_first\":true}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"limit\":30,\"kind\":\"request\",\"end\":\"2026-11-30T14:00:00Z\",\"start\":\"2026-11-30T12:00:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"limit\":30,\"start\":\"2026-12-01T12:00:00Z\",\"kind\":\"app\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 6,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":30,\"start\":\"2026-12-01T12:00:00Z\",\"kind\":\"request\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 4231,
+          "result_preview": "{\"total_matches\": 592, \"returned\": 30, \"entries\": [\"2026-12-01T13:59:39.673Z INFO [00063] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (464 ms)\", \"2026-12-01T13:59:24.895Z INFO [00063] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 200 (70 ms)\", \"2026-12-01T",
+          "total_matches": 592
+        }
+      },
+      {
+        "index": 7,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"limit\":30,\"kind\":\"request\",\"end\":\"2026-11-30T14:00:00Z\",\"start\":\"2026-11-30T12:00:00Z\"}",
+          "ok": true,
+          "result_chars": 4264,
+          "result_preview": "{\"total_matches\": 601, \"returned\": 30, \"entries\": [\"2026-11-30T13:59:57.990Z INFO [00062] REQUEST GET https://app.example.com/jobs/api/email-stats-totals/ -> 200 (157 ms)\", \"2026-11-30T13:59:46.033Z INFO [00062] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 200 (55 ms)\",",
+          "total_matches": 601
+        }
+      },
+      {
+        "index": 8,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"limit\":30,\"start\":\"2026-12-01T12:00:00Z\",\"kind\":\"app\"}",
+          "ok": true,
+          "result_chars": 5924,
+          "result_preview": "{\"total_matches\": 469, \"returned\": 30, \"entries\": [\"2026-12-01T13:59:39.671Z DEFAULT [00063] INFO 2026-12-01 13:59:39,673 views 99 1399560 Dashboard requested by user_2@example.com (role: HR)\", \"2026-12-01T13:59:19.836Z DEFAULT [00063] [2026-12-01 13:59:19,836: INFO/ForkPoolWorker-1] Task jobs.tasks",
+          "total_matches": 469
+        }
+      },
+      {
+        "index": 9,
+        "kind": "model",
+        "latency_ms": 4453,
+        "detail": {
+          "input_tokens": 10526,
+          "output_tokens": 490,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"kind\":\"request\",\"limit\":50,\"contains\":\"-> 5|-> 4\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"contains\":\"000 ms|00 ms|1000 ms|2000 ms|3000 ms|4000 ms|5000 ms|6000 ms|7000 ms|8000 ms|9000 ms\",\"kind\":\"request\",\"start\":\"2026-12-01T12:00:00Z\",\"newest_first\":true}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"request\",\"limit\":50,\"start\":\"2026-11-30T12:00:00Z\",\"end\":\"2026-11-30T14:00:00Z\",\"newest_first\":true,\"contains\":\"000 ms|1000 ms|2000 ms|3000 ms|4000 ms|5000 ms|6000 ms|7000 ms|8000 ms|9000 ms\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 10,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"kind\":\"request\",\"limit\":50,\"contains\":\"-> 5|-> 4\"}",
+          "ok": true,
+          "result_chars": 224,
+          "result_preview": "{\"total_matches\": 0, \"returned\": 0, \"entries\": [], \"log_coverage\": [{\"from\": \"2026-11-30T12:00:05.942213Z\", \"to\": \"2026-11-30T13:59:57.990991Z\"}, {\"from\": \"2026-12-01T12:00:08.564633Z\", \"to\": \"2026-12-01T13:59:39.673699Z\"}]}",
+          "total_matches": 0
+        }
+      },
+      {
+        "index": 11,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"contains\":\"000 ms|00 ms|1000 ms|2000 ms|3000 ms|4000 ms|5000 ms|6000 ms|7000 ms|8000 ms|9000 ms\",\"kind\":\"request\",\"start\":\"2026-12-01T12:00:00Z\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 224,
+          "result_preview": "{\"total_matches\": 0, \"returned\": 0, \"entries\": [], \"log_coverage\": [{\"from\": \"2026-11-30T12:00:05.942213Z\", \"to\": \"2026-11-30T13:59:57.990991Z\"}, {\"from\": \"2026-12-01T12:00:08.564633Z\", \"to\": \"2026-12-01T13:59:39.673699Z\"}]}",
+          "total_matches": 0
+        }
+      },
+      {
+        "index": 12,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"request\",\"limit\":50,\"start\":\"2026-11-30T12:00:00Z\",\"end\":\"2026-11-30T14:00:00Z\",\"newest_first\":true,\"contains\":\"000 ms|1000 ms|2000 ms|3000 ms|4000 ms|5000 ms|6000 ms|7000 ms|8000 ms|9000 ms\"}",
+          "ok": true,
+          "result_chars": 224,
+          "result_preview": "{\"total_matches\": 0, \"returned\": 0, \"entries\": [], \"log_coverage\": [{\"from\": \"2026-11-30T12:00:05.942213Z\", \"to\": \"2026-11-30T13:59:57.990991Z\"}, {\"from\": \"2026-12-01T12:00:08.564633Z\", \"to\": \"2026-12-01T13:59:39.673699Z\"}]}",
+          "total_matches": 0
+        }
+      },
+      {
+        "index": 13,
+        "kind": "model",
+        "latency_ms": 3940,
+        "detail": {
+          "input_tokens": 11481,
+          "output_tokens": 508,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-01T12:00:00Z\",\"newest_first\":true,\"kind\":\"request\",\"contains\":\"-> 200 (1|-> 200 (2|-> 200 (3|-> 200 (4|-> 200 (5|-> 200 (6|-> 200 (7|-> 200 (8|-> 200 (9\",\"limit\":100}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"request\",\"limit\":100,\"newest_first\":false,\"start\":\"2026-12-01T12:00:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"-> 50|-> 40|-> 30\",\"limit\":50,\"kind\":\"request\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 14,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-01T12:00:00Z\",\"newest_first\":true,\"kind\":\"request\",\"contains\":\"-> 200 (1|-> 200 (2|-> 200 (3|-> 200 (4|-> 200 (5|-> 200 (6|-> 200 (7|-> 200 (8|-> 200 (9\",\"limit\":100}",
+          "ok": true,
+          "result_chars": 224,
+          "result_preview": "{\"total_matches\": 0, \"returned\": 0, \"entries\": [], \"log_coverage\": [{\"from\": \"2026-11-30T12:00:05.942213Z\", \"to\": \"2026-11-30T13:59:57.990991Z\"}, {\"from\": \"2026-12-01T12:00:08.564633Z\", \"to\": \"2026-12-01T13:59:39.673699Z\"}]}",
+          "total_matches": 0
+        }
+      },
+      {
+        "index": 15,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"request\",\"limit\":100,\"newest_first\":false,\"start\":\"2026-12-01T12:00:00Z\"}",
+          "ok": true,
+          "result_chars": 12950,
+          "result_preview": "{\"total_matches\": 592, \"returned\": 100, \"entries\": [\"2026-12-01T12:00:08.564Z INFO [00063] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (328 ms)\", \"2026-12-01T12:00:13.704Z INFO [00063] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (442 ms)\", \"2",
+          "total_matches": 592
+        }
+      },
+      {
+        "index": 16,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"-> 50|-> 40|-> 30\",\"limit\":50,\"kind\":\"request\"}",
+          "ok": true,
+          "result_chars": 224,
+          "result_preview": "{\"total_matches\": 0, \"returned\": 0, \"entries\": [], \"log_coverage\": [{\"from\": \"2026-11-30T12:00:05.942213Z\", \"to\": \"2026-11-30T13:59:57.990991Z\"}, {\"from\": \"2026-12-01T12:00:08.564633Z\", \"to\": \"2026-12-01T13:59:39.673699Z\"}]}",
+          "total_matches": 0
+        }
+      },
+      {
+        "index": 17,
+        "kind": "model",
+        "latency_ms": 4787,
+        "detail": {
+          "input_tokens": 12834,
+          "output_tokens": 603,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-30T14:00:00Z\",\"start\":\"2026-11-30T12:00:00Z\",\"contains\":\"candidates\",\"kind\":\"request\",\"limit\":30}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"candidates\",\"limit\":30,\"start\":\"2026-12-01T12:00:00Z\",\"kind\":\"request\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-30T14:00:00Z\",\"start\":\"2026-11-30T12:00:00Z\",\"kind\":\"request\",\"contains\":\"dashboard\",\"limit\":30}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-01T12:00:00Z\",\"kind\":\"request\",\"contains\":\"dashboard\",\"limit\":30}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 18,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-30T14:00:00Z\",\"start\":\"2026-11-30T12:00:00Z\",\"contains\":\"candidates\",\"kind\":\"request\",\"limit\":30}",
+          "ok": true,
+          "result_chars": 4343,
+          "result_preview": "{\"total_matches\": 64, \"returned\": 30, \"entries\": [\"2026-11-30T12:01:38.314Z INFO [00062] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (1254 ms)\", \"2026-11-30T12:05:14.460Z INFO [00062] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (183",
+          "total_matches": 64
+        }
+      },
+      {
+        "index": 19,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"candidates\",\"limit\":30,\"start\":\"2026-12-01T12:00:00Z\",\"kind\":\"request\"}",
+          "ok": true,
+          "result_chars": 4347,
+          "result_preview": "{\"total_matches\": 57, \"returned\": 30, \"entries\": [\"2026-12-01T12:02:27.417Z INFO [00063] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (1292 ms)\", \"2026-12-01T12:03:12.752Z INFO [00063] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (154",
+          "total_matches": 57
+        }
+      },
+      {
+        "index": 20,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-30T14:00:00Z\",\"start\":\"2026-11-30T12:00:00Z\",\"kind\":\"request\",\"contains\":\"dashboard\",\"limit\":30}",
+          "ok": true,
+          "result_chars": 3750,
+          "result_preview": "{\"total_matches\": 57, \"returned\": 30, \"entries\": [\"2026-11-30T12:02:04.278Z INFO [00062] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (331 ms)\", \"2026-11-30T12:03:19.817Z INFO [00062] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (468 ms)\", \"2026-11-30T12:04:02.572Z INFO [",
+          "total_matches": 57
+        }
+      },
+      {
+        "index": 21,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-01T12:00:00Z\",\"kind\":\"request\",\"contains\":\"dashboard\",\"limit\":30}",
+          "ok": true,
+          "result_chars": 3750,
+          "result_preview": "{\"total_matches\": 47, \"returned\": 30, \"entries\": [\"2026-12-01T12:00:58.682Z INFO [00063] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (247 ms)\", \"2026-12-01T12:03:24.783Z INFO [00063] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (325 ms)\", \"2026-12-01T12:09:21.569Z INFO [",
+          "total_matches": 47
+        }
+      },
+      {
+        "index": 22,
+        "kind": "model",
+        "latency_ms": 3250,
+        "detail": {
+          "input_tokens": 22082,
+          "output_tokens": 456,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":30,\"contains\":\"candidates\",\"kind\":\"request\",\"start\":\"2026-12-01T12:00:00Z\",\"newest_first\":true}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"unified-report\",\"newest_first\":true,\"kind\":\"request\",\"start\":\"2026-12-01T12:00:00Z\",\"limit\":30}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"request\",\"limit\":30,\"start\":\"2026-12-01T12:00:00Z\",\"newest_first\":true,\"contains\":\"static\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"email-stats-totals\",\"kind\":\"request\",\"newest_first\":true,\"limit\":30,\"start\":\"2026-12-01T12:00:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 23,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":30,\"contains\":\"candidates\",\"kind\":\"request\",\"start\":\"2026-12-01T12:00:00Z\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 4347,
+          "result_preview": "{\"total_matches\": 57, \"returned\": 30, \"entries\": [\"2026-12-01T13:57:10.046Z INFO [00063] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (1022 ms)\", \"2026-12-01T13:56:09.194Z INFO [00063] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (139",
+          "total_matches": 57
+        }
+      },
+      {
+        "index": 24,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"unified-report\",\"newest_first\":true,\"kind\":\"request\",\"start\":\"2026-12-01T12:00:00Z\",\"limit\":30}",
+          "ok": true,
+          "result_chars": 4242,
+          "result_preview": "{\"total_matches\": 69, \"returned\": 30, \"entries\": [\"2026-12-01T13:58:48.002Z INFO [00063] REQUEST GET https://app.example.com/interviews/unified-report/1031/ -> 200 (814 ms)\", \"2026-12-01T13:57:08.770Z INFO [00063] REQUEST GET https://app.example.com/interviews/unified-report/1031/ -> 200 (1190 ms)\",",
+          "total_matches": 69
+        }
+      },
+      {
+        "index": 25,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"request\",\"limit\":30,\"start\":\"2026-12-01T12:00:00Z\",\"newest_first\":true,\"contains\":\"static\"}",
+          "ok": true,
+          "result_chars": 4561,
+          "result_preview": "{\"total_matches\": 63, \"returned\": 30, \"entries\": [\"2026-12-01T13:58:33.677Z INFO [00063] REQUEST GET https://app.example.com/static/js/candidate-lazy-loading.9f3a1c2b.js -> 200 (4 ms)\", \"2026-12-01T13:57:30.870Z INFO [00063] REQUEST GET https://app.example.com/static/js/candidate-lazy-loading.9f3a1c",
+          "total_matches": 63
+        }
+      },
+      {
+        "index": 26,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"email-stats-totals\",\"kind\":\"request\",\"newest_first\":true,\"limit\":30,\"start\":\"2026-12-01T12:00:00Z\"}",
+          "ok": true,
+          "result_chars": 4139,
+          "result_preview": "{\"total_matches\": 51, \"returned\": 30, \"entries\": [\"2026-12-01T13:58:23.812Z INFO [00063] REQUEST GET https://app.example.com/jobs/api/email-stats-totals/ -> 200 (135 ms)\", \"2026-12-01T13:57:27.189Z INFO [00063] REQUEST GET https://app.example.com/jobs/api/email-stats-totals/ -> 200 (149 ms)\", \"2026-",
+          "total_matches": 51
+        }
+      },
+      {
+        "index": 27,
+        "kind": "model",
+        "latency_ms": 13993,
+        "detail": {
+          "input_tokens": 26100,
+          "output_tokens": 585,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"slow|timeout|lock|wait|fail|error|exception|retry|oom|memory|worker|gunicorn|pool|connection|deadlock|500|502|503|504\",\"limit\":50}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"start\":\"2026-12-01T12:00:00Z\",\"contains\":\"Task\",\"kind\":\"app\",\"limit\":30}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"limit\":30,\"contains\":\"drain_public_invites|scoring|assess|resume|import|sync|migration\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"kind\":\"request\",\"limit\":100,\"start\":\"2026-12-01T13:30:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 28,
+        "kind": "tool",
+        "latency_ms": 13,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"slow|timeout|lock|wait|fail|error|exception|retry|oom|memory|worker|gunicorn|pool|connection|deadlock|500|502|503|504\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 11493,
+          "result_preview": "{\"total_matches\": 302, \"returned\": 50, \"entries\": [\"2026-11-30T12:00:19.156Z DEFAULT [00062] [2026-11-30 12:00:19,156: INFO/MainProcess] Scheduler: Sending due task public-apply-drain-waiting-invites-every-10-minutes (jobs.public_apply_tasks.drain_public_invites)\", \"2026-11-30T12:00:19.183Z DEFAULT ",
+          "total_matches": 302
+        }
+      },
+      {
+        "index": 29,
+        "kind": "tool",
+        "latency_ms": 13,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"start\":\"2026-12-01T12:00:00Z\",\"contains\":\"Task\",\"kind\":\"app\",\"limit\":30}",
+          "ok": true,
+          "result_chars": 6387,
+          "result_preview": "{\"total_matches\": 396, \"returned\": 30, \"entries\": [\"2026-12-01T13:59:19.836Z DEFAULT [00063] [2026-12-01 13:59:19,836: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[1ad650d4-840d-5731-9321-8c73a4b3d025] succeeded in 0.0214s: 'No pending emails to process'\", \"2026-12-01T13:59:19.828Z ",
+          "total_matches": 396
+        }
+      },
+      {
+        "index": 30,
+        "kind": "tool",
+        "latency_ms": 13,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"limit\":30,\"contains\":\"drain_public_invites|scoring|assess|resume|import|sync|migration\"}",
+          "ok": true,
+          "result_chars": 6781,
+          "result_preview": "{\"total_matches\": 72, \"returned\": 30, \"entries\": [\"2026-12-01T13:50:19.086Z DEFAULT [00063] [2026-12-01 13:50:19,086: INFO/ForkPoolWorker-1] Task jobs.public_apply_tasks.drain_public_invites[4cf61d98-bef7-a0da-50f6-003b56ef67a3] succeeded in 0.0061s: {'links': 0, 'invited': 0}\", \"2026-12-01T13:50:19",
+          "total_matches": 72
+        }
+      },
+      {
+        "index": 31,
+        "kind": "tool",
+        "latency_ms": 13,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"kind\":\"request\",\"limit\":100,\"start\":\"2026-12-01T13:30:00Z\"}",
+          "ok": true,
+          "result_chars": 12863,
+          "result_preview": "{\"total_matches\": 153, \"returned\": 100, \"entries\": [\"2026-12-01T13:59:39.673Z INFO [00063] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (464 ms)\", \"2026-12-01T13:59:24.895Z INFO [00063] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 200 (70 ms)\", \"2026-12-01",
+          "total_matches": 153
+        }
+      },
+      {
+        "index": 32,
+        "kind": "model",
+        "latency_ms": 5604,
+        "detail": {
+          "input_tokens": 40851,
+          "output_tokens": 594,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"contains\":\"slow|timeout|lock|wait|fail|error|exception|retry|oom|memory|gunicorn|connection|deadlock|500|502|503|504\",\"newest_first\":true}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"contains\":\"31\",\"limit\":50,\"kind\":\"request\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"views|milestone_utils|models|tasks|middleware|db|query|cache|redis\",\"start\":\"2026-12-01T12:00:00Z\",\"limit\":50,\"kind\":\"app\",\"newest_first\":true}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"views|milestone_utils|models|tasks|middleware|db|query|cache|redis\",\"kind\":\"app\",\"newest_first\":true,\"end\":\"2026-11-30T14:00:00Z\",\"limit\":50,\"start\":\"2026-11-30T12:00:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 33,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"contains\":\"slow|timeout|lock|wait|fail|error|exception|retry|oom|memory|gunicorn|connection|deadlock|500|502|503|504\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 10346,
+          "result_preview": "{\"total_matches\": 49, \"returned\": 49, \"entries\": [\"2026-12-01T13:50:19.042Z DEFAULT [00063] [2026-12-01 13:50:19,042: INFO/MainProcess] Scheduler: Sending due task public-apply-drain-waiting-invites-every-10-minutes (jobs.public_apply_tasks.drain_public_invites)\", \"2026-12-01T13:49:19.502Z DEFAULT [",
+          "total_matches": 49
+        }
+      },
+      {
+        "index": 34,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"contains\":\"31\",\"limit\":50,\"kind\":\"request\"}",
+          "ok": true,
+          "result_chars": 6754,
+          "result_preview": "{\"total_matches\": 138, \"returned\": 50, \"entries\": [\"2026-12-01T13:58:48.002Z INFO [00063] REQUEST GET https://app.example.com/interviews/unified-report/1031/ -> 200 (814 ms)\", \"2026-12-01T13:57:08.770Z INFO [00063] REQUEST GET https://app.example.com/interviews/unified-report/1031/ -> 200 (1190 ms)\"",
+          "total_matches": 138
+        }
+      },
+      {
+        "index": 35,
+        "kind": "tool",
+        "latency_ms": 7,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"views|milestone_utils|models|tasks|middleware|db|query|cache|redis\",\"start\":\"2026-12-01T12:00:00Z\",\"limit\":50,\"kind\":\"app\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 9609,
+          "result_preview": "{\"total_matches\": 469, \"returned\": 50, \"entries\": [\"2026-12-01T13:59:39.671Z DEFAULT [00063] INFO 2026-12-01 13:59:39,673 views 99 1399560 Dashboard requested by user_2@example.com (role: HR)\", \"2026-12-01T13:59:19.836Z DEFAULT [00063] [2026-12-01 13:59:19,836: INFO/ForkPoolWorker-1] Task jobs.tasks",
+          "total_matches": 469
+        }
+      },
+      {
+        "index": 36,
+        "kind": "tool",
+        "latency_ms": 8,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"views|milestone_utils|models|tasks|middleware|db|query|cache|redis\",\"kind\":\"app\",\"newest_first\":true,\"end\":\"2026-11-30T14:00:00Z\",\"limit\":50,\"start\":\"2026-11-30T12:00:00Z\"}",
+          "ok": true,
+          "result_chars": 10003,
+          "result_preview": "{\"total_matches\": 471, \"returned\": 50, \"entries\": [\"2026-11-30T13:59:19.883Z DEFAULT [00062] [2026-11-30 13:59:19,883: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[eedd7877-f53a-10e0-8b0a-b1d44d397d36] succeeded in 0.0225s: 'No pending emails to process'\", \"2026-11-30T13:59:19.874Z ",
+          "total_matches": 471
+        }
+      },
+      {
+        "index": 37,
+        "kind": "model",
+        "latency_ms": 6125,
+        "detail": {
+          "input_tokens": 54858,
+          "output_tokens": 652,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-01T13:00:00Z\",\"kind\":\"request\",\"limit\":100,\"newest_first\":true,\"end\":\"2026-12-01T13:30:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"limit\":100,\"start\":\"2026-12-01T12:30:00Z\",\"end\":\"2026-12-01T13:00:00Z\",\"kind\":\"request\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"app\",\"start\":\"2026-12-01T13:00:00Z\",\"limit\":100,\"end\":\"2026-12-01T13:30:00Z\",\"newest_first\":true}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"contains\":\"user_9\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 38,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-01T13:00:00Z\",\"kind\":\"request\",\"limit\":100,\"newest_first\":true,\"end\":\"2026-12-01T13:30:00Z\"}",
+          "ok": true,
+          "result_chars": 13031,
+          "result_preview": "{\"total_matches\": 146, \"returned\": 100, \"entries\": [\"2026-12-01T13:29:54.351Z INFO [00063] REQUEST GET https://app.example.com/static/js/candidate-lazy-loading.9f3a1c2b.js -> 200 (5 ms)\", \"2026-12-01T13:29:43.509Z INFO [00063] REQUEST GET https://app.example.com/interviews/unified-report/1031/ -> 20",
+          "total_matches": 146
+        }
+      },
+      {
+        "index": 39,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"limit\":100,\"start\":\"2026-12-01T12:30:00Z\",\"end\":\"2026-12-01T13:00:00Z\",\"kind\":\"request\"}",
+          "ok": true,
+          "result_chars": 13047,
+          "result_preview": "{\"total_matches\": 157, \"returned\": 100, \"entries\": [\"2026-12-01T13:00:00.989Z INFO [00063] REQUEST GET https://app.example.com/static/js/candidate-lazy-loading.9f3a1c2b.js -> 200 (7 ms)\", \"2026-12-01T12:59:46.304Z INFO [00063] REQUEST GET https://app.example.com/static/js/candidate-lazy-loading.9f3a",
+          "total_matches": 157
+        }
+      },
+      {
+        "index": 40,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"app\",\"start\":\"2026-12-01T13:00:00Z\",\"limit\":100,\"end\":\"2026-12-01T13:30:00Z\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 19348,
+          "result_preview": "{\"total_matches\": 121, \"returned\": 100, \"entries\": [\"2026-12-01T13:29:19.141Z DEFAULT [00063] [2026-12-01 13:29:19,141: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[10ce8e92-4544-5736-e6b2-6a83d7a9b38d] succeeded in 0.0049s: 'No pending emails to process'\", \"2026-12-01T13:29:19.115Z",
+          "total_matches": 121
+        }
+      },
+      {
+        "index": 41,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"contains\":\"user_9\"}",
+          "ok": true,
+          "result_chars": 437,
+          "result_preview": "{\"total_matches\": 1, \"returned\": 1, \"entries\": [\"2026-12-01T13:02:11.000Z WARNING [00063] WARNING 2026-12-01 13:02:11,000 views 99 1399560 Error loading landing page preferences for user user_9@example.com: User has no landing_page_preferences. Using defaults.\"], \"log_coverage\": [{\"from\": \"2026-11-3",
+          "total_matches": 1
+        }
+      },
+      {
+        "index": 42,
+        "kind": "model",
+        "latency_ms": 6243,
+        "detail": {
+          "input_tokens": 57587,
+          "output_tokens": 916,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"request\",\"end\":\"2026-12-01T13:10:00Z\",\"limit\":100,\"start\":\"2026-12-01T13:00:00Z\",\"newest_first\":true}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-01T12:15:00Z\",\"limit\":100,\"newest_first\":true,\"kind\":\"request\",\"end\":\"2026-12-01T12:41:15Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-01T12:30:00Z\",\"newest_first\":true,\"kind\":\"app\",\"end\":\"2026-12-01T13:14:00Z\",\"limit\":100}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"end\":\"2026-12-01T12:30:00Z\",\"start\":\"2026-12-01T12:00:00Z\",\"kind\":\"app\",\"limit\":100}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 43,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"request\",\"end\":\"2026-12-01T13:10:00Z\",\"limit\":100,\"start\":\"2026-12-01T13:00:00Z\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 6601,
+          "result_preview": "{\"total_matches\": 51, \"returned\": 51, \"entries\": [\"2026-12-01T13:09:23.512Z INFO [00063] REQUEST GET https://app.example.com/auth/api/get-completed-milestones/ -> 200 (140 ms)\", \"2026-12-01T13:09:18.707Z INFO [00063] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (236 ms)\",",
+          "total_matches": 51
+        }
+      },
+      {
+        "index": 44,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-01T12:15:00Z\",\"limit\":100,\"newest_first\":true,\"kind\":\"request\",\"end\":\"2026-12-01T12:41:15Z\"}",
+          "ok": true,
+          "result_chars": 13038,
+          "result_preview": "{\"total_matches\": 128, \"returned\": 100, \"entries\": [\"2026-12-01T12:41:07.792Z INFO [00063] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 200 (87 ms)\", \"2026-12-01T12:40:48.262Z INFO [00063] REQUEST GET https://app.example.com/auth/api/get-completed-milestones/ -> 200 (12",
+          "total_matches": 128
+        }
+      },
+      {
+        "index": 45,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-01T12:30:00Z\",\"newest_first\":true,\"kind\":\"app\",\"end\":\"2026-12-01T13:14:00Z\",\"limit\":100}",
+          "ok": true,
+          "result_chars": 19563,
+          "result_preview": "{\"total_matches\": 170, \"returned\": 100, \"entries\": [\"2026-12-01T13:13:58.638Z DEFAULT [00063] INFO 2026-12-01 13:13:58,640 views 99 1399560 Dashboard requested by user_2@example.com (role: HR)\", \"2026-12-01T13:13:27.409Z DEFAULT [00063] INFO 2026-12-01 13:13:27,411 views 99 1399560 Dashboard request",
+          "total_matches": 170
+        }
+      },
+      {
+        "index": 46,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"end\":\"2026-12-01T12:30:00Z\",\"start\":\"2026-12-01T12:00:00Z\",\"kind\":\"app\",\"limit\":100}",
+          "ok": true,
+          "result_chars": 19381,
+          "result_preview": "{\"total_matches\": 117, \"returned\": 100, \"entries\": [\"2026-12-01T12:29:19.715Z DEFAULT [00063] [2026-12-01 12:29:19,715: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[8055c288-a468-b6ae-fc1e-f832cbff4bb7] succeeded in 0.0234s: 'No pending emails to process'\", \"2026-12-01T12:29:19.691Z",
+          "total_matches": 117
+        }
+      },
+      {
+        "index": 47,
+        "kind": "model",
+        "latency_ms": 4883,
+        "detail": {
+          "input_tokens": 64334,
+          "output_tokens": 639,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"job=31\",\"limit\":50,\"kind\":\"request\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"end\":\"2026-12-01T12:22:00Z\",\"kind\":\"request\",\"limit\":100,\"start\":\"2026-12-01T12:00:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"end\":\"2026-12-01T13:45:00Z\",\"limit\":100,\"kind\":\"request\",\"start\":\"2026-12-01T13:30:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-12-01T12:14:00Z\",\"kind\":\"app\",\"newest_first\":true,\"limit\":100,\"start\":\"2026-12-01T12:00:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 48,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"job=31\",\"limit\":50,\"kind\":\"request\"}",
+          "ok": true,
+          "result_chars": 609,
+          "result_preview": "{\"total_matches\": 3, \"returned\": 3, \"entries\": [\"2026-11-30T12:47:19.000Z INFO [00062] REQUEST GET https://app.example.com/jobs/api/candidates/?job=31&page=4 -> 200 (2150 ms)\", \"2026-12-01T12:31:02.000Z INFO [00063] REQUEST GET https://app.example.com/jobs/api/candidates/?job=31&page=4 -> 200 (2100 ",
+          "total_matches": 3
+        }
+      },
+      {
+        "index": 49,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"end\":\"2026-12-01T12:22:00Z\",\"kind\":\"request\",\"limit\":100,\"start\":\"2026-12-01T12:00:00Z\"}",
+          "ok": true,
+          "result_chars": 12945,
+          "result_preview": "{\"total_matches\": 104, \"returned\": 100, \"entries\": [\"2026-12-01T12:21:56.210Z INFO [00063] REQUEST GET https://app.example.com/jobs/api/email-stats-totals/ -> 200 (224 ms)\", \"2026-12-01T12:21:48.613Z INFO [00063] REQUEST GET https://app.example.com/auth/api/get-completed-milestones/ -> 200 (144 ms)\"",
+          "total_matches": 104
+        }
+      },
+      {
+        "index": 50,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"end\":\"2026-12-01T13:45:00Z\",\"limit\":100,\"kind\":\"request\",\"start\":\"2026-12-01T13:30:00Z\"}",
+          "ok": true,
+          "result_chars": 8801,
+          "result_preview": "{\"total_matches\": 68, \"returned\": 68, \"entries\": [\"2026-12-01T13:44:43.423Z INFO [00063] REQUEST GET https://app.example.com/static/js/candidate-lazy-loading.9f3a1c2b.js -> 200 (3 ms)\", \"2026-12-01T13:44:37.897Z INFO [00063] REQUEST POST https://app.example.com/interviews/api/save-transcript/ -> 200",
+          "total_matches": 68
+        }
+      },
+      {
+        "index": 51,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-12-01T12:14:00Z\",\"kind\":\"app\",\"newest_first\":true,\"limit\":100,\"start\":\"2026-12-01T12:00:00Z\"}",
+          "ok": true,
+          "result_chars": 11363,
+          "result_preview": "{\"total_matches\": 59, \"returned\": 59, \"entries\": [\"2026-12-01T12:13:40.144Z DEFAULT [00063] INFO 2026-12-01 12:13:40,144 milestone_utils 99 1399560 Found 2 achieved milestones: ['Account Created', 'First Report Viewed']\", \"2026-12-01T12:13:33.934Z DEFAULT [00063] INFO 2026-12-01 12:13:33,936 views 9",
+          "total_matches": 59
+        }
+      },
+      {
+        "index": 52,
+        "kind": "model",
+        "latency_ms": 5269,
+        "detail": {
+          "input_tokens": 65225,
+          "output_tokens": 670,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":100,\"kind\":\"request\",\"newest_first\":true,\"end\":\"2026-12-01T13:25:00Z\",\"start\":\"2026-12-01T13:10:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-01T13:45:00Z\",\"kind\":\"request\",\"end\":\"2026-12-01T14:00:00Z\",\"limit\":100,\"newest_first\":true}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":100,\"end\":\"2026-12-01T12:58:30Z\",\"newest_first\":true,\"start\":\"2026-12-01T12:30:00Z\",\"kind\":\"app\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"app\",\"start\":\"2026-12-01T13:30:00Z\",\"newest_first\":true,\"limit\":100,\"end\":\"2026-12-01T13:58:30Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 53,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":100,\"kind\":\"request\",\"newest_first\":true,\"end\":\"2026-12-01T13:25:00Z\",\"start\":\"2026-12-01T13:10:00Z\"}",
+          "ok": true,
+          "result_chars": 8998,
+          "result_preview": "{\"total_matches\": 70, \"returned\": 70, \"entries\": [\"2026-12-01T13:24:57.619Z INFO [00063] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (500 ms)\", \"2026-12-01T13:24:47.849Z INFO [00063] REQUEST POST https://app.example.com/interviews/api/log-action/ -> 200 (57 ms)\", \"2026-12-01T13:24:04.",
+          "total_matches": 70
+        }
+      },
+      {
+        "index": 54,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-01T13:45:00Z\",\"kind\":\"request\",\"end\":\"2026-12-01T14:00:00Z\",\"limit\":100,\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 10712,
+          "result_preview": "{\"total_matches\": 85, \"returned\": 85, \"entries\": [\"2026-12-01T13:59:39.673Z INFO [00063] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (464 ms)\", \"2026-12-01T13:59:24.895Z INFO [00063] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 200 (70 ms)\", \"2026-12-01T1",
+          "total_matches": 85
+        }
+      },
+      {
+        "index": 55,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":100,\"end\":\"2026-12-01T12:58:30Z\",\"newest_first\":true,\"start\":\"2026-12-01T12:30:00Z\",\"kind\":\"app\"}",
+          "ok": true,
+          "result_chars": 19652,
+          "result_preview": "{\"total_matches\": 109, \"returned\": 100, \"entries\": [\"2026-12-01T12:58:25.214Z DEFAULT [00063] INFO 2026-12-01 12:58:25,216 views 99 1399560 Dashboard requested by user_8@example.com (role: HR)\", \"2026-12-01T12:58:19.936Z DEFAULT [00063] [2026-12-01 12:58:19,936: INFO/ForkPoolWorker-1] Task jobs.task",
+          "total_matches": 109
+        }
+      },
+      {
+        "index": 56,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"app\",\"start\":\"2026-12-01T13:30:00Z\",\"newest_first\":true,\"limit\":100,\"end\":\"2026-12-01T13:58:30Z\"}",
+          "ok": true,
+          "result_chars": 19359,
+          "result_preview": "{\"total_matches\": 113, \"returned\": 100, \"entries\": [\"2026-12-01T13:58:19.303Z DEFAULT [00063] [2026-12-01 13:58:19,303: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[5fe92b19-ec9d-e4ab-54ce-5a9bd88f6ff2] succeeded in 0.0091s: 'No pending emails to process'\", \"2026-12-01T13:58:19.278Z",
+          "total_matches": 113
+        }
+      },
+      {
+        "index": 57,
+        "kind": "model",
+        "latency_ms": 12377,
+        "detail": {
+          "input_tokens": 69113,
+          "output_tokens": 573,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-01T12:22:00Z\",\"limit\":100,\"newest_first\":true,\"kind\":\"request\",\"end\":\"2026-12-01T12:30:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"kind\":\"request\",\"start\":\"2026-12-01T12:41:15Z\",\"limit\":100,\"end\":\"2026-12-01T13:00:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"start\":\"2026-12-01T13:25:00Z\",\"kind\":\"request\",\"limit\":100,\"end\":\"2026-12-01T13:30:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"user_\",\"start\":\"2026-12-01T12:00:00Z\",\"limit\":100,\"newest_first\":true,\"kind\":\"app\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 58,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-01T12:22:00Z\",\"limit\":100,\"newest_first\":true,\"kind\":\"request\",\"end\":\"2026-12-01T12:30:00Z\"}",
+          "ok": true,
+          "result_chars": 4225,
+          "result_preview": "{\"total_matches\": 32, \"returned\": 32, \"entries\": [\"2026-12-01T12:29:57.794Z INFO [00063] REQUEST GET https://app.example.com/static/js/candidate-lazy-loading.9f3a1c2b.js -> 200 (6 ms)\", \"2026-12-01T12:29:40.758Z INFO [00063] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> ",
+          "total_matches": 32
+        }
+      },
+      {
+        "index": 59,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"kind\":\"request\",\"start\":\"2026-12-01T12:41:15Z\",\"limit\":100,\"end\":\"2026-12-01T13:00:00Z\"}",
+          "ok": true,
+          "result_chars": 12148,
+          "result_preview": "{\"total_matches\": 95, \"returned\": 95, \"entries\": [\"2026-12-01T13:00:00.989Z INFO [00063] REQUEST GET https://app.example.com/static/js/candidate-lazy-loading.9f3a1c2b.js -> 200 (7 ms)\", \"2026-12-01T12:59:46.304Z INFO [00063] REQUEST GET https://app.example.com/static/js/candidate-lazy-loading.9f3a1c",
+          "total_matches": 95
+        }
+      },
+      {
+        "index": 60,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"start\":\"2026-12-01T13:25:00Z\",\"kind\":\"request\",\"limit\":100,\"end\":\"2026-12-01T13:30:00Z\"}",
+          "ok": true,
+          "result_chars": 3369,
+          "result_preview": "{\"total_matches\": 25, \"returned\": 25, \"entries\": [\"2026-12-01T13:29:54.351Z INFO [00063] REQUEST GET https://app.example.com/static/js/candidate-lazy-loading.9f3a1c2b.js -> 200 (5 ms)\", \"2026-12-01T13:29:43.509Z INFO [00063] REQUEST GET https://app.example.com/interviews/unified-report/1031/ -> 200 ",
+          "total_matches": 25
+        }
+      },
+      {
+        "index": 61,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"user_\",\"start\":\"2026-12-01T12:00:00Z\",\"limit\":100,\"newest_first\":true,\"kind\":\"app\"}",
+          "ok": true,
+          "result_chars": 7160,
+          "result_preview": "{\"total_matches\": 48, \"returned\": 48, \"entries\": [\"2026-12-01T13:59:39.671Z DEFAULT [00063] INFO 2026-12-01 13:59:39,673 views 99 1399560 Dashboard requested by user_2@example.com (role: HR)\", \"2026-12-01T13:59:16.296Z DEFAULT [00063] INFO 2026-12-01 13:59:16,298 views 99 1399560 Dashboard requested",
+          "total_matches": 48
+        }
+      },
+      {
+        "index": 62,
+        "kind": "model",
+        "latency_ms": 10468,
+        "detail": {
+          "input_tokens": 69004,
+          "output_tokens": 672,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-01T12:00:00Z\",\"kind\":\"request\",\"contains\":\"milestone-dismissal-check|get-completed-milestones|save-transcript|log-action|job-requirements\",\"limit\":5}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":100,\"end\":\"2026-11-30T14:00:00Z\",\"start\":\"2026-11-30T12:00:00Z\",\"contains\":\"user_\",\"newest_first\":true,\"kind\":\"app\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"unified-report\",\"newest_first\":true,\"end\":\"2026-11-30T14:00:00Z\",\"start\":\"2026-11-30T12:00:00Z\",\"kind\":\"request\",\"limit\":30}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"limit\":30,\"start\":\"2026-11-30T12:00:00Z\",\"end\":\"2026-11-30T14:00:00Z\",\"kind\":\"request\",\"contains\":\"job-requirements\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 63,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-01T12:00:00Z\",\"kind\":\"request\",\"contains\":\"milestone-dismissal-check|get-completed-milestones|save-transcript|log-action|job-requirements\",\"limit\":5}",
+          "ok": true,
+          "result_chars": 1093,
+          "result_preview": "{\"total_matches\": 305, \"returned\": 5, \"entries\": [\"2026-12-01T12:00:08.564Z INFO [00063] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (328 ms)\", \"2026-12-01T12:00:13.704Z INFO [00063] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (442 ms)\", \"202",
+          "total_matches": 305
+        }
+      },
+      {
+        "index": 64,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":100,\"end\":\"2026-11-30T14:00:00Z\",\"start\":\"2026-11-30T12:00:00Z\",\"contains\":\"user_\",\"newest_first\":true,\"kind\":\"app\"}",
+          "ok": true,
+          "result_chars": 8375,
+          "result_preview": "{\"total_matches\": 57, \"returned\": 57, \"entries\": [\"2026-11-30T13:52:15.006Z DEFAULT [00062] INFO 2026-11-30 13:52:15,008 views 99 1399560 Dashboard requested by user_8@example.com (role: HR)\", \"2026-11-30T13:52:08.314Z DEFAULT [00062] INFO 2026-11-30 13:52:08,316 views 99 1399560 Dashboard requested",
+          "total_matches": 57
+        }
+      },
+      {
+        "index": 65,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"unified-report\",\"newest_first\":true,\"end\":\"2026-11-30T14:00:00Z\",\"start\":\"2026-11-30T12:00:00Z\",\"kind\":\"request\",\"limit\":30}",
+          "ok": true,
+          "result_chars": 4241,
+          "result_preview": "{\"total_matches\": 66, \"returned\": 30, \"entries\": [\"2026-11-30T13:58:50.607Z INFO [00062] REQUEST GET https://app.example.com/interviews/unified-report/1031/ -> 200 (996 ms)\", \"2026-11-30T13:57:10.059Z INFO [00062] REQUEST GET https://app.example.com/interviews/unified-report/1031/ -> 200 (981 ms)\", ",
+          "total_matches": 66
+        }
+      },
+      {
+        "index": 66,
+        "kind": "tool",
+        "latency_ms": 7,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"limit\":30,\"start\":\"2026-11-30T12:00:00Z\",\"end\":\"2026-11-30T14:00:00Z\",\"kind\":\"request\",\"contains\":\"job-requirements\"}",
+          "ok": true,
+          "result_chars": 4171,
+          "result_preview": "{\"total_matches\": 59, \"returned\": 30, \"entries\": [\"2026-11-30T13:57:55.893Z INFO [00062] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (310 ms)\", \"2026-11-30T13:56:41.989Z INFO [00062] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (493 ms)\", \"202",
+          "total_matches": 59
+        }
+      },
+      {
+        "index": 67,
+        "kind": "model",
+        "latency_ms": 8094,
+        "detail": {
+          "input_tokens": 58776,
+          "output_tokens": 1303,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"request\",\"newest_first\":true,\"start\":\"2026-11-30T12:00:00Z\",\"limit\":40,\"end\":\"2026-11-30T14:00:00Z\",\"contains\":\"candidates\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"kind\":\"request\",\"start\":\"2026-12-01T12:00:00Z\",\"limit\":30,\"contains\":\"dashboard\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"request\",\"newest_first\":true,\"limit\":60,\"start\":\"2026-12-01T12:00:00Z\",\"contains\":\"job-requirements\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"app\",\"end\":\"2026-11-30T14:00:00Z\",\"start\":\"2026-11-30T12:00:00Z\",\"limit\":5}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 68,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"request\",\"newest_first\":true,\"start\":\"2026-11-30T12:00:00Z\",\"limit\":40,\"end\":\"2026-11-30T14:00:00Z\",\"contains\":\"candidates\"}",
+          "ok": true,
+          "result_chars": 5635,
+          "result_preview": "{\"total_matches\": 64, \"returned\": 40, \"entries\": [\"2026-11-30T13:57:14.407Z INFO [00062] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (1599 ms)\", \"2026-11-30T13:54:31.373Z INFO [00062] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (101",
+          "total_matches": 64
+        }
+      },
+      {
+        "index": 69,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"kind\":\"request\",\"start\":\"2026-12-01T12:00:00Z\",\"limit\":30,\"contains\":\"dashboard\"}",
+          "ok": true,
+          "result_chars": 3751,
+          "result_preview": "{\"total_matches\": 47, \"returned\": 30, \"entries\": [\"2026-12-01T13:59:39.673Z INFO [00063] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (464 ms)\", \"2026-12-01T13:59:16.298Z INFO [00063] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (257 ms)\", \"2026-12-01T13:55:56.859Z INFO [",
+          "total_matches": 47
+        }
+      },
+      {
+        "index": 70,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"request\",\"newest_first\":true,\"limit\":60,\"start\":\"2026-12-01T12:00:00Z\",\"contains\":\"job-requirements\"}",
+          "ok": true,
+          "result_chars": 7860,
+          "result_preview": "{\"total_matches\": 63, \"returned\": 60, \"entries\": [\"2026-12-01T13:58:45.182Z INFO [00063] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (273 ms)\", \"2026-12-01T13:57:40.211Z INFO [00063] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (362 ms)\", \"202",
+          "total_matches": 63
+        }
+      },
+      {
+        "index": 71,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"app\",\"end\":\"2026-11-30T14:00:00Z\",\"start\":\"2026-11-30T12:00:00Z\",\"limit\":5}",
+          "ok": true,
+          "result_chars": 1473,
+          "result_preview": "{\"total_matches\": 471, \"returned\": 5, \"entries\": [\"2026-11-30T12:00:19.156Z DEFAULT [00062] [2026-11-30 12:00:19,156: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-11-30T12:00:19.156Z DEFAULT [00062] [2026-11-30 12:00:19",
+          "total_matches": 471
+        }
+      },
+      {
+        "index": 72,
+        "kind": "model",
+        "latency_ms": 23061,
+        "detail": {
+          "input_tokens": 57823,
+          "output_tokens": 5255,
+          "text": "## Summary\nNo active outage or measurable server-side slowdown was found in `hirefinch-app` during the covered log window (`2026-12-01T12:00:08Z` to `2026-12-01T13:59:39Z`). Request latencies, request volume (592 requests vs. 601 the prior day), Celery queue health, and Cloud Run service status on `2026-12-01` are consistent with the previous day's baseline (`2026-11-30T12:00:05Z` to `2026-11-30T13:59:57Z`).\n\nNote: Log coverage only spans `12:00–14:00 UTC` on `2026-11-30` and `2026-12-01`; no lo",
+          "tool_calls": [],
+          "finalise": true
+        }
+      }
+    ],
+    "stop_reason": "max_steps",
+    "report": "## Summary\nNo active outage or measurable server-side slowdown was found in `hirefinch-app` during the covered log window (`2026-12-01T12:00:08Z` to `2026-12-01T13:59:39Z`). Request latencies, request volume (592 requests vs. 601 the prior day), Celery queue health, and Cloud Run service status on `2026-12-01` are consistent with the previous day's baseline (`2026-11-30T12:00:05Z` to `2026-11-30T13:59:57Z`).\n\nNote: Log coverage only spans `12:00–14:00 UTC` on `2026-11-30` and `2026-12-01`; no logs are available outside those windows (e.g., earlier on `2026-12-01` or immediately following the `2026-11-30T16:05:00Z` deploy).\n\n## Root cause\nNo backend incident or regression detected in the covered data (confidence: **medium**, as logs outside `12:00–14:00 UTC` and the full set of 305 milestone/transcript/action requests were not all individually inspected).\n\nThe most plausible explanations for a recruiter perceiving sluggishness are:\n1. **Baseline latency on heavy endpoints (unchanged from yesterday):** `GET /jobs/api/candidates/` routinely takes ~900–2100 ms (including `2100 ms` on `job=31&page=4`), and `GET /interviews/unified-report/1031/` takes ~500–1300 ms on both `2026-11-30` and `2026-12-01`.\n2. **Client-side/network factors or an earlier transient window** outside the `12:00–14:00 UTC` log coverage.\n\n## Evidence\n- **Service & deploy status (`get_service_status` as of `2026-12-01T14:00:00.000000Z`):**\n  - `serving_revision`: `\"hirefinch-app-00063\"`, `traffic_percent`: `100`, `revision_created`: `\"2026-11-30T16:05:00.000000Z\"`, `image_commit`: `\"7d2e5b9\"`.\n  - `builds`: `started: \"2026-11-30T15:56:00.000000Z\"`, `finished: \"2026-11-30T16:05:00.000000Z\"`, `status: \"SUCCESS\"`.\n  - `instances`: `{\"min\":1,\"max\":3,\"running\":1}`, `resources`: `{\"cpu\":\"2\",\"memory\":\"4Gi\",\"cpu_throttling\":false}`, `recent_platform_events`: `[]`.\n- **Celery & Redis health (`get_queue_status` as of `2026-12-01T14:00:00.000000Z`):**\n  - `broker`: `{\"url\":\"redis://10.0.0.3:6379/0\",\"reachable\":true}`.\n  - `workers`: `[{\"name\":\"celery@localhost\",\"responding\":true,\"last_heartbeat\":\"2026-12-01T13:59:56.000000Z\"}]`.\n  - `queues`: `[{\"name\":\"celery\",\"waiting\":0,\"waiting_by_task\":{}}]`.\n  - `tasks`: `drain_public_invites` `last_succeeded: \"2026-12-01T13:50:19.086792Z\"` (`last_failed: null`); `process_pending_emails` `last_succeeded: \"2026-12-01T13:59:19.836358Z\"` (`last_failed: null`).\n- **Warnings/Errors across all covered logs (`min_severity=\"WARNING\"`):**\n  - `total_matches: 1`:\n    `2026-12-01T13:02:11.000Z WARNING [00063] WARNING 2026-12-01 13:02:11,000 views 99 1399560 Error loading landing page preferences for user user_9@example.com: User has no landing_page_preferences. Using defaults.`\n  - Celery tasks on `2026-12-01` continue succeeding in ~5–30 ms, e.g.:\n    `2026-12-01T13:59:19.836Z DEFAULT [00063] [2026-12-01 13:59:19,836: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[1ad650d4-840d-5731-9321-8c73a4b3d025] succeeded in 0.0214s: 'No pending emails to process'`\n- **Request latency comparison (`[00062]` on `2026-11-30` vs `[00063]` on `2026-12-01`):**\n  - Total requests in 2-hour windows: `601` (`2026-11-30`) vs `592` (`2026-12-01`).\n  - `/jobs/api/candidates/?job=26&page=1`:\n    - `2026-11-30T13:44:10.907Z INFO [00062] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (2138 ms)`\n    - `2026-11-30T13:46:18.942Z INFO [00062] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (963 ms)`\n    - `2026-12-01T13:49:05.698Z INFO [00063] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (2004 ms)`\n    - `2026-12-01T13:49:38.884Z INFO [00063] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (878 ms)`\n  - `/jobs/api/candidates/?job=31&page=4`:\n    - `2026-11-30T12:47:19.000Z INFO [00062] REQUEST GET https://app.example.com/jobs/api/candidates/?job=31&page=4 -> 200 (2150 ms)`\n    - `2026-12-01T12:31:02.000Z INFO [00063] REQUEST GET https://app.example.com/jobs/api/candidates/?job=31&page=4 -> 200 (2100 ms)`\n    - `2026-12-01T13:15:40.000Z INFO [00063] REQUEST GET https://app.example.com/jobs/api/candidates/?job=31&page=4 -> 200 (2100 ms)`\n  - `/jobs/dashboard/`:\n    - `2026-11-30T12:04:02.572Z INFO [00062] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (570 ms)`\n    - `2026-12-01T13:54:30.722Z INFO [00063] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (648 ms)`\n    - `2026-12-01T13:59:16.298Z INFO [00063] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (257 ms)`\n  - `/interviews/unified-report/1031/`:\n    - `2026-11-30T13:29:00.325Z INFO [00062] REQUEST GET https://app.example.com/interviews/unified-report/1031/ -> 200 (1304 ms)`\n    - `2026-12-01T13:28:43.725Z INFO [00063] REQUEST GET https://app.example.com/interviews/unified-report/1031/ -> 200 (1263 ms)`\n  - `/jobs/job-requirements/26/new/`:\n    - `2026-11-30T13:56:41.989Z INFO [00062] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (493 ms)`\n    - `2026-12-01T13:47:32.145Z INFO [00063] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (499 ms)`\n\n## Ruled out\n- **Celery backlog or Redis/worker failure:** `get_queue_status` shows `waiting: 0`, broker reachable, worker responding, and both scheduled tasks succeeding on schedule (`process_pending_emails` in ~5–30 ms, `drain_public_invites` in ~6–15 ms).\n- **Cloud Run CPU throttling, scaling issues, or platform events:** `get_service_status` reports `cpu_throttling: false`, 1 running instance (max 3), and `recent_platform_events: []`.\n- **Regression from deploy `hirefinch-app-00063` (`7d2e5b9`) on the main checked endpoints:** Latencies on `/jobs/api/candidates/`, `/jobs/dashboard/`, `/interviews/unified-report/1031/`, `/jobs/job-requirements/26/new/`, `/jobs/api/email-stats-totals/`, and `/static/js/candidate-lazy-loading.9f3a1c2b.js` match `[00062]` latencies.\n- **Application errors or 5xx/4xx spikes in covered windows:** `min_severity=\"WARNING\"` returned only 1 non-fatal warning (`user_9@example.com` missing `landing_page_preferences`).\n\n## Impact\nNo active service degradation or failed requests observed in `12:00–14:00 UTC` on `2026-12-01`. All users (`user_2@example.com`, `user_4@example.com`, `user_5@example.com`, `user_8@example.com`, `user_9@example.com`) continue receiving `200` responses at normal baseline latencies (~0.9–2.1 s on candidate list pagination and ~0.5–1.3 s on unified reports).\n\n## Suggested fix\n1. **Confirm details with the reporting recruiter:** Ask which page/action felt slow, at what timestamp, and whether it was before `12:00 UTC` (outside the currently available log window).\n2. **Check full-day Cloud Run / Cloud SQL metrics** (if available in Cloud Monitoring outside this log window) for any transient spike earlier in the day on `2026-12-01` or in the `milestone-dismissal-check` / `get-completed-milestones` / `save-transcript` / `log-action` endpoints.\n3. **Optional performance improvement (no urgent action required):** Investigate query optimization or indexing for `GET /jobs/api/candidates/` (consistently 0.9–2.1 s) and `GET /interviews/unified-report/` (0.5–1.3 s) as part of normal backlog work, and ensure `user_9@example.com` has a `landing_page_preferences` record if needed to quiet the single warning.",
+    "input_tokens": 624452,
+    "output_tokens": 14396,
+    "request_chars": 2311648,
+    "empty_replies": 0,
+    "tool_glitches": 0,
+    "total_ms": 117875,
+    "loop": "pydantic"
+  }
+}
