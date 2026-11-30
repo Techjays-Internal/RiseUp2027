@@ -1,0 +1,213 @@
+"""Agent tools. Arguments are validated here (subAPI doesn't), errors come back as readable
+strings, and all external content is wrapped as untrusted data."""
+from __future__ import annotations
+
+import ipaddress
+import json
+import re
+import socket
+import time
+from dataclasses import dataclass
+from typing import Callable
+
+from discovery.config import Settings
+from discovery.documents import Bundle
+from discovery.trace import Tracer
+
+FETCH_MAX_CHARS = 6000          # text the model sees
+FETCH_MAX_BYTES = 1_000_000     # bytes downloaded per page
+FETCH_MAX_REDIRECTS = 5
+_TYPES = {"string": str, "integer": int}
+
+
+@dataclass
+class ToolSpec:
+    name: str
+    description: str
+    parameters: dict
+    fn: Callable[..., str]
+
+
+class ToolError(Exception):
+    pass
+
+
+_WRAPPER_TAG = re.compile(r"<(\s*/?\s*)(untrusted|document)\b", re.IGNORECASE)
+
+
+def neutralize(text: str) -> str:
+    """Defuse wrapper tags inside untrusted text, so it can't close its wrapper and pose as instructions."""
+    return _WRAPPER_TAG.sub(r"[\1\2", text)
+
+
+def attr(value: str) -> str:
+    """Make a value safe inside a double-quoted wrapper attribute."""
+    return value.replace('"', "%22").replace("<", "%3C").replace(">", "%3E")
+
+
+def untrusted(source: str, text: str) -> str:
+    return f'<untrusted source="{attr(source)}">\n{neutralize(text)}\n</untrusted>'
+
+
+def _search_ddgs(query: str, max_results: int) -> list[dict]:
+    from ddgs import DDGS
+    return list(DDGS().text(query, max_results=max_results))
+
+
+def _search_tavily(query: str, max_results: int, api_key: str) -> list[dict]:
+    from tavily import TavilyClient
+    res = TavilyClient(api_key=api_key).search(query, max_results=max_results)
+    return [{"title": r.get("title", ""), "href": r.get("url", ""), "body": r.get("content", "")}
+            for r in res.get("results", [])]
+
+
+def _resolve(host: str) -> list[str]:
+    return [info[4][0] for info in socket.getaddrinfo(host, None)]
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def check_url(url: str) -> None:
+    """Allow only http(s) URLs whose host resolves to public addresses (no localhost, LAN or cloud metadata)."""
+    import httpx
+    try:
+        parsed = httpx.URL(url)
+    except Exception:
+        raise ToolError(f"URL not allowed: {url!r} is not a valid URL")
+    if parsed.scheme not in ("http", "https") or not parsed.host:
+        raise ToolError(f"URL not allowed: only http(s) web pages can be fetched, got {url!r}")
+    host = parsed.host
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        raise ToolError(f"URL not allowed: {host!r} is a local address")
+    try:
+        addrs = [host] if _is_ip(host) else _resolve(host)
+    except OSError:
+        raise ToolError(f"could not resolve host {host!r}")
+    for a in addrs:
+        if not ipaddress.ip_address(a.split("%")[0]).is_global:
+            raise ToolError(f"URL not allowed: {host!r} points to a private or local address")
+
+
+def _download(url: str, client) -> str:
+    """GET with every redirect target re-checked and the body capped at FETCH_MAX_BYTES."""
+    for _ in range(FETCH_MAX_REDIRECTS + 1):
+        check_url(url)
+        with client.stream("GET", url) as resp:
+            if resp.is_redirect:
+                url = str(resp.url.join(resp.headers.get("location", "")))
+                continue
+            resp.raise_for_status()
+            body = bytearray()
+            for chunk in resp.iter_bytes():
+                body.extend(chunk)
+                if len(body) >= FETCH_MAX_BYTES:
+                    break
+            return bytes(body[:FETCH_MAX_BYTES]).decode(resp.encoding or "utf-8", errors="replace")
+    raise ToolError(f"too many redirects (more than {FETCH_MAX_REDIRECTS})")
+
+
+def _fetch_text(url: str) -> str:
+    import httpx
+    import trafilatura
+    with httpx.Client(timeout=20, follow_redirects=False, headers={"User-Agent": "discovery-agent/0.1"}) as client:
+        return trafilatura.extract(_download(url, client)) or ""
+
+
+def build_tools(bundle: Bundle, settings: Settings) -> dict[str, ToolSpec]:
+    def web_search(query: str, max_results: int = 5) -> str:
+        if settings.search_provider == "tavily":
+            if not settings.tavily_api_key:
+                raise ToolError("TAVILY_API_KEY not set")
+            results = _search_tavily(query, max_results, settings.tavily_api_key)
+        else:
+            try:
+                results = _search_ddgs(query, max_results)
+            except Exception as e:  # ddgs raises instead of returning [] for an empty search
+                if "no results found" not in str(e).lower():
+                    raise
+                results = []
+        if not results:
+            return f"no results for '{query}'"
+        return "\n".join(untrusted(r.get("href", ""), f"{r.get('title', '')}\n{r.get('body', '')}") for r in results)
+
+    def fetch_page(url: str) -> str:
+        check_url(url)
+        text = _fetch_text(url)
+        if not text:
+            return f"no readable text at {url}"
+        if len(text) > FETCH_MAX_CHARS:
+            text = text[:FETCH_MAX_CHARS] + "\n[truncated]"
+        return untrusted(url, text)
+
+    def list_documents() -> str:
+        return "\n".join(
+            f"{d.doc_id} | type={d.doc_type} | date={d.date or '-'} | author={d.author or '-'} | lines={len(d.lines)}"
+            for d in bundle.docs.values())
+
+    def read_document(doc_id: str, start: int = 1, end: int = 200) -> str:
+        if doc_id not in bundle.docs:
+            raise ToolError(f"no document '{doc_id}'. Use list_documents to see ids")
+        return untrusted(doc_id, bundle.read_lines(doc_id, start, end))
+
+    specs = [
+        ToolSpec("web_search", "Search the public web. Returns titles, URLs and snippets.",
+                 {"type": "object", "properties": {"query": {"type": "string"}, "max_results": {"type": "integer"}},
+                  "required": ["query"]}, web_search),
+        ToolSpec("fetch_page", "Fetch the readable text of a web page (truncated).",
+                 {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}, fetch_page),
+        ToolSpec("list_documents", "List the client's supporting documents with id, type, date and author.",
+                 {"type": "object", "properties": {}, "required": []}, list_documents),
+        ToolSpec("read_document", "Read numbered lines of one client document.",
+                 {"type": "object", "properties": {"doc_id": {"type": "string"}, "start": {"type": "integer"},
+                                                   "end": {"type": "integer"}}, "required": ["doc_id"]},
+                 read_document),
+    ]
+    return {s.name: s for s in specs}
+
+
+def openai_tool_defs(tools: dict[str, ToolSpec]) -> list[dict]:
+    return [{"type": "function", "function": {"name": t.name, "description": t.description,
+                                              "parameters": t.parameters}} for t in tools.values()]
+
+
+def _validate(spec: ToolSpec, args_json: str) -> dict:
+    try:
+        args = json.loads(args_json or "{}")
+    except json.JSONDecodeError:
+        raise ToolError("arguments are not valid JSON")
+    if not isinstance(args, dict):
+        raise ToolError("arguments must be a JSON object")
+    props = spec.parameters["properties"]
+    for req in spec.parameters["required"]:
+        if req not in args:
+            raise ToolError(f"missing required argument '{req}'")
+    for k, v in args.items():
+        if k not in props:
+            raise ToolError(f"unknown argument '{k}'")
+        expected = _TYPES[props[k]["type"]]
+        if not isinstance(v, expected) or isinstance(v, bool):
+            raise ToolError(f"argument '{k}' must be {props[k]['type']}")
+    return args
+
+
+def call_tool(tools: dict[str, ToolSpec], name: str, args_json: str, tracer: Tracer, step: str) -> str:
+    start = time.perf_counter()
+    ok = True
+    try:
+        if name not in tools:
+            raise ToolError("unknown tool")
+        args = _validate(tools[name], args_json)
+        result = tools[name].fn(**args)
+    except Exception as e:  # every failure becomes a message the model can act on
+        ok = False
+        reason = str(e) if isinstance(e, ToolError) else f"{type(e).__name__}: {e}"
+        result = f"ERROR: {name}: {reason}. You can retry with different arguments or continue without this tool."
+    tracer.event(step, "tool", tool=name, args=args_json, ok=ok, latency_ms=int((time.perf_counter() - start) * 1000),
+                 result_chars=len(result), result_preview=result[:200])
+    return result

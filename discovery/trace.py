@@ -1,0 +1,50 @@
+"""Step-by-step run trace (JSONL) with token and cost accounting."""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Literal
+
+import yaml
+
+PRICING_FILE = Path(__file__).resolve().parent.parent / "pricing.yaml"
+EventKind = Literal["llm", "tool", "stage", "guard"]
+
+
+def load_pricing(path: Path = PRICING_FILE) -> dict[str, dict[str, float]]:
+    raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    return {k: {"in": float(v["in"]), "out": float(v["out"])} for k, v in raw.items()}
+
+
+class Tracer:
+    def __init__(self, run_dir: Path, pricing: dict):
+        self.run_dir = Path(run_dir)
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.run_id = self.run_dir.name
+        self.path = self.run_dir / "trace.jsonl"
+        self.pricing = pricing
+        self.events: list[dict] = []
+
+    def event(self, step: str, kind: EventKind, **fields) -> None:
+        ev = {"ts": time.time(), "run_id": self.run_id, "step": step, "kind": kind, **fields}
+        if kind == "llm":
+            price = self.pricing.get(fields.get("model", ""))
+            ev["price_known"] = price is not None
+            ev["cost_usd"] = (
+                (fields.get("tokens_in", 0) * price["in"] + fields.get("tokens_out", 0) * price["out"]) / 1_000_000
+                if price else 0.0
+            )
+        self.events.append(ev)
+        with self.path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(ev, default=str) + "\n")
+
+    def totals(self) -> dict:
+        llm = [e for e in self.events if e["kind"] == "llm"]
+        return {
+            "tokens_in": sum(e.get("tokens_in", 0) for e in llm),
+            "tokens_out": sum(e.get("tokens_out", 0) for e in llm),
+            "cost_usd": round(sum(e["cost_usd"] for e in llm), 6),
+            "llm_calls": len(llm),
+            "tool_calls": sum(1 for e in self.events if e["kind"] == "tool"),
+        }

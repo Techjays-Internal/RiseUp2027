@@ -1,0 +1,94 @@
+"""Command line: `python -m discovery run <bundle_dir>`."""
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from discovery.config import load_settings
+from discovery.documents import BundleError
+from discovery.llm import ModelError, ModelUnavailable
+from discovery.stages import StageError
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):  # Windows consoles: never crash on a non-ASCII character
+        stream.reconfigure(errors="replace")
+    parser = argparse.ArgumentParser(prog="python -m discovery")
+    sub = parser.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("run", help="run the agent on a bundle folder (with a docs/ subfolder)")
+    run.add_argument("bundle_dir", type=Path)
+    gen = sub.add_parser("gen", help="generate a synthetic eval case (documents + answer key)")
+    gen.add_argument("--company", required=True, help="a real public company that is not a Techjays client")
+    gen.add_argument("--scenario", required=True)
+    gen.add_argument("--seed", type=int, default=1)
+    gen.add_argument("--out", type=Path, default=Path("evals/cases"))
+    ev = sub.add_parser("eval", help="run the agent on every eval case and score it against the answer keys")
+    ev.add_argument("--cases", type=Path, action="append",
+                    help="folder of cases (repeatable; default: evals/examples and evals/cases)")
+    ev.add_argument("--results", type=Path, default=Path("evals/results"), help="where to write the results JSON")
+    ev.add_argument("--model", help="model to evaluate (default: MODEL from .env); the judge stays JUDGE_MODEL")
+    args = parser.parse_args(argv)
+    if args.command == "gen":
+        return _gen(args)
+    if args.command == "eval":
+        return _eval(args)
+
+    from discovery.pipeline import run_engagement  # keep `--help` fast
+    try:
+        result = run_engagement(args.bundle_dir, load_settings())
+    except (ModelUnavailable, BundleError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    except (StageError, ModelError) as e:
+        print(f"error: a step failed: {e}", file=sys.stderr)
+        return 1
+    print(result.report_path)
+    print(f"steps={result.steps} tokens={result.total_tokens} cost=${result.cost_usd:.4f} "
+          f"latency={result.latency_ms / 1000:.1f}s")
+    return 0
+
+
+def _gen(args) -> int:
+    import time
+
+    from discovery.llm import LLMClient
+    from discovery.trace import Tracer, load_pricing
+    from evals.generate import GenerationError, make_bundle
+
+    settings = load_settings()
+    tracer = Tracer(Path(settings.runs_dir) / f"gen-{time.strftime('%Y%m%d-%H%M%S')}", load_pricing())
+    try:
+        case = make_bundle(args.company, args.scenario, args.seed, LLMClient(settings, tracer), args.out)
+    except ModelUnavailable as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    except GenerationError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    t = tracer.totals()
+    print(case)
+    print(f"tokens={t['tokens_in'] + t['tokens_out']} cost=${t['cost_usd']:.4f}")
+    return 0
+
+
+def _eval(args) -> int:
+    import json
+
+    from evals.run import DEFAULT_DIRS, format_table, run_eval
+
+    settings = load_settings()
+    if args.model:
+        settings = settings.model_copy(update={"model": args.model})
+    try:
+        out = run_eval(args.cases or DEFAULT_DIRS, settings, results_dir=args.results)
+    except ModelUnavailable as e:
+        print(f"error: {e}", file=sys.stderr)
+        if getattr(e, "partial_results", None):
+            print(f"partial results saved: {e.partial_results}", file=sys.stderr)
+        return 2
+    data = json.loads(out.read_text(encoding="utf-8"))
+    print(format_table(data))
+    print(out)
+    s = data["summary"]
+    return 0 if s["passed"] == s["cases"] else 1  # non-zero when any case fails, so scripts and CI can gate on it

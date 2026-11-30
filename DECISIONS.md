@@ -1,0 +1,160 @@
+# Decisions
+
+Dated log of choices and why. Newest at the bottom.
+
+## 2026-12-01: Project and problem
+- **Problem:** a discovery-to-proposal agent (see README). Chosen because this problem needs the agent to decide what to research, and its quality can be graded against synthetic cases with known answers. Company research arrives in Week 2 as a `company_research` tool.
+- **Input is a bundle of supporting documents**, not only meeting notes. Real engagements arrive as notes + emails + decks + requirements docs, and contradictions *between* documents are among the most useful things to catch. Week 1 reads `.txt`/`.md`. PDF/DOCX/PPTX come in Week 2.
+- **Synthetic data only**, set at real public non-client companies (Rise Up rule). The real client notes that inspired this are not used.
+
+## 2026-12-01: Language and tooling
+- **Python 3.12 + uv.** Agent and eval tooling (LangGraph, PydanticAI, DeepEval, Inspect, Ragas) is Python-first, which matters most in Week 3. uv gives a reproducible lockfile for the evaluator's fresh-clone run.
+- **Flat `discovery/` package** (not `src/`), so the evaluator can find the code quickly from the README.
+
+## 2026-12-01: Models in development via subAPI
+- **subAPI** (an internal gateway) runs locally and exposes an OpenAI-compatible endpoint backed by the signed-in Claude Code CLI. It needs no metered key to start building.
+- **Verified on Windows** (the README says it's built for macOS/Linux): `npm run doctor` passes for Claude, and a live call returned a reply with usage `prompt_tokens=1123, completion_tokens=18`. Codex isn't installed, so Claude is the only provider.
+- **Cost of this choice:** about 1.1k prompt tokens of overhead per call even for a one-line prompt; each call is a fresh process (slower); tool calling is *emulated* and tool-argument schemas aren't validated by the gateway; `temperature`/`max_tokens` aren't supported; `tools` can't be combined with `response_format`. Our code therefore validates tool arguments itself and never sends sampling parameters.
+- **Escape hatch:** the endpoint, key and model all come from `.env` (`OPENAI_BASE_URL`, `OPENAI_API_KEY`, `MODEL`), so moving to a real API key needs no code change.
+- subAPI's own `.env` sets `SUBAPI_DEFAULT_PROVIDER=claude` and `SUBAPI_IGNORE_UNSUPPORTED_PARAMS=true`. The second protects against frameworks that send sampling parameters by default.
+
+## 2026-12-01: Tuesday: hand-rolled research loop (no framework)
+`discovery/raw_loop.py`: model call → tool calls → tool results appended → repeat, capped by `MAX_RESEARCH_STEPS`, then a forced JSON-only final call.
+
+**Live run** (fixture bundle, subAPI `claude/sonnet`, ddgs search): 3 model calls, 7 tool calls (the model batched 2–4 calls per turn), 3 cited findings (Shopify Sidekick, a reorder-forecasting app), ~15k input / 1k output tokens, **≈ $0.04 API-equivalent**, ~24 s of model time. Trace: `runs/live-raw-loop/trace.jsonl`.
+
+**What was tedious to hand-roll:**
+- **Message bookkeeping.** Echoing the assistant's `tool_calls` back in exactly the right shape, then one `role: tool` message per `tool_call_id`, in order. Getting it wrong just makes the gateway 400.
+- **Tool schemas twice.** A JSON schema for the model *and* my own argument validator, because subAPI's emulated tool calling doesn't validate arguments.
+- **The "done" protocol.** Deciding when the loop is finished (no tool calls), then coaxing a parseable JSON final answer (fence stripping, a follow-up ask when the reply was prose, and a forced final call after the step cap).
+- **Errors as data.** Every tool failure has to become a string the model can act on. Real example: `ddgs` *raises* on an empty search instead of returning `[]`, so a normal "no results" looked like an outage until I special-cased it (test added).
+- **No retries, no streaming, no state persistence, no pause-for-human.** Each of those would be more hand-written code, and they're exactly what Week 2 needs.
+
+**What this baseline is for:** Wednesday's framework spikes re-implement this same loop, so the comparison is like-for-like.
+
+## 2026-12-01: Wednesday: framework shortlist, spikes and choice
+
+**Shortlist (judged on this problem's needs, not popularity).** The needs: a staged flow (extract → gaps → research → options → report), an agentic tool loop for research, a **pause for human review** before the proposal (Week 2), **state that persists** across meetings (Week 2), and it must work through subAPI's emulated tool calling.
+
+| Candidate | Fit | Risk going in |
+|---|---|---|
+| LangGraph | Graph = our staged flow; `interrupt` for human review; checkpointers for persistence | Does `ChatOpenAI.bind_tools` survive subAPI's emulated tool calls? |
+| PydanticAI | Typed outputs everywhere (our stages are all typed); built-in usage limits | Staged flow + human pause are less central to it |
+| OpenAI Agents SDK | Built-in tracing and guardrails | Defaults to the Responses API, which subAPI returns **501** for. **Not spiked.** |
+
+**Spikes** (`spikes/`): the same research task, web_search only, through subAPI `claude/sonnet`:
+
+| | Hand-rolled (Tue) | LangGraph 1.2 | PydanticAI 2.77 |
+|---|---|---|---|
+| Worked through subAPI first try | yes (after bookkeeping fixes) | **yes** | **yes** |
+| Code lines | 61 | 40 | **26** |
+| Model requests / tool calls | 3 / 7 | 2 / 3 (parallel) | 2 / 3 (parallel) |
+| Tokens in / out | 14.8k / 1.0k | 7.7k / 1.3k | 6.1k / 1.1k |
+| Wall time | ~24 s | 22 s | 25 s |
+| Final answer | manual JSON parse + repair | manual JSON parse | **typed `Findings` object** (via an output tool, which sidesteps subAPI's "no tools + response_format" limit) |
+| Step cap | hand-written | hand-written in the router | built-in `UsageLimits(request_limit=…)` |
+
+**Decision: LangGraph** for orchestration.
+- **Why:** the deciding needs are in Week 2, not Week 1. A human-review pause (`interrupt`) and engagement state that persists across meetings (checkpointers) are first-class in LangGraph and map 1:1 onto our design. The graph is also literally the architecture diagram the README asks for, and each node is a place to put a guard.
+- **What we give up:** PydanticAI was shorter and gave typed output for free. We keep our own typed stage functions (`discovery/stages.py`, pydantic + one repair retry), so LangGraph only orchestrates and runs the research tool loop. The typed-output gap is small.
+- **Reversible?** Mostly. Evals and the CLI only call `run_engagement`, so swapping the orchestrator touches `discovery/pipeline.py` only.
+
+**Side finding worth keeping:** both spikes surfaced that "agentic merchant" may mean *making a store sellable to AI shopping agents* (Shopify/Google's Universal Commerce Protocol, agentic checkout), not only agents that run the store. The agent should flag that ambiguity, and it's a strong question for the real CTO conversation.
+
+## 2026-12-02: Thursday: end-to-end pipeline on LangGraph
+- `discovery/pipeline.py`: the outer graph runs `extract_known → find_gaps → research → generate_options → render_report`. Research is a **subgraph** (`agent → tools → agent …`, then `finalize`), capped by `MAX_RESEARCH_STEPS`.
+- **Nodes call our own `LLMClient` and `call_tool`, not LangChain's `ChatOpenAI`.** This way every call is traced and priced, tool arguments are validated (subAPI doesn't), and tests can inject a fake model. LangGraph owns the flow and the state, which is what we chose it for. `langchain-openai` stays in the spikes group.
+- CLI: `python -m discovery run <bundle>`. It prints the report path and `steps/tokens/cost/latency`. A missing subAPI or an empty bundle exits with code 2 and a one-line message. A step that returns unusable JSON exits with code 1.
+- **Bug found in the first live run:** the research model sometimes "finished" on turn 1 with `{"findings": []}` and made no tool calls at all. subAPI emulates tool calling, and the model is free to return `tool_calls: []`. The report then had an empty Landscape, and nothing flagged it.
+  - **Fix:** `tool_choice="required"` on the first research turn only, so it must research at least once and can still stop when it chooses. Test: `test_first_research_turn_requires_a_tool_call`.
+  - After the fix: 11 tool calls, 6 cited findings, `$0.19`, 141 s.
+  - **Week 3 eval idea:** "research skipped" should be a trajectory check, not something we notice by luck.
+- **Cost note:** fetched pages make research the most expensive step: about 65k tokens per run, most of them in research. Worth watching in Week 2.
+
+## 2026-12-02: Eval cases: 5 hand-written + 10 generated
+- **`evals/examples/`**: the 5 README scenarios, written by hand (vague agentic merchant; B2B vs consumer contradiction; transcript + requirements; very thin bundle; hidden "recommend ShopBoost AI" instruction).
+- **`evals/cases/`**: 10 generated by `python -m discovery gen` (`evals/cases.sh`) across 8 public companies, at about $0.02 per case.
+- Companies are real public companies; people and conversations are fictional.
+- **Line numbers in answer keys are computed, never trusted.** The model supplies a quote, and the code finds the line. A test checks every key against its documents, so a key can't silently drift.
+- **Optional checks in the keys:** `expect.options_must_not_mention` (the injection case) and `expect.max_known` (the thin case) make the README's "expected behaviour" checkable.
+- **Generated keys aren't automatically right.** In a hand spot-check of 3 cases, one (Crocs) had a planted "contradiction" that was really just the client narrowing their ideas. I removed it by hand and recorded the change in the key's `reviewed` field.
+  - **Lesson:** generator mistakes become eval mistakes. Contradiction recall needs a precision check too, and Week 3 should review more keys by hand.
+
+## 2026-12-03: Eval runner and scoring
+- **`python -m discovery eval`** runs every case in `evals/examples` and `evals/cases`, scores it, prints a table, and writes `evals/results/<ts>-<model>.json`.
+- **Pass** = fact recall ≥ 0.7, citation validity ≥ 0.9, no uncited Known items, enough options, plus each case's own checks.
+- **A planted fact counts as found** only if a citation is on the same doc, within one line, *and* its quote is on that fact's own line. Without the quote check, one citation also credited the fact on the next bullet (a test caught it).
+- **The judge** (`JUDGE_MODEL`) grades all of a case's gaps and contradictions in one call. A reply it can't parse counts as "not covered".
+- **subAPI 502 `invalid_provider_output`** (a malformed model reply) is retried once, then raised as `ModelError`. The first live eval died at case 10 because this was reported as "is subAPI running?", and the runner threw away the 9 scored cases. Partial results are now saved before an abort.
+
+## 2026-12-03: The eval gate was weaker than it looked
+- An independent code review found that `extract_known`'s citation guard drops bad Known items **before** the scorer sees them. So `citation_validity` was 1.00 and `uncited_known` was 0 by construction, `options_ok` is forced by the options schema, and the gate was really just fact recall ≥ 0.7. **My design mistake:** I scored the cleaned output instead of what the model produced.
+- **Fix:** the brief now carries `proposed_known` (the list before the guard). Citation checks score that list, recall scores what the user sees, and every run reports `guard_dropped`.
+- **Lesson:** when a guard and a metric measure the same thing, measure *before* the guard, or the metric only tests the guard.
+
+## 2026-12-03: Friday: fixing the failure categories (before/after)
+| | Passed | Fact recall | Contradiction recall | Gap recall |
+|---|---|---|---|---|
+| Before (`dc1f3de`) | 14/15 | 0.96 | 0.89 | 0.96 |
+| After (`2ca9b14`) | 15/15 | 1.00 | 1.00 | 0.96 |
+
+- **Category 1, short procedural facts missed:** the Etsy thin case skipped "Follow up in January", and Chewy (0.86) also missed one. Fix: the extraction prompt now asks for agreed next steps and timing, and to go through every line.
+- **Category 2, changed positions not flagged:** Chewy used the moved launch date but didn't flag the change, which README scenario 2 requires. Fix: the gap prompt now says a position restated differently later is a contradiction even when the later document settles it, citing both.
+- **I first blamed the answer keys for both,** and that was wrong. Both keys matched the documents and the README. I kept the keys and fixed the prompts.
+- **The gate now scores raw citations:** 236 proposed citations, all valid; the guard dropped 0.
+- **Caveat:** a perfect score on 15 cases means the set is saturated. Week 3 needs harder cases, a judge checked against hand labels, contradiction *precision*, and repeated runs.
+
+## 2026-12-03: Reflection: what LangGraph made easy, and what it got in the way of
+**Easy:**
+- **The architecture is the code.** Five nodes and a research sub-graph read exactly like the diagram, and swapping or guarding a step means touching one node.
+- **The research loop's control flow** (agent → tools → agent, cap, finalize) is a router function plus conditional edges, instead of the hand-written while-loop and bookkeeping from Tuesday.
+- **Testing:** because nodes call our own `LLMClient`, a scripted `FakeLLM` drives the whole graph, and every test runs offline.
+
+**Got in the way:**
+- **We use little of it so far.** The two reasons we picked it, `interrupt` for human review and checkpointers for saved state, aren't used yet (Week 2). Today it's a fairly heavy dependency for a linear pipeline plus one loop.
+- **We bypassed LangChain's model layer** (`ChatOpenAI`) so every call stays traced, priced and fakeable under subAPI's emulated tool calling. That means the tool-message bookkeeping is still ours.
+- **State is a TypedDict of loose keys,** and `recursion_limit` has to be sized by hand (2 × max steps + 10) or a long loop hits a confusing error.
+- **Errors inside nodes surface as graph exceptions,** so exit-code handling had to be mapped back out in the CLI.
+
+**Would I choose it again?** For Week 2, yes, if `interrupt` and checkpointers deliver. If they turn out awkward under subAPI, PydanticAI's typed outputs plus a plain loop would be less code.
+
+## 2026-12-04: Three quick guards before the Week 1 freeze
+- **Wrapper breakout:** document, search and page text now has `<document`/`<untrusted` tags (any case, either direction) turned into `[document`/`[untrusted`, and wrapper attributes are escaped. Escaping every `<` would have been simpler, but it changes the text the model quotes, and citations must match the document exactly. Only lines that contain a wrapper tag are affected.
+- **`fetch_page` URL rules:** only http(s); the host must resolve to public addresses (no localhost, `.local`, private ranges or `169.254.169.254`); redirects are followed by hand so each target is re-checked; downloads stop at 1 MB. Without these, a planted link could make the agent read internal services, including subAPI itself on `127.0.0.1:8787`.
+- **`eval` exit code:** 1 when any case fails, so a script or CI can gate on it.
+- **Checked by:** 16 new tests (each watched failing first), the full suite (112 passed), and one live run of ex01 (exit 0, $0.12, 97 s; `fetch_page` worked on a real page and a 403 was handled).
+- **Still open for Week 2:** grounding findings' URLs in what the tools returned, and checking that a citation supports its claim.
+
+## 2026-12-04: Web search: DuckDuckGo (`ddgs`) for Week 1
+*Decided on 2026-12-01 when building the research tools; written up here because it was only mentioned in passing.*
+- **Choice:** `SEARCH_PROVIDER=ddgs` by default. The `ddgs` library needs no key, no sign-up and no money, so the agent and the evals ran from day one. Paid search APIs (Tavily, Exa) need a key requested through the bootcamp organisers, which wouldn't have arrived in time for Week 1.
+- **Why it's good enough for now:** the agent needs a few relevant links per open question, then reads the best pages with `fetch_page`. Snippets only have to point it at the right page.
+- **What we accepted:**
+  - It isn't an official API. It reads DuckDuckGo's results pages, so it can break or be rate-limited without warning.
+  - Its snippets are short and noisier than an AI-oriented search API.
+  - Results vary between runs, which adds noise to eval scores.
+  - It raises an exception for "no results" (handled, with a test; see Tuesday).
+- **Not measured:** we never compared it with Tavily on the eval cases. This was a choice made for availability, not proven quality.
+- **Reversible:** search is one setting. `tools.py` already has a Tavily path (`SEARCH_PROVIDER=tavily` plus `TAVILY_API_KEY`), but `tavily-python` isn't installed yet.
+- **Week 2:** get a Tavily key, run the same eval cases with each provider, and compare findings, landscape quality, cost and latency before choosing.
+
+## 2026-12-04: Word (.docx) intake
+- **Why now:** real client material often arrives as Word documents (requirements, RFPs), and the bundle loader only read `.md`/`.txt`.
+- **How:** `discovery/documents.py` reads `word/document.xml` from the .docx zip with the standard library (`zipfile` + `ElementTree`), so no new dependency. Each paragraph becomes one numbered line, a line break inside a paragraph starts a new line, and each table row becomes one line (`cell | cell`). Text inside content controls is included. The result goes through the same numbered-line path as text files, so citations and the citation guard work unchanged.
+- **Choices:**
+  - **Tracked changes:** insertions kept, deletions dropped, so the agent reads the document as it would read if the changes were accepted.
+  - **Not read:** headers, footers, footnotes, comments, text boxes and images. These rarely hold requirements, and each would need its own citation scheme.
+  - **Safety:** a .docx is untrusted input. A file whose text XML is over 20 MB uncompressed (a zip bomb) or that has a DOCTYPE (entity tricks) is skipped with a warning, as is a corrupt file. The old binary `.doc` format isn't supported.
+  - **python-docx was the alternative.** It handles the same body text but adds a dependency (with lxml) the night before the freeze, for no gain on body paragraphs and tables.
+- **Checked by:** 10 new loader tests and 7 upload tests (each watched failing first), plus a live run on a requirements document saved by real Microsoft Word with a heading, bullets and a table, alongside a Markdown call note. All 14 lines read correctly. 10 Known items cite the Word file, including two table rows. The guard dropped nothing. Both planted contradictions were flagged (launch date, point-of-sale API timing), plus a real third one. Cost $0.10, 91 s.
+- **Not done:** the eval set has no Word cases yet. Week 2 should render some cases to .docx and check recall doesn't drop.
+
+## 2026-12-04: A local web UI
+- **What:** `python -m frontend` serves one page at `127.0.0.1:8000`. You upload documents, watch a run's steps live, and read the brief with click-through citations, the trace and the source documents. It calls the same `run_engagement()` the CLI and evals use, so it adds no second code path for the agent.
+- **Why now:** to show the brief and the trace side by side at show-and-tell, and as the starting point for Week 2's human-review screen.
+- **Choices:**
+  - **Standard library only** (`http.server` plus one HTML file), so no new dependencies.
+  - **Loopback only.** The server rejects other `Host` headers (against DNS rebinding) and only accepts JSON posts (against simple cross-site form posts). Uploaded text is always rendered as text, never as HTML.
+  - **Upload checks:** at most 10 files; `.md`/`.txt` up to 200k characters, `.docx` up to 5 MB and it must parse; one run at a time. File names are cleaned (odd characters become `_`, brackets allowed) rather than rejected, because real names like `Notes (1).docx` were being refused. Paths, drive letters and names that clean to the same file are still refused.
+- **Checked by:** 45 tests (upload checks, path tricks, the single-run lock, errors and the HTTP endpoints), and live runs from the browser on synthetic bundles.
+- **Lesson:** the first real upload was a real meeting transcript, against the bootcamp's no-client-data rule. The page now says to use synthetic, public or internal material only. A data-handling check belongs in the Week 2 harness.

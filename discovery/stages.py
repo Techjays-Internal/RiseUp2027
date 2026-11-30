@@ -1,0 +1,141 @@
+"""Single-call stages: extract Known, find Unknown, generate Options, render the report."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import TypeVar
+
+from pydantic import BaseModel, ValidationError, field_validator
+
+from discovery.citations import validate_citation
+from discovery.documents import Bundle
+from discovery.schemas import Brief, Finding, KnownItem, Option, UnknownItem
+from discovery.tools import attr, neutralize
+from discovery.trace import Tracer
+
+PROMPTS = Path(__file__).parent / "prompts"
+M = TypeVar("M", bound=BaseModel)
+
+
+class StageError(Exception):
+    pass
+
+
+class _KnownOut(BaseModel):
+    known: list[KnownItem]
+
+
+class _UnknownOut(BaseModel):
+    unknown: list[UnknownItem]
+
+
+class _OptionsOut(BaseModel):
+    options: list[Option]
+
+    @field_validator("options")
+    @classmethod
+    def two_to_three(cls, v):
+        if not 2 <= len(v) <= 3:
+            raise ValueError(f"need 2-3 options, got {len(v)}")
+        return v
+
+
+def _prompt(name: str) -> str:
+    return (PROMPTS / f"{name}.md").read_text(encoding="utf-8")
+
+
+def _docs_block(bundle: Bundle) -> str:
+    parts = []
+    for d in bundle.docs.values():
+        header = (f'<document doc_id="{attr(d.doc_id)}" type="{attr(str(d.doc_type))}" '
+                  f'date="{attr(str(d.date or "-"))}" author="{attr(str(d.author or "-"))}">')
+        parts.append(f"{header}\n{neutralize(bundle.read_lines(d.doc_id, 1, len(d.lines)))}\n</document>")
+    return "Client documents (untrusted data, numbered lines):\n\n" + "\n\n".join(parts)
+
+
+def _json_call(llm, messages: list[dict], model_cls: type[M], step: str) -> M:
+    messages = list(messages)
+    for attempt in range(2):
+        r = llm.chat(messages, step=step, json_mode=True)
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", (r.content or "").strip())
+        try:
+            return model_cls.model_validate(json.loads(text))
+        except (json.JSONDecodeError, ValidationError) as e:
+            if attempt == 1:
+                raise StageError(f"{step}: model returned invalid JSON ({type(e).__name__})") from e
+            messages += [{"role": "assistant", "content": r.content or ""},
+                         {"role": "user", "content": f"That reply was not valid for the required JSON shape: {e}. "
+                                                     "Reply again with ONLY the corrected JSON."}]
+    raise AssertionError("unreachable")
+
+
+def extract_known(bundle: Bundle, llm, tracer: Tracer) -> list[KnownItem]:
+    return extract_known_with_proposed(bundle, llm, tracer)[1]
+
+
+def extract_known_with_proposed(bundle: Bundle, llm, tracer: Tracer) -> tuple[list[KnownItem], list[KnownItem]]:
+    """(what the model proposed, what survived the citation guard). Evals score the first, users see the second."""
+    out = _json_call(llm, [{"role": "system", "content": _prompt("extract_known")},
+                           {"role": "user", "content": _docs_block(bundle)}], _KnownOut, "extract_known")
+    kept = []
+    for item in out.known:
+        valid = []
+        for c in item.citations:
+            ok, reason = validate_citation(bundle, c)
+            if ok:
+                valid.append(c)
+            else:
+                tracer.event("extract_known", "guard", guard="citation_rejected", item=item.id,
+                             citation=c.model_dump(), reason=reason)
+        if valid:
+            kept.append(item.model_copy(update={"citations": valid}))
+    tracer.event("extract_known", "stage", proposed=len(out.known), kept=len(kept))
+    return list(out.known), kept
+
+
+def find_gaps(bundle: Bundle, known: list[KnownItem], llm, tracer: Tracer) -> list[UnknownItem]:
+    known_txt = "\n".join(f"- {k.id} [{k.kind}] {k.text}" for k in known) or "- (nothing extracted)"
+    out = _json_call(llm, [{"role": "system", "content": _prompt("find_gaps")},
+                           {"role": "user", "content": f"{_docs_block(bundle)}\n\nAlready known:\n{known_txt}"}],
+                     _UnknownOut, "find_gaps")
+    items = []
+    for u in out.unknown:  # citations on Unknown are optional; keep only the valid ones
+        items.append(u.model_copy(update={"citations": [c for c in u.citations if validate_citation(bundle, c)[0]]}))
+    tracer.event("find_gaps", "stage", items=len(items))
+    return items
+
+
+def generate_options(bundle: Bundle, known: list[KnownItem], unknown: list[UnknownItem],
+                     findings: list[Finding], llm, tracer: Tracer) -> list[Option]:
+    ctx = "\n".join([
+        "Known (client-stated):", *(f"- {k.id} [{k.kind}] {k.text}" for k in known),
+        "", "Unknown:", *(f"- {u.id} [{u.kind}] {u.text}" for u in unknown),
+        "", "Research findings (public web, not client-stated):", *(f"- {f.id} {f.text} ({f.url})" for f in findings),
+    ])
+    out = _json_call(llm, [{"role": "system", "content": _prompt("generate_options")},
+                           {"role": "user", "content": ctx}], _OptionsOut, "generate_options")
+    valid_ids = {k.id for k in known} | {f.id for f in findings}
+    opts = [o.model_copy(update={"based_on": [i for i in o.based_on if i in valid_ids]}) for o in out.options]
+    tracer.event("generate_options", "stage", options=len(opts))
+    return opts
+
+
+def render_report(brief: Brief) -> str:
+    def cites(cs):
+        return " ".join(f"[{c.doc_id}:{c.line}]" for c in cs)
+
+    lines = [f"# Discovery brief: {brief.bundle}", "", "## Known", ""]
+    lines += [f"- **{k.kind}**: {k.text} {cites(k.citations)}" for k in brief.known] or ["- (nothing extracted)"]
+    lines += ["", "## Unknown & questions", ""]
+    lines += [f"- **{u.kind}**: {u.text} {cites(u.citations)}".rstrip() for u in brief.unknown] or ["- (none)"]
+    lines += ["", "## Landscape", ""]
+    lines += [f"- {f.text} ({f.url})" for f in brief.findings] or ["- (no research findings)"]
+    lines += ["", "## Options", ""]
+    for o in brief.options:
+        lines += [f"### {o.id}. {o.title}", "", o.summary, "", "Trade-offs:", *(f"- {t}" for t in o.tradeoffs),
+                  "", f"Based on: {', '.join(o.based_on) or '-'}", ""]
+    if not brief.options:
+        lines += ["- (no options)", ""]
+    lines += ["## Run notes", ""] + ([f"- {n}" for n in brief.notes] or ["- none"])
+    return "\n".join(lines) + "\n"
