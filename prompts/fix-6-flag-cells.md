@@ -1,0 +1,8 @@
+Task: Fix test 6 only. The new check reads all cells as one flat list and works out rows as cells.length / headers.length. If any row has a different number of cells, every later row reads the wrong column. That is why it now says about 90 rows have no reason, while the old loop found a reason in all 78 it checked.
+1. Read only the Flag cell of each row, in one go: for each row, take getByRole('gridcell').nth(flagIndex) and read all of them in one call (for example with evaluateAll or a locator.allTextContents() on the Flag column). Do not split a flat list of all cells.
+2. Add a count guard: the number of Flag values read must equal dataRows.count(). If not, fail with "Flag cells read X, rows Y" and nothing else.
+3. Prove it on the failure snapshot first. Say which rows have a different cell count, and show that with the new read, rows 1, 3 and 4 do have a reason. Give only row numbers and true/false, never reason text or ticket data.
+4. Do not change: what counts as "has a reason", the first-row wait, checking every row, the row-numbers-only failure message, the 30 s limit, or any other test or helper.
+Rules: all setup rules still apply. Read-only, web-first waits, no waitForTimeout. Do not commit or push. If it fails, do not change it and do not run it again.
+Run test 6 once.
+Hand back: what the snapshot proved, the lines you changed, pass or fail with time, and any "?".
