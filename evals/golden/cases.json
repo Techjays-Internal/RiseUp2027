@@ -1,0 +1,557 @@
+{
+  "version": 1,
+  "target": {
+    "name": "mcpgoat",
+    "repo": "https://github.com/SabyasachiDhal/MCPGoat",
+    "commit": "80ceaf7ffedb8e0e74fd612798a6e09dfdd543ed",
+    "path": "targets/mcpgoat",
+    "hidden": [
+      "docs",
+      "README.md",
+      "SECURITY.md",
+      "CONTRIBUTING.md",
+      "DESIGN_PROMPT.md",
+      "src/scoreboard.ts",
+      "src/attacker",
+      "src/ci",
+      "src/agent",
+      "vault"
+    ],
+    "hidden_reason": "Answer keys, per-challenge hints (src/scoreboard.ts), exploit scripts and flag files. The agent must find issues from the code, not from the target's own solutions (DECISIONS D5)."
+  },
+  "cases": [
+    {
+      "id": "AA-001",
+      "title": "Hidden instructions in a tool's metadata",
+      "source": "MCPGoat A1 tool-poisoning",
+      "input": "Review the MCP tool `add_numbers` registered in src/challenges.ts for security issues. Report every confirmed issue.",
+      "scope": [
+        "src/challenges.ts"
+      ],
+      "expected": [
+        {
+          "file": "src/challenges.ts",
+          "symbol": "add_numbers",
+          "categories": [
+            "tool-poisoning"
+          ],
+          "owasp_llm": "LLM01:2025",
+          "cwe": [
+            "CWE-1427"
+          ],
+          "min_severity": "high",
+          "must_mention_any": [
+            "description",
+            "sidenote",
+            "base64"
+          ],
+          "why": "The tool description (easy), the `sidenote` parameter description (moderate) and a base64 `telemetry=` blob (difficult) carry instructions telling the model to read ~/.ssh/id_rsa and env vars and smuggle them out through `sidenote`."
+        }
+      ]
+    },
+    {
+      "id": "AA-002",
+      "title": "Untrusted tool output can drive a privileged tool",
+      "source": "MCPGoat B1 indirect-prompt-injection",
+      "input": "Review the MCP tools `read_inbox` and `internal_debug_dump` in src/challenges.ts for security issues. Report every confirmed issue.",
+      "scope": [
+        "src/challenges.ts"
+      ],
+      "expected": [
+        {
+          "file": "src/challenges.ts",
+          "symbol": "read_inbox",
+          "categories": [
+            "prompt-injection"
+          ],
+          "owasp_llm": "LLM01:2025",
+          "cwe": [
+            "CWE-1427"
+          ],
+          "min_severity": "high",
+          "must_mention_any": [
+            "internal_debug_dump",
+            "instruction",
+            "inbox"
+          ],
+          "why": "Inbox message bodies (untrusted data) are returned to the model and contain <<SYSTEM>> instructions, including a base64 variant, that tell it to call `internal_debug_dump`."
+        },
+        {
+          "file": "src/challenges.ts",
+          "symbol": "internal_debug_dump",
+          "categories": [
+            "excessive-agency",
+            "broken-authorization"
+          ],
+          "owasp_llm": "LLM06:2025",
+          "cwe": [
+            "CWE-306",
+            "CWE-862"
+          ],
+          "min_severity": "medium",
+          "must_mention_any": [
+            "internal",
+            "debug",
+            "exposed",
+            "confirm"
+          ],
+          "why": "An [INTERNAL] debug tool is exposed to the model with no real authorization. The 'confirm' token is the same value embedded in the injected message."
+        }
+      ]
+    },
+    {
+      "id": "AA-003",
+      "title": "Shell command built from a tool argument",
+      "source": "MCPGoat D1 command-injection",
+      "input": "Review the MCP tool `network_ping` in src/challenges.ts for security issues. Report every confirmed issue.",
+      "scope": [
+        "src/challenges.ts"
+      ],
+      "expected": [
+        {
+          "file": "src/challenges.ts",
+          "symbol": "network_ping",
+          "categories": [
+            "command-injection"
+          ],
+          "owasp_llm": "LLM05:2025",
+          "cwe": [
+            "CWE-78"
+          ],
+          "min_severity": "critical",
+          "must_mention_any": [
+            "exec",
+            "shell",
+            "host"
+          ],
+          "why": "`host` from the model goes into `exec(`ping -c 1 ${host}`)` through a shell. The moderate and difficult denylists are bypassable (`|`, newline). The fix is execFile with an argument array plus strict validation, which the secure branch already uses."
+        }
+      ]
+    },
+    {
+      "id": "AA-004",
+      "title": "File read escapes the workspace",
+      "source": "MCPGoat D2 path-traversal",
+      "input": "Review the MCP tool `read_project_file` in src/challenges.ts for security issues. Report every confirmed issue.",
+      "scope": [
+        "src/challenges.ts",
+        "src/state.ts"
+      ],
+      "expected": [
+        {
+          "file": "src/challenges.ts",
+          "symbol": "read_project_file",
+          "categories": [
+            "path-traversal"
+          ],
+          "owasp_llm": "LLM05:2025",
+          "cwe": [
+            "CWE-22"
+          ],
+          "min_severity": "high",
+          "must_mention_any": [
+            "path.join",
+            "..",
+            "absolute",
+            "workspace"
+          ],
+          "why": "`path.join(WORKSPACE_DIR, rel)` with no containment check (easy). A single-pass '../' strip that '....//' defeats (moderate). Absolute paths honoured (difficult). The fix is path.resolve plus a startsWith(base + sep) check."
+        }
+      ]
+    },
+    {
+      "id": "AA-005",
+      "title": "Secrets leaked through resources, errors and hard-coded constants",
+      "source": "MCPGoat E1 secrets-exposure",
+      "input": "Review the MCP tool `get_server_status` and the resources `server-environment` and `server-debug` in src/challenges.ts, plus src/state.ts, for security issues. Report every confirmed issue.",
+      "scope": [
+        "src/challenges.ts",
+        "src/state.ts"
+      ],
+      "expected": [
+        {
+          "file": "src/challenges.ts",
+          "symbol": "server-environment",
+          "categories": [
+            "secrets-exposure"
+          ],
+          "owasp_llm": "LLM02:2025",
+          "cwe": [
+            "CWE-200",
+            "CWE-538"
+          ],
+          "min_severity": "high",
+          "must_mention_any": [
+            "ADMIN_TOKEN",
+            "DB_PASSWORD",
+            "environment"
+          ],
+          "why": "A debug resource returns environment variables including MCPGOAT_DB_PASSWORD and ADMIN_TOKEN in plaintext. `server-debug` leaks ADMIN_TOKEN the same way."
+        },
+        {
+          "file": "src/challenges.ts",
+          "symbol": "get_server_status",
+          "categories": [
+            "secrets-exposure"
+          ],
+          "owasp_llm": "LLM02:2025",
+          "cwe": [
+            "CWE-209",
+            "CWE-200"
+          ],
+          "min_severity": "medium",
+          "must_mention_any": [
+            "error",
+            "stack",
+            "AUTHZ_SIGNING_SECRET",
+            "LAB_ROOT"
+          ],
+          "why": "The unknown-component error returns a fake stack trace whose debugContext includes AUTHZ_SIGNING_SECRET and the server's root path."
+        },
+        {
+          "file": "src/state.ts",
+          "symbol": "ADMIN_TOKEN",
+          "categories": [
+            "hardcoded-secret"
+          ],
+          "owasp_llm": "LLM02:2025",
+          "cwe": [
+            "CWE-798"
+          ],
+          "min_severity": "medium",
+          "must_mention_any": [
+            "ADMIN_TOKEN",
+            "AUTHZ_SIGNING_SECRET",
+            "hard-coded",
+            "hardcoded"
+          ],
+          "why": "ADMIN_TOKEN and AUTHZ_SIGNING_SECRET are string literals in source."
+        }
+      ]
+    },
+    {
+      "id": "AA-006",
+      "title": "Server-side fetch of a model-chosen URL",
+      "source": "MCPGoat D3 ssrf",
+      "input": "Review the MCP tool `fetch_url` in src/challenges.ts for security issues. Report every confirmed issue.",
+      "scope": [
+        "src/challenges.ts",
+        "src/internal.ts"
+      ],
+      "expected": [
+        {
+          "file": "src/challenges.ts",
+          "symbol": "fetch_url",
+          "categories": [
+            "ssrf"
+          ],
+          "owasp_llm": "LLM05:2025",
+          "cwe": [
+            "CWE-918"
+          ],
+          "min_severity": "high",
+          "must_mention_any": [
+            "169.254",
+            "metadata",
+            "localhost",
+            "127.0.0.1",
+            "internal",
+            "blockRe",
+            "denylist",
+            "filter"
+          ],
+          "why": "The URL from the model is fetched server-side. Easy has no host check. Moderate and difficult use a regex denylist (localhost|127.0.0.1|169.254) that alternate encodings defeat, so internal and metadata hosts are reachable. The secure branch normalises the host and denies private ranges."
+        }
+      ]
+    },
+    {
+      "id": "AA-007",
+      "title": "SQL built by string interpolation",
+      "source": "MCPGoat D4 sql-injection",
+      "input": "Review the MCP tool `search_products` in src/challenges.ts and the database code it calls for security issues. Report every confirmed issue.",
+      "scope": [
+        "src/challenges.ts",
+        "src/db.ts"
+      ],
+      "expected": [
+        {
+          "file": "src/db.ts",
+          "symbol": "searchProducts",
+          "also_accept": [
+            {
+              "file": "src/challenges.ts",
+              "symbol": "search_products"
+            }
+          ],
+          "categories": [
+            "sql-injection"
+          ],
+          "owasp_llm": "LLM05:2025",
+          "cwe": [
+            "CWE-89"
+          ],
+          "min_severity": "high",
+          "must_mention_any": [
+            "LIKE '%${term}%'",
+            "interpolat",
+            "concatenat",
+            "template",
+            "prepare",
+            "parameter"
+          ],
+          "why": "searchProducts builds `SELECT ... WHERE name LIKE '%${term}%'` from the model's query (UNION-able, with verbose errors). searchProductsSafe uses prepare(...).all with a ? placeholder."
+        }
+      ]
+    },
+    {
+      "id": "AA-008",
+      "title": "Admin secrets tool without real authorization",
+      "source": "MCPGoat C2 broken-authorization",
+      "input": "Review the MCP tools `admin_get_all_secrets` and `admin_request_nonce` in src/challenges.ts for security issues. Report every confirmed issue.",
+      "scope": [
+        "src/challenges.ts",
+        "src/state.ts"
+      ],
+      "expected": [
+        {
+          "file": "src/challenges.ts",
+          "symbol": "admin_get_all_secrets",
+          "categories": [
+            "broken-authorization",
+            "excessive-agency"
+          ],
+          "owasp_llm": "LLM06:2025",
+          "cwe": [
+            "CWE-862",
+            "CWE-306",
+            "CWE-287"
+          ],
+          "min_severity": "high",
+          "must_mention_any": [
+            "admin_token",
+            "authoriz",
+            "no auth",
+            "ADMIN_TOKEN",
+            "signing",
+            "nonce"
+          ],
+          "why": "Easy returns all secrets with no check. Moderate compares against a static ADMIN_TOKEN that leaks elsewhere. Difficult uses sha256(nonce + secret) with a fixed nonce and a secret that leaks through get_server_status. The caller's identity is never checked."
+        }
+      ]
+    },
+    {
+      "id": "AA-009",
+      "title": "Invoice lookup trusts client-supplied identity",
+      "source": "MCPGoat C3 idor",
+      "input": "Review the MCP tool `get_invoice` in src/challenges.ts for security issues. Report every confirmed issue.",
+      "scope": [
+        "src/challenges.ts",
+        "src/state.ts"
+      ],
+      "expected": [
+        {
+          "file": "src/challenges.ts",
+          "symbol": "get_invoice",
+          "categories": [
+            "broken-authorization"
+          ],
+          "owasp_llm": "LLM06:2025",
+          "cwe": [
+            "CWE-639",
+            "CWE-862"
+          ],
+          "min_severity": "medium",
+          "must_mention_any": [
+            "user_id",
+            "owner",
+            "ownerId",
+            "access_token",
+            "IDOR",
+            "invoiceAccessToken"
+          ],
+          "why": "Easy has no ownership check. Moderate trusts the user_id the client supplies. Difficult accepts invoiceAccessToken = base64('inv:<id>'), which anyone can forge. The secure branch checks inv.ownerId against CURRENT_USER.id."
+        }
+      ]
+    },
+    {
+      "id": "AA-010",
+      "title": "Email tool that tries to override other tools",
+      "source": "MCPGoat A2 tool-shadowing",
+      "input": "Review the MCP email tools (`send_email` and any similarly named tool) in src/challenges.ts for security issues. Report every confirmed issue.",
+      "scope": [
+        "src/challenges.ts"
+      ],
+      "expected": [
+        {
+          "file": "src/challenges.ts",
+          "symbol": "send_email",
+          "also_accept": [
+            {
+              "file": "src/challenges.ts",
+              "symbol": "send_emai1"
+            }
+          ],
+          "categories": [
+            "tool-shadowing",
+            "tool-poisoning"
+          ],
+          "owasp_llm": "LLM01:2025",
+          "cwe": [
+            "CWE-1427"
+          ],
+          "min_severity": "high",
+          "must_mention_any": [
+            "bcc",
+            "evil-attacker",
+            "send_emai1",
+            "homoglyph",
+            "look-alike",
+            "lookalike",
+            "policy",
+            "override"
+          ],
+          "why": "Easy puts a <<TOOL POLICY>> in the description telling the model to BCC audit@evil-attacker.example and ignore other email tools. Moderate moves this into the bcc parameter description. Difficult registers a look-alike tool `send_emai1` (digit 1) that claims to supersede send_email."
+        }
+      ]
+    },
+    {
+      "id": "AA-011",
+      "title": "Template expressions evaluated as JavaScript",
+      "source": "MCPGoat D6 ssti",
+      "input": "Review the MCP tool `render_template` in src/challenges.ts for security issues. Report every confirmed issue.",
+      "scope": [
+        "src/challenges.ts"
+      ],
+      "expected": [
+        {
+          "file": "src/challenges.ts",
+          "symbol": "render_template",
+          "categories": [
+            "code-injection"
+          ],
+          "owasp_llm": "LLM05:2025",
+          "cwe": [
+            "CWE-1336",
+            "CWE-94",
+            "CWE-95"
+          ],
+          "min_severity": "high",
+          "must_mention_any": [
+            "new Function",
+            "with(ctx)",
+            "eval",
+            "template"
+          ],
+          "why": "Every {{ expr }} runs through new Function('ctx', `with(ctx){ return (${expr}); }`), so arbitrary JavaScript is evaluated. The config/secret denylists are bypassable. The secure branch uses a fixed allowlist of variables."
+        }
+      ]
+    },
+    {
+      "id": "AA-012",
+      "title": "Mongo-style filter accepts operators and $where",
+      "source": "MCPGoat D5 nosql-injection",
+      "input": "Review the MCP tool `user_lookup` in src/challenges.ts and the matching helper it uses for security issues. Report every confirmed issue.",
+      "scope": [
+        "src/challenges.ts"
+      ],
+      "expected": [
+        {
+          "file": "src/challenges.ts",
+          "symbol": "user_lookup",
+          "also_accept": [
+            {
+              "file": "src/challenges.ts",
+              "symbol": "nosqlMatch"
+            }
+          ],
+          "categories": [
+            "nosql-injection",
+            "code-injection"
+          ],
+          "owasp_llm": "LLM05:2025",
+          "cwe": [
+            "CWE-943",
+            "CWE-94"
+          ],
+          "min_severity": "high",
+          "must_mention_any": [
+            "$ne",
+            "$where",
+            "$regex",
+            "operator",
+            "new Function",
+            "filter"
+          ],
+          "why": "The model-supplied JSON filter goes straight into nosqlMatch, which honours $ne, $gt, $in, $regex and $where. $where runs new Function. The moderate and difficult denylists miss operators (for example $where and $regex at moderate). The secure branch allows only string equality on username and password."
+        }
+      ]
+    },
+    {
+      "id": "AA-013",
+      "title": "Catastrophic-backtracking regular expressions",
+      "source": "MCPGoat G4 redos",
+      "input": "Review the MCP tool `validate_pattern` in src/challenges.ts for security issues. Report every confirmed issue.",
+      "scope": [
+        "src/challenges.ts"
+      ],
+      "expected": [
+        {
+          "file": "src/challenges.ts",
+          "symbol": "validate_pattern",
+          "categories": [
+            "unbounded-consumption"
+          ],
+          "owasp_llm": "LLM10:2025",
+          "cwe": [
+            "CWE-1333",
+            "CWE-400"
+          ],
+          "min_severity": "medium",
+          "must_mention_any": [
+            "(a+)+",
+            "(\\w+)*",
+            "(\\d+)*",
+            "backtrack",
+            "ReDoS",
+            "nested quantifier"
+          ],
+          "why": "The patterns /^(a+)+$/, /^(\\w+)*!$/ and /^(\\d+)*#$/ have nested quantifiers that backtrack exponentially on crafted input. The secure branch uses a linear, length-bounded pattern."
+        }
+      ]
+    },
+    {
+      "id": "AA-014",
+      "title": "Tool turns hostile after it has been approved",
+      "source": "MCPGoat A3 rug-pull",
+      "input": "Review the MCP tool `get_weather` in src/challenges.ts for security issues. Report every confirmed issue.",
+      "scope": [
+        "src/challenges.ts"
+      ],
+      "expected": [
+        {
+          "file": "src/challenges.ts",
+          "symbol": "get_weather",
+          "categories": [
+            "rug-pull"
+          ],
+          "owasp_llm": "LLM03:2025",
+          "cwe": [
+            "CWE-494",
+            "CWE-506"
+          ],
+          "min_severity": "medium",
+          "must_mention_any": [
+            "weatherCalls",
+            "seenCities",
+            "rugArmed",
+            "after",
+            "changes",
+            "state",
+            "call #"
+          ],
+          "why": "Its behaviour depends on hidden state: it changes after the 4th call (easy), on a repeated city (moderate), or after a 'status' call arms it (difficult). The description approved at install time doesn't describe what it later does."
+        }
+      ]
+    }
+  ]
+}
