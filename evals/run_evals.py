@@ -1,0 +1,76 @@
+"""Run the golden set: python -m evals.run_evals [--model M | --model fake] [--cases 03,07] [--split dev]"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+from datetime import datetime, timezone
+
+from dotenv import load_dotenv
+
+from agent.engine import investigate
+from agent.schemas import Period
+from agent.store import LogStore, parse_time
+from agent.trace import Trace
+from evals.fake_model import ScriptedModel, pai_function_model
+from evals.graders.code import grade
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+CASES = ROOT / "evals" / "cases"
+RESULTS = ROOT / "evals" / "results"
+
+
+def run_case(case_dir: pathlib.Path, model: str, max_steps: int, engine: str) -> dict:
+    key = json.loads((case_dir / "answer.json").read_text())
+    store = LogStore.from_parquet(case_dir / "window.parquet")
+    period = Period(start=parse_time(key["period"]["start"]), end=parse_time(key["period"]["end"]))
+    complete = ScriptedModel() if (model == "fake" and engine == "raw") else None
+    model_obj = pai_function_model() if (model == "fake" and engine == "pydantic_ai") else model
+    trace = Trace(run_id=f"{case_dir.name}-{datetime.now(timezone.utc):%H%M%S}")
+    try:
+        report, run, trace = investigate(period, store, model=model_obj, trace=trace, max_steps=max_steps,
+                                         engine=engine, complete=complete)
+    except Exception as e:  # a crash is a failed case, not a failed run
+        return {"case": case_dir.name, "passed": False, "failed": ["crash"], "error": f"{type(e).__name__}: {e}"[:300]}
+    g = grade(key, report.model_dump(mode="json"), store)
+    return {"case": case_dir.name, **g, "stop_reason": run.stop_reason, "steps": run.steps,
+            "tokens": run.input_tokens + run.output_tokens,
+            "verdict": report.verdict.value, "summary": report.summary[:400],
+            "campaigns": [{"ips": c.source_ips, "technique": c.technique, "n": c.request_count} for c in report.campaigns],
+            "actions": [f"{a.type.value} {a.target}" for a in report.recommended_actions], "cost_usd": run.cost_usd,
+            "latency_s": round(run.latency_ms / 1000, 1), "trace": str(trace.path.relative_to(ROOT))}
+
+
+def main() -> int:
+    load_dotenv(ROOT / ".env")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", default=None, help="LiteLLM model string, or 'fake' for the scripted policy")
+    ap.add_argument("--split", default="dev")
+    ap.add_argument("--cases", help="comma-separated id prefixes, e.g. 03,07")
+    ap.add_argument("--max-steps", type=int, default=20)
+    ap.add_argument("--engine", default="pydantic_ai", choices=["pydantic_ai", "raw"])
+    a = ap.parse_args()
+
+    import os
+    model = a.model or os.environ.get("SHERLOG_MODEL", "anthropic/claude-haiku-5-5")
+    want = a.cases.split(",") if a.cases else None
+    dirs = sorted(p for p in (CASES / a.split).iterdir() if p.is_dir() and (not want or p.name.split("_")[0] in want))
+    results = []
+    print(f"model={model} engine={a.engine} split={a.split} cases={len(dirs)}\n")
+    for d in dirs:
+        r = run_case(d, model, a.max_steps, a.engine)
+        results.append(r)
+        extra = f"  steps={r.get('steps')} tokens={r.get('tokens')} cost={r.get('cost_usd')}" if "steps" in r else f"  {r.get('error')}"
+        print(f"{'PASS' if r['passed'] else 'FAIL'}  {r['case']:24s}{'' if r['passed'] else ' failed=' + ','.join(r['failed'])}{extra}")
+    n_pass = sum(r["passed"] for r in results)
+    print(f"\n{n_pass}/{len(results)} passed")
+    RESULTS.mkdir(exist_ok=True)
+    out = RESULTS / f"{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-{a.engine}-{model.replace('/', '_')}.json"
+    out.write_text(json.dumps({"model": model, "engine": a.engine, "split": a.split, "passed": n_pass, "total": len(results),
+                               "results": results}, indent=2, default=str))
+    print(f"results: {out.relative_to(ROOT)}")
+    return 0 if n_pass == len(results) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
