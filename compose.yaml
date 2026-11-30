@@ -1,0 +1,76 @@
+# Everything in containers. Use the Makefile:
+#   make up           app at http://localhost:8080, Temporal UI at :8233
+#   make up-tracing   same, plus Jaeger at http://localhost:16686
+#   make down
+
+name: utility-driven-rag-agent
+
+# Shared by `api` and `worker`: one image, two commands.
+x-backend: &backend
+  build: ./backend
+  # Keys and LLM_MODEL come from .env. The file is optional.
+  env_file:
+    - path: .env
+      required: false
+  # These win over .env, which holds the values for running without Docker.
+  environment:
+    API_HOST: 0.0.0.0
+    TEMPORAL_ADDRESS: temporal:7233
+    # Ollama runs on the host, not in a container.
+    OLLAMA_BASE_URL: http://host.docker.internal:11434/v1
+    # Empty unless started with `make up-tracing`.
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${COMPOSE_TRACES_ENDPOINT:-}
+  extra_hosts:
+    - host.docker.internal:host-gateway
+  depends_on:
+    temporal:
+      condition: service_healthy
+
+services:
+  # Temporal dev server: single binary, workflows kept in memory.
+  # To keep them across restarts, add `--db-filename /data/temporal.db`
+  # and mount a volume at /data.
+  temporal:
+    image: temporalio/temporal
+    command: ["server", "start-dev", "--ip", "0.0.0.0"]
+    ports:
+      - "7233:7233" # gRPC
+      - "8233:8233" # Web UI
+    healthcheck:
+      test:
+        - CMD
+        - temporal
+        - operator
+        - cluster
+        - health
+        - --address
+        - 127.0.0.1:7233
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    <<: *backend
+    command: ["api"]
+    ports:
+      - "8000:8000"
+
+  worker:
+    <<: *backend
+    command: ["worker"]
+
+  # nginx: serves the built frontend and forwards /api to `api`.
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+
+  # Local trace viewer, no account needed. Only with `make up-tracing`.
+  jaeger:
+    profiles: ["tracing"]
+    image: jaegertracing/all-in-one
+    ports:
+      - "16686:16686" # Web UI
+      - "4318:4318" # OTLP over HTTP

@@ -1,0 +1,173 @@
+[project]
+name = "utility-driven-rag-agent"
+version = "0.1.0"
+description = "Utility-driven RAG agent: FastAPI, Pydantic AI and Temporal backend."
+authors = [
+    { name = "ragul-kachiappan-techjays", email = "ragul.kachiappan@techjays.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.165.1",
+    "logfire[fastapi,httpx]>=6.1.0",
+    "pydantic>=2.14.4",
+    "pydantic-ai-slim[logfire,openai,temporal]>=2.78.0",
+    "pydantic-settings>=2.16.4",
+    "python-dotenv>=1.2.4",
+    "temporalio>=1.37.0",
+    "uvicorn>=0.55.0",
+]
+
+[project.scripts]
+api = "utility_driven_rag_agent.api:main"
+worker = "utility_driven_rag_agent.worker:main"
+
+[build-system]
+requires = ["uv_build>=0.13.12,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "import-linter>=2.17",
+    "pyright>=1.1.414",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+]
+
+# --- Google Python Style Guide (ruff) ---------------------------------------
+[tool.ruff]
+line-length = 80
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = [
+    "E",      # pycodestyle errors (includes the 80 column limit)
+    "W",      # pycodestyle warnings
+    "F",      # pyflakes
+    "I",      # import ordering
+    "N",      # naming
+    "D",      # docstrings
+    "UP",     # modern syntax
+    "B",      # likely bugs
+    "TID252", # no relative imports
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+force-single-line = true
+force-sort-within-sections = true
+order-by-type = false
+single-line-exclusions = ["typing", "collections.abc", "typing_extensions"]
+known-first-party = ["utility_driven_rag_agent"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.per-file-ignores]
+# Test names say what is checked, so tests need no docstrings.
+"tests/**" = ["D"]
+
+# --- Types (pyright) ---------------------------------------------------------
+# Strict where the code is ours and pure. Standard on Temporal and FastAPI
+# facing code, where strict mode fights the libraries.
+[tool.pyright]
+include = ["src", "tests", "scripts"]
+pythonVersion = "3.14"
+venvPath = "."
+venv = ".venv"
+typeCheckingMode = "standard"
+strict = [
+    "src/utility_driven_rag_agent/shared",
+    "src/utility_driven_rag_agent/*/domain",
+    "src/utility_driven_rag_agent/*/application",
+]
+
+# --- Layering (import-linter) ------------------------------------------------
+# Run from backend/: uv run lint-imports
+[tool.importlinter]
+root_package = "utility_driven_rag_agent"
+include_external_packages = true
+
+# When you add a bounded context, name it in the three lists marked
+# "every context". tests/architecture fails until you do. With a second
+# context, also add an `independence` contract between the contexts.
+[[tool.importlinter.contracts]]
+id = "layers"
+name = "Context layers: interface | infrastructure > application > domain"
+type = "layers"
+layers = ["interface | infrastructure", "application", "domain"]
+# Every context.
+containers = [
+    "utility_driven_rag_agent.system",
+    "utility_driven_rag_agent.gathering",
+]
+# A context may hold nothing but these four layers.
+exhaustive = true
+
+[[tool.importlinter.contracts]]
+id = "pure-core"
+name = "Pure core: no frameworks or plumbing in shared, domain, application"
+type = "forbidden"
+source_modules = [
+    "utility_driven_rag_agent.shared",
+    "utility_driven_rag_agent.*.domain",
+    "utility_driven_rag_agent.*.application",
+]
+forbidden_modules = [
+    "fastapi",
+    "temporalio",
+    "pydantic_ai",
+    "logfire",
+    "utility_driven_rag_agent.runtime",
+]
+
+[[tool.importlinter.contracts]]
+id = "no-context-imports"
+name = "shared and runtime do not import contexts"
+type = "forbidden"
+source_modules = [
+    "utility_driven_rag_agent.shared",
+    "utility_driven_rag_agent.runtime",
+]
+# Every context.
+forbidden_modules = [
+    "utility_driven_rag_agent.system",
+    "utility_driven_rag_agent.gathering",
+]
+
+[[tool.importlinter.contracts]]
+id = "composition-roots"
+name = "Only api.py, worker.py and agent_cli.py wire things together"
+type = "forbidden"
+source_modules = [
+    "utility_driven_rag_agent.shared",
+    "utility_driven_rag_agent.runtime",
+    # Every context.
+    "utility_driven_rag_agent.system",
+    "utility_driven_rag_agent.gathering",
+]
+forbidden_modules = [
+    "utility_driven_rag_agent.api",
+    "utility_driven_rag_agent.worker",
+    "utility_driven_rag_agent.agent_cli",
+]
+
+[[tool.importlinter.contracts]]
+id = "independent-contexts"
+name = "Contexts do not import each other"
+type = "independence"
+# Every context.
+modules = [
+    "utility_driven_rag_agent.system",
+    "utility_driven_rag_agent.gathering",
+]
+
+# --- Tests (pytest) ----------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--import-mode=importlib", "--strict-markers"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
