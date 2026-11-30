@@ -1,0 +1,53 @@
+# Smoke tests in GitHub Actions (template). Claude copies this file to .github/workflows/smoke.yml when you are ready,
+# and changes working-directory if the tests are not at the repository's top folder.
+#
+# Secrets: the values live in the repository's secret store (Settings → Secrets and variables → Actions), never in
+# this file. This file only names them. If you cannot add secrets, ask the person who owns CI, and name them in your CI plan.
+# The test environment must be reachable from GitHub. If it needs a VPN, CI cannot reach it: stay at CI level 1 (plan).
+name: Smoke tests
+
+on:
+  workflow_dispatch: {}          # run it by hand from the Actions tab
+  push:
+    branches: [qa/smoke-tests]      # the branch with your smoke tests (agreed with your dev lead)
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Non-blocking at first: a red run does not stop anyone's work while the team gets to know the tests.
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: .     # change to the smoke test folder, for example smoke-tests
+    env:
+      BASE_URL: ${{ secrets.BASE_URL }}
+      TEST_USER: ${{ secrets.TEST_USER }}
+      TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
+      TEST_TOTP_SECRET: ${{ secrets.TEST_TOTP_SECRET }}
+      CAPTCHA_TEST_KEY: ${{ secrets.CAPTCHA_TEST_KEY }}
+      # Only if your tests use a second role (*.role2.spec.ts):
+      TEST_USER_2: ${{ secrets.TEST_USER_2 }}
+      TEST_PASSWORD_2: ${{ secrets.TEST_PASSWORD_2 }}
+      TEST_TOTP_SECRET_2: ${{ secrets.TEST_TOTP_SECRET_2 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install
+        run: npm ci   # needs package-lock.json committed next to package.json (npm install writes it; commit it with the tests)
+      - name: Check for secrets in the files
+        run: npm run check-secrets
+      - name: Install the browser
+        run: npx playwright install --with-deps chromium
+      - name: Run the smoke tests
+        run: npx playwright test
+      # Only the JSON result is kept. Traces and the HTML report can hold session data, so they are never uploaded.
+      - name: Keep the result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-results
+          path: last-run/results.json   # put the smoke test folder in front, for example smoke-tests/last-run/results.json
+          retention-days: 7

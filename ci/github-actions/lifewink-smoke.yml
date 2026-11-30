@@ -1,0 +1,77 @@
+# LifeWink smoke tests in GitHub Actions (QA repository). Dev only.
+# Made from ci/github-actions/smoke.yml on 4 Dec 2026. When the DM agrees, copy this file to
+# .github/workflows/lifewink-smoke.yml at the top of the QA repository.
+#
+# Values live only in the repository's store (Settings > Secrets and variables > Actions). This file only names them.
+# Secrets:   TEST_USER, TEST_PASSWORD, TEST_USER_2, TEST_PASSWORD_2, COGNITO_CLIENT_ID
+# Variable:  BASE_URL (the Dev web app address; not a secret, but the UI tests need it)
+#
+# Evidence: no traces and no video in CI (playwright.config.ts turns them off when CI is set). Only the HTML report
+# (with failure screenshots) and last-run/results.json are uploaded as the run's artifact.
+name: LifeWink smoke (Dev)
+
+on:
+  # Started by hand from the Actions tab, after the developers post a Dev deploy in the team channel.
+  workflow_dispatch: {}
+  push:
+    branches: ['QA/Bootcamp']          # CHANGE HERE when the DM confirms the branch
+
+# Shared Dev data: never two runs at once, and a waiting run is not cancelled.
+concurrency:
+  group: lifewink-dev-smoke
+  cancel-in-progress: false
+
+env:
+  SMOKE_DIR: bootcamp/smoke-tests       # CHANGE HERE when the DM confirms the folder
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Non-blocking at first: a red run does not stop anyone's work. The dev lead approves before it ever blocks a deploy.
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: ${{ env.SMOKE_DIR }}
+    env:
+      BASE_URL: ${{ vars.BASE_URL }}
+      TEST_USER: ${{ secrets.TEST_USER }}
+      TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
+      TEST_USER_2: ${{ secrets.TEST_USER_2 }}
+      TEST_PASSWORD_2: ${{ secrets.TEST_PASSWORD_2 }}
+      COGNITO_CLIENT_ID: ${{ secrets.COGNITO_CLIENT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ${{ env.SMOKE_DIR }}/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Check for secrets in the files
+        run: npm run check-secrets
+
+      - name: Install the browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Run the smoke tests
+        run: npx playwright test
+
+      # Safety net for the evidence rule: the report must hold no trace or video files before it is uploaded.
+      - name: Remove any trace or video files from the report
+        if: always()
+        run: find playwright-report -type f \( -name '*.zip' -o -name '*.webm' \) -print -delete || true
+
+      - name: Keep the report and the result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-report-${{ github.run_id }}
+          path: |
+            ${{ env.SMOKE_DIR }}/playwright-report
+            ${{ env.SMOKE_DIR }}/last-run/results.json
+          retention-days: 14

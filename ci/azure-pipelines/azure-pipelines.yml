@@ -1,0 +1,56 @@
+# Smoke tests in Azure Pipelines (template). Claude copies this file into the repository (for example
+# pipelines/smoke-tests.yml) when you are ready, and sets smokeDir if the tests are not at the top folder.
+#
+# Secrets: the values live in the pipeline's secret variables, or a variable group with the values marked secret
+# (Pipelines → Library), never in this file. Secret variables are not passed to scripts by themselves: the env: block
+# below maps each one by name. If you cannot add them, ask the person who owns CI, and name them in your CI plan.
+# The test environment must be reachable from the agent. If it needs a VPN, stay at CI level 1 (plan).
+trigger:
+  branches:
+    include: [qa/smoke-tests]   # the branch with your smoke tests (agreed with your dev lead)
+pr: none
+
+variables:
+  smokeDir: '.'                 # change to the smoke test folder, for example smoke-tests
+  # - group: smoke-tests-secrets  # if your team keeps the values in a variable group
+
+pool:
+  vmImage: ubuntu-latest
+
+jobs:
+  - job: smoke
+    timeoutInMinutes: 15
+    # Non-blocking at first: a red run does not stop anyone's work while the team gets to know the tests.
+    continueOnError: true
+    steps:
+      - task: NodeTool@0
+        inputs:
+          versionSpec: '22.x'
+      - script: npm ci            # needs package-lock.json committed next to package.json
+        workingDirectory: $(smokeDir)
+        displayName: Install
+      - script: npm run check-secrets
+        workingDirectory: $(smokeDir)
+        displayName: Check for secrets in the files
+      - script: npx playwright install --with-deps chromium
+        workingDirectory: $(smokeDir)
+        displayName: Install the browser
+      - script: npx playwright test
+        workingDirectory: $(smokeDir)
+        displayName: Run the smoke tests
+        env:
+          BASE_URL: $(BASE_URL)
+          TEST_USER: $(TEST_USER)
+          TEST_PASSWORD: $(TEST_PASSWORD)
+          TEST_TOTP_SECRET: $(TEST_TOTP_SECRET)
+          CAPTCHA_TEST_KEY: $(CAPTCHA_TEST_KEY)
+          # Only if your tests use a second role (*.role2.spec.ts):
+          TEST_USER_2: $(TEST_USER_2)
+          TEST_PASSWORD_2: $(TEST_PASSWORD_2)
+          TEST_TOTP_SECRET_2: $(TEST_TOTP_SECRET_2)
+      # Only the JSON result is kept. Traces and the HTML report can hold session data, so they are never published.
+      - task: PublishPipelineArtifact@1
+        condition: always()
+        inputs:
+          targetPath: $(smokeDir)/last-run/results.json
+          artifact: smoke-results
