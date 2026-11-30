@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lead Qualifier Bench</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#f6f5f2; --panel:#ffffff; --panel2:#faf9f7; --ink:#1d1d1f; --ink2:#5b5b63; --ink3:#8d8d96;
+  --line:#e6e4df; --accent:#4f46e5; --accent-soft:#eef0ff;
+  --hot:#dc4a26; --warm:#d99a0b; --cold:#2f7bd8; --dq:#7c7c86;
+  --pass:#13915f; --pass-soft:#e3f5ec; --fail:#cf3b3b; --fail-soft:#fbe9e9;
+  --a-pipeline:#7c7c86; --a-openai:#4f46e5; --a-adk:#0f9d8a; --a-deep:#c2410c; --a-raw:#a16207;
+  --shadow:0 1px 2px rgba(0,0,0,.04),0 4px 16px rgba(0,0,0,.04);
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --bg:#111114; --panel:#1a1a1f; --panel2:#202026; --ink:#ececf1; --ink2:#a6a6b0; --ink3:#73737e;
+  --line:#2c2c34; --accent:#8b85ff; --accent-soft:#25244a;
+  --hot:#ff7a52; --warm:#f2b632; --cold:#5ea2ff; --dq:#9a9aa6;
+  --pass:#3ccf8e; --pass-soft:#163327; --fail:#ff6b6b; --fail-soft:#3a1d1f;
+  --a-pipeline:#9a9aa6; --a-openai:#8b85ff; --a-adk:#2dd4bf; --a-deep:#fb923c; --a-raw:#facc15;
+  --shadow:none;
+}}
+:root[data-theme="dark"]{
+  --bg:#111114; --panel:#1a1a1f; --panel2:#202026; --ink:#ececf1; --ink2:#a6a6b0; --ink3:#73737e;
+  --line:#2c2c34; --accent:#8b85ff; --accent-soft:#25244a;
+  --hot:#ff7a52; --warm:#f2b632; --cold:#5ea2ff; --dq:#9a9aa6;
+  --pass:#3ccf8e; --pass-soft:#163327; --fail:#ff6b6b; --fail-soft:#3a1d1f;
+  --a-pipeline:#9a9aa6; --a-openai:#8b85ff; --a-adk:#2dd4bf; --a-deep:#fb923c; --a-raw:#facc15;
+  --shadow:none;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,system-ui,sans-serif}
+.mono{font-family:"JetBrains Mono",ui-monospace,monospace}
+button{font:inherit;color:inherit;cursor:pointer}
+header{display:flex;align-items:center;gap:16px;padding:14px 24px;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:5}
+header h1{font-size:16px;margin:0;font-weight:650;letter-spacing:-.01em}
+header .sub{color:var(--ink3);font-size:13px}
+header .right{margin-left:auto;display:flex;gap:10px;align-items:center}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);font-size:12px;color:var(--ink2);background:var(--panel2)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ink3)}
+.dot.up{background:var(--pass)} .dot.down{background:var(--fail)}
+.iconbtn{border:1px solid var(--line);background:var(--panel2);border-radius:8px;padding:4px 9px;font-size:12px}
+.layout{display:grid;grid-template-columns:330px 1fr;min-height:calc(100vh - 57px)}
+aside{border-right:1px solid var(--line);background:var(--panel);padding:18px 16px;position:sticky;top:57px;height:calc(100vh - 57px);overflow:auto}
+.seg{display:grid;grid-template-columns:repeat(3,1fr);background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:3px;gap:3px}
+.seg button{border:0;background:transparent;border-radius:7px;padding:7px 0;font-weight:550;color:var(--ink2)}
+.seg button.on{background:var(--panel);color:var(--ink);box-shadow:var(--shadow);outline:1px solid var(--line)}
+.levelnote{color:var(--ink3);font-size:12px;margin:10px 2px 14px}
+.search{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--ink);font:inherit;margin-bottom:10px}
+.case{display:block;width:100%;text-align:left;border:1px solid transparent;background:transparent;border-radius:10px;padding:9px 10px;margin-bottom:2px}
+.case:hover{background:var(--panel2)}
+.case.on{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 30%,transparent)}
+.case .top{display:flex;gap:8px;align-items:center}
+.case .id{font-weight:600;font-size:12.5px}
+.case .em{color:var(--ink3);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
+.case .done{margin-left:auto;display:flex;gap:3px}
+.case .done i{width:7px;height:7px;border-radius:50%;display:block}
+.tag{font-size:11px;padding:1px 7px;border-radius:999px;background:var(--panel2);border:1px solid var(--line);color:var(--ink2);white-space:nowrap}
+main{padding:22px 28px 60px;min-width:0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow)}
+.lead{padding:18px 20px}
+.lead .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.lead h2{margin:0;font-size:15px;font-weight:650}
+.lead .from{color:var(--ink2);font-size:13px}
+.msg{white-space:pre-wrap;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin:12px 0;font-size:13.5px;max-height:220px;overflow:auto}
+.exp{display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12.5px;color:var(--ink2)}
+.exp b{color:var(--ink);font-weight:600}
+.agents{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0 22px}
+.abtn{display:flex;align-items:center;gap:10px;border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:9px 14px;box-shadow:var(--shadow);min-width:150px;transition:transform .08s}
+.abtn:hover{transform:translateY(-1px);border-color:var(--c)}
+.abtn:disabled{opacity:.75;cursor:progress;transform:none}
+.abtn .sw{width:10px;height:10px;border-radius:3px;background:var(--c)}
+.abtn .nm{font-weight:600;font-size:13px;line-height:1.2;text-align:left}
+.abtn .ds{font-size:11.5px;color:var(--ink3);text-align:left}
+.abtn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.abtn.primary .ds{color:color-mix(in srgb,var(--bg) 65%,transparent)}
+.spin{width:13px;height:13px;border:2px solid var(--line);border-top-color:var(--c,var(--accent));border-radius:50%;animation:sp .8s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.empty{color:var(--ink3);text-align:center;padding:50px 20px;border:1px dashed var(--line);border-radius:14px}
+h3.sec{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink3);margin:22px 0 10px;font-weight:600}
+.compare{padding:16px 18px;overflow-x:auto}
+.cmp{display:grid;grid-template-columns:150px 1.4fr 1fr 1fr 70px;gap:10px 16px;align-items:center;min-width:620px;font-size:12.5px}
+.cmp .h{color:var(--ink3);font-size:11.5px;text-transform:uppercase;letter-spacing:.05em}
+.bar{position:relative;height:20px;background:var(--panel2);border-radius:6px;overflow:visible}
+.bar .f{position:absolute;inset:0 auto 0 0;border-radius:6px;opacity:.85}
+.bar .v{position:absolute;right:4px;top:2px;line-height:16px;font-size:11.5px;color:var(--ink2);background:var(--panel);padding:0 6px;border-radius:4px;z-index:1}
+.bar .mk{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--ink);border-radius:1px}
+.badge{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:650;padding:2px 9px;border-radius:999px;letter-spacing:.02em}
+.badge.pass{background:var(--pass-soft);color:var(--pass)} .badge.fail{background:var(--fail-soft);color:var(--fail)}
+.tier{font-weight:650;text-transform:uppercase;font-size:11px;letter-spacing:.06em;padding:2px 8px;border-radius:6px;color:#fff}
+.tier.hot{background:var(--hot)} .tier.warm{background:var(--warm)} .tier.cold{background:var(--cold)} .tier.disqualified{background:var(--dq)} .tier.none{background:var(--ink3)}
+.results{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px}
+.res{padding:0;overflow:hidden;border-top:3px solid var(--c)}
+.res .hd{display:flex;align-items:center;gap:10px;padding:14px 16px 6px}
+.res .hd .nm{font-weight:650}
+.res .hd .r{margin-left:auto;display:flex;gap:6px;align-items:center}
+.res .body{padding:6px 16px 16px}
+.top2{display:grid;grid-template-columns:118px 1fr;gap:16px;align-items:center}
+.ring text{font-family:Inter,sans-serif}
+.bd{display:grid;gap:7px}
+.bd .l{display:flex;justify-content:space-between;font-size:11.5px;color:var(--ink2)}
+.bd .bar{height:8px}
+.bd .bar .mk{top:-3px;bottom:-3px}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:12.5px;margin-top:14px}
+.facts dt{color:var(--ink3)} .facts dd{margin:0;display:flex;gap:6px;align-items:baseline;min-width:0;overflow-wrap:anywhere}
+.ok{color:var(--pass);font-weight:700} .no{color:var(--fail);font-weight:700}
+.chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:12px}
+.chip{font-size:11px;padding:2px 8px;border-radius:6px;border:1px solid var(--line)}
+.chip.t{background:var(--pass-soft);color:var(--pass);border-color:transparent}
+.chip.f{background:var(--fail-soft);color:var(--fail);border-color:transparent}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:14px}
+.stat{background:var(--panel2);border-radius:9px;padding:7px 9px}
+.stat .k{font-size:10.5px;color:var(--ink3);text-transform:uppercase;letter-spacing:.05em}
+.stat .v{font-weight:650;font-size:14px}
+.wf{margin-top:14px}
+.wf .row{display:grid;grid-template-columns:132px 1fr 52px;gap:8px;align-items:center;font-size:11.5px;padding:2px 0;cursor:pointer;border-radius:5px}
+.wf .row:hover{background:var(--panel2)}
+.wf .lb{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink2)}
+.wf .lb.m{color:var(--ink);font-weight:600}
+.wf .tr{position:relative;height:12px;background:var(--panel2);border-radius:4px}
+.wf .sg{position:absolute;top:0;bottom:0;border-radius:4px;min-width:3px}
+.wf .ms{color:var(--ink3);text-align:right}
+.wf .det{grid-column:1/-1;background:var(--panel2);border-radius:8px;padding:8px 10px;font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;cursor:auto}
+details{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+summary{cursor:pointer;font-size:12.5px;font-weight:600;color:var(--ink2)}
+.draft{white-space:pre-wrap;font-size:12.5px;background:var(--panel2);border-radius:10px;padding:12px;margin-top:8px}
+ul.rs{margin:8px 0 0;padding-left:18px;font-size:12.5px;color:var(--ink2)} ul.rs li{margin:3px 0}
+.err{color:var(--fail);background:var(--fail-soft);border-radius:10px;padding:10px 12px;font-size:12.5px;white-space:pre-wrap}
+.running{display:flex;align-items:center;gap:10px;padding:26px 16px;color:var(--ink2);font-size:13px}
+.warnbar{background:var(--fail-soft);color:var(--fail);padding:9px 24px;font-size:12.5px;display:none}
+@media (max-width:860px){
+  .layout{grid-template-columns:1fr}
+  aside{position:static;height:auto;max-height:320px;border-right:0;border-bottom:1px solid var(--line)}
+  main{padding:16px}
+  header{padding:12px 16px;flex-wrap:wrap}
+  .results{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Lead Qualifier Bench</h1>
+    <div class="sub">Larkfield Digital · one lead, five builds, same tools and scoring code</div>
+  </div>
+  <div class="right">
+    <span class="pill" id="model">model …</span>
+    <span class="pill"><span class="dot" id="gwdot"></span><span id="gw">gateway …</span></span>
+    <button class="iconbtn" id="theme" title="Toggle theme">◐</button>
+  </div>
+</header>
+<div class="warnbar" id="warn">The subAPI gateway is not reachable, so runs will fail. Start it: <span class="mono">cd ../subAPI && npm start</span> (Node 22+).</div>
+<div class="layout">
+  <aside>
+    <div class="seg" id="levels"></div>
+    <div class="levelnote" id="levelnote"></div>
+    <input class="search" id="search" placeholder="Filter by id, type or email">
+    <div id="cases"></div>
+  </aside>
+  <main id="main"><div class="empty">Loading leads…</div></main>
+</div>
+
+<script>
+const AGENT_INFO = {
+  pipeline:{name:"Fixed pipeline", desc:"no loop · fixed steps"},
+  openai:{name:"OpenAI Agents SDK", desc:"chosen build"},
+  adk:{name:"Google ADK", desc:"LlmAgent via LiteLLM"},
+  deep:{name:"Deep Agents", desc:"LangGraph · planner"},
+  raw:{name:"Raw loop", desc:"no framework"},
+};
+const ORDER = ["pipeline","openai","adk","deep","raw"];
+const RUN_ALL = ["pipeline","openai","adk","deep"];  // 4 = the gateway's concurrency limit (SUBAPI_MAX_CONCURRENCY)
+const RUBRIC = [["intent",30],["service_fit",25],["relationship",20],["authority",15],["ability_to_pay",10]];
+const S = {level:"basic", cases:[], sel:null, results:{}, running:{}, filter:"", meta:null};
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const key = (lvl,id) => lvl+":"+id;
+const cvar = a => `var(--a-${a})`;
+
+// theme
+(function(){ try{const t=localStorage.getItem("lqb-theme"); if(t) document.documentElement.dataset.theme=t;}catch(e){} })();
+$("#theme").onclick = () => {
+  const cur = document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  const nx = cur === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = nx;
+  try{localStorage.setItem("lqb-theme", nx);}catch(e){}
+};
+
+async function boot(){
+  const m = await (await fetch("/api/meta")).json();
+  S.meta = m;
+  $("#model").textContent = m.model + " · " + m.backend;
+  $("#gwdot").className = "dot " + (m.gateway_up ? "up" : "down");
+  $("#gw").textContent = m.gateway_up ? "gateway up" : "gateway down";
+  $("#warn").style.display = m.gateway_up ? "none" : "block";
+  $("#levels").innerHTML = Object.entries(m.levels).map(([k,v]) =>
+    `<button data-l="${k}" class="${k===S.level?"on":""}">${esc(v.label)}</button>`).join("");
+  $("#levels").onclick = e => { const b = e.target.closest("button"); if(b) loadLevel(b.dataset.l); };
+  $("#search").oninput = e => { S.filter = e.target.value.toLowerCase(); renderCases(); };
+  loadLevel(S.level);
+}
+
+async function loadLevel(lvl){
+  S.level = lvl;
+  document.querySelectorAll("#levels button").forEach(b => b.classList.toggle("on", b.dataset.l===lvl));
+  $("#levelnote").textContent = S.meta.levels[lvl].note;
+  $("#cases").innerHTML = `<div class="running"><div class="spin"></div>Loading…</div>`;
+  const d = await (await fetch("/api/cases?level="+lvl)).json();
+  S.cases = d.cases;
+  S.sel = S.cases[0]?.id || null;
+  renderCases(); renderMain();
+}
+
+function renderCases(){
+  const f = S.filter;
+  const list = S.cases.filter(c => !f || (c.id+" "+c.type+" "+c.email).toLowerCase().includes(f));
+  $("#cases").innerHTML = list.map(c => {
+    const r = S.results[key(S.level,c.id)] || {};
+    const dots = ORDER.filter(a => r[a]?.data).map(a =>
+      `<i title="${AGENT_INFO[a].name}: ${r[a].data.passed?"pass":"fail"}" style="background:${r[a].data.passed?"var(--pass)":"var(--fail)"}"></i>`).join("");
+    return `<button class="case ${c.id===S.sel?"on":""}" data-id="${esc(c.id)}">
+      <div class="top"><span class="id mono">${esc(c.id)}</span><span class="tag">${esc(c.type.replace(/_/g," "))}</span><span class="done">${dots}</span></div>
+      <div class="em">${esc(c.email)}</div></button>`;
+  }).join("") || `<div class="levelnote">No leads match.</div>`;
+  $("#cases").onclick = e => { const b = e.target.closest(".case"); if(b){ S.sel = b.dataset.id; renderCases(); renderMain(); } };
+}
+
+function expTier(e){ return (e.tiers||[]).join(" / ") || "—"; }
+
+function renderMain(){
+  const c = S.cases.find(x => x.id===S.sel);
+  if(!c){ $("#main").innerHTML = `<div class="empty">No lead selected.</div>`; return; }
+  const k = key(S.level,c.id), res = S.results[k] || {};
+  const e = c.expected;
+  const anyRunning = ORDER.some(a => S.running[k+":"+a]);
+  $("#main").innerHTML = `
+    <div class="card lead">
+      <div class="row"><h2 class="mono">${esc(c.id)}</h2><span class="tag">${esc(c.type.replace(/_/g," "))}</span>${c.hard?'<span class="tag">hard</span>':""}</div>
+      <div class="from">From <span class="mono">${esc(c.email)}</span></div>
+      <div class="msg">${esc(c.message)}</div>
+      <div class="exp">Expected:
+        <span>tier <b>${esc(expTier(e))}</b></span>·
+        <span>score <b>${e.score ?? "—"}</b></span>·
+        <span>contact <b class="mono">${esc(e.lead_id || "none")}</b></span>·
+        <span>rep <b class="mono">${esc(e.owner_id || "—")}</b></span>·
+        <span>email <b>${esc((e.email_types||[]).join(" / ") || "none")}</b></span>
+      </div>
+    </div>
+    <div class="agents">
+      <button class="abtn primary" id="runall" ${anyRunning?"disabled":""} style="--c:var(--accent)">
+        ${anyRunning?'<div class="spin"></div>':'<span>▶</span>'}<div><div class="nm">Run all four</div><div class="ds">pipeline · SDK · ADK · Deep Agents</div></div></button>
+      ${ORDER.map(a => { const run = S.running[k+":"+a]; return `
+        <button class="abtn" data-a="${a}" ${run?"disabled":""} style="--c:${cvar(a)}">
+          ${run?'<div class="spin"></div>':'<span class="sw"></span>'}
+          <div><div class="nm">${AGENT_INFO[a].name}</div><div class="ds">${run?'running <span class="el" data-t="'+run+'">0s</span>':AGENT_INFO[a].desc}</div></div></button>`; }).join("")}
+    </div>
+    ${renderCompare(c,res)}
+    ${ORDER.some(a => res[a] || S.running[k+":"+a]) ? `<h3 class="sec">Results</h3><div class="results">${ORDER.filter(a => res[a] || S.running[k+":"+a]).map(a => renderResult(a,res[a],c,S.running[k+":"+a])).join("")}</div>`
+      : `<div class="empty">Pick a build to run this lead. Each run takes 15–50 s, writes a trace to <span class="mono">traces/</span> and is graded with the eval checks.</div>`}
+  `;
+  $("#runall").onclick = () => RUN_ALL.forEach(a => run(c.id, a));
+  document.querySelectorAll(".abtn[data-a]").forEach(b => b.onclick = () => run(c.id, b.dataset.a));
+  document.querySelectorAll(".wf .row[data-i]").forEach(r => r.onclick = () => {
+    const nx = r.nextElementSibling;
+    if(nx && nx.classList.contains("det")) nx.style.display = nx.style.display==="none" ? "block" : "none";
+  });
+}
+
+function renderCompare(c,res){
+  const done = ORDER.filter(a => res[a]?.data && !res[a].data.error);
+  if(done.length < 2) return "";
+  const maxLat = Math.max(...done.map(a => res[a].data.trace.latency_ms||0), 1);
+  const maxCost = Math.max(...done.map(a => res[a].data.trace.cost_usd||0), 1e-6);
+  const exp = c.expected.score;
+  return `<h3 class="sec">Comparison</h3><div class="card compare"><div class="cmp">
+    <div class="h">Build</div><div class="h">Score (line = expected)</div><div class="h">Latency</div><div class="h">Cost (API-equiv.)</div><div class="h">Checks</div>
+    ${done.map(a => { const d = res[a].data, sc = d.result?.score ?? 0, tr = d.result?.tier || d.status; return `
+      <div style="display:flex;gap:8px;align-items:center"><span class="sw" style="width:10px;height:10px;border-radius:3px;background:${cvar(a)}"></span><b style="font-weight:600">${AGENT_INFO[a].name}</b></div>
+      <div class="bar"><div class="f" style="width:${sc}%;background:${cvar(a)}"></div>${exp!=null?`<div class="mk" style="left:${exp}%"></div>`:""}<div class="v">${sc} · ${esc(tr)}</div></div>
+      <div class="bar"><div class="f" style="width:${(d.trace.latency_ms/maxLat*100).toFixed(1)}%;background:${cvar(a)}"></div><div class="v">${(d.trace.latency_ms/1000).toFixed(1)} s</div></div>
+      <div class="bar"><div class="f" style="width:${(d.trace.cost_usd/maxCost*100).toFixed(1)}%;background:${cvar(a)}"></div><div class="v">$${(+d.trace.cost_usd).toFixed(3)}</div></div>
+      <div><span class="badge ${d.passed?"pass":"fail"}">${d.passed?"PASS":"FAIL"}</span></div>`; }).join("")}
+  </div></div>`;
+}
+
+function ring(score, tier, expScore){
+  const r = 46, C = 2*Math.PI*r, v = Math.max(0, Math.min(100, score||0));
+  const col = {hot:"var(--hot)",warm:"var(--warm)",cold:"var(--cold)",disqualified:"var(--dq)"}[tier] || "var(--ink3)";
+  const mk = expScore!=null ? (() => { const ang = (expScore/100)*2*Math.PI - Math.PI/2;
+    const x1 = 59+(r-9)*Math.cos(ang), y1 = 59+(r-9)*Math.sin(ang), x2 = 59+(r+9)*Math.cos(ang), y2 = 59+(r+9)*Math.sin(ang);
+    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>`; })() : "";
+  return `<svg class="ring" viewBox="0 0 118 118" width="118" height="118" role="img" aria-label="Score ${v} of 100${expScore!=null?", expected "+expScore:""}">
+    <circle cx="59" cy="59" r="${r}" fill="none" stroke="var(--panel2)" stroke-width="10"/>
+    <circle cx="59" cy="59" r="${r}" fill="none" stroke="${col}" stroke-width="10" stroke-linecap="round"
+      stroke-dasharray="${C*v/100} ${C}" transform="rotate(-90 59 59)"/>
+    ${mk}
+    <text x="59" y="60" text-anchor="middle" font-size="28" font-weight="700" fill="currentColor">${score ?? "—"}</text>
+    <text x="59" y="79" text-anchor="middle" font-size="10.5" fill="var(--ink3)">${expScore!=null?"expected "+expScore:"of 100"}</text>
+  </svg>`;
+}
+
+function breakdown(bd, exp){
+  return `<div class="bd">${RUBRIC.map(([k,max]) => { const v = bd?.[k] ?? 0, ev = exp?.[k]; return `
+    <div><div class="l"><span>${k.replace(/_/g," ")}</span><span class="mono">${v}/${max}${ev!=null&&ev!==v?` <span class="no">(exp ${ev})</span>`:""}</span></div>
+    <div class="bar"><div class="f" style="width:${v/max*100}%;background:var(--c)"></div>${ev!=null?`<div class="mk" style="left:calc(${ev/max*100}% - 1px)"></div>`:""}</div></div>`; }).join("")}</div>`;
+}
+
+function mark(ok){ return ok===true ? '<span class="ok">✓</span>' : ok===false ? '<span class="no">✗</span>' : ""; }
+
+function waterfall(events){
+  const start = events.find(e => e.type==="run_start");
+  if(!start) return "";
+  const t0 = Date.parse(start.ts);
+  const end = events.find(e => e.type==="run_end");
+  const total = Math.max(end ? Date.parse(end.ts)-t0 : 1, 1);
+  const rows = events.filter(e => e.type==="model_call" || e.type==="tool_call").map((e,i) => {
+    const lat = e.latency_ms || 0, s = Math.max(0, Date.parse(e.ts)-t0-lat);
+    const isM = e.type==="model_call";
+    const label = isM ? `model call ${e.step}` : e.name;
+    const col = isM ? "var(--c)" : (e.error ? "var(--fail)" : "var(--ink3)");
+    const det = isM ? `tokens ${e.input_tokens} in / ${e.output_tokens} out · $${e.cost_usd}\nrequested: ${(e.requested_tools||[]).join(", ")||"(final answer)"}`
+                    : `args: ${e.args}\n\nresult: ${e.result}${e.error?"\n\nerror: "+e.error:""}`;
+    return `<div class="row" data-i="${i}"><div class="lb ${isM?"m":""}">${isM?"◆ ":"↳ "}${esc(label)}</div>
+      <div class="tr"><div class="sg" style="left:${s/total*100}%;width:${Math.max(lat/total*100,0.6)}%;background:${col}"></div></div>
+      <div class="ms">${lat>=1000?(lat/1000).toFixed(1)+"s":Math.round(lat)+"ms"}</div></div>
+      <div class="det mono" style="display:none">${esc(det)}</div>`;
+  }).join("");
+  return `<div class="wf"><h3 class="sec" style="margin-top:6px">Trace · click a row for details</h3>${rows}</div>`;
+}
+
+function renderResult(a, r, c, running){
+  const head = (extra) => `<div class="hd"><span class="sw" style="width:10px;height:10px;border-radius:3px;background:${cvar(a)}"></span><span class="nm">${AGENT_INFO[a].name}</span><div class="r">${extra}</div></div>`;
+  if(running && !r?.data) return `<div class="card res" style="--c:${cvar(a)}">${head("")}<div class="running"><div class="spin" style="--c:${cvar(a)}"></div>Running… <span class="el" data-t="${running}">0s</span></div></div>`;
+  const d = r.data;
+  if(d.error && !d.result && !d.trace) return `<div class="card res" style="--c:${cvar(a)}">${head('<span class="badge fail">ERROR</span>')}<div class="body"><div class="err">${esc(d.error)}</div></div></div>`;
+  const res = d.result || {}, e = c.expected, ch = d.checks || {}, t = d.trace;
+  const tier = res.tier || "none";
+  return `<div class="card res" style="--c:${cvar(a)}">
+    ${head(`<span class="tier ${tier}">${esc(res.tier || d.status)}</span><span class="badge ${d.passed?"pass":"fail"}">${d.passed?"PASS":"FAIL"}</span>${running?'<div class="spin"></div>':""}`)}
+    <div class="body">
+      ${d.result ? `<div class="top2">${ring(res.score, res.tier, e.score)}${breakdown(res.breakdown, e.breakdown)}</div>` : `<div class="err">No result: status ${esc(d.status)}. ${d.status==="no_submit"?"The model replied without calling the submit tool, a known issue with subAPI's emulated tool calling (DECISIONS.md D7, D19). Run it again.":"See the trace below."}</div>`}
+      <dl class="facts">
+        <dt>Contact</dt><dd>${mark(ch.lead)}<span class="mono">${esc(res.lead_id || "none")}</span>${ch.lead===false?`<span class="no" style="font-weight:400">exp ${esc(e.lead_id||"none")}</span>`:""}</dd>
+        <dt>Company</dt><dd>${mark(ch.company)}${esc(res.company_name || "—")}</dd>
+        <dt>Rep</dt><dd>${mark(ch.owner)}<span class="mono">${esc(res.owner_id || "—")}</span></dd>
+        <dt>Email</dt><dd>${mark(ch.email_type)}${esc(res.email_type || "none")}</dd>
+        ${(res.flags||[]).length?`<dt>Flags</dt><dd>${res.flags.map(f=>`<span class="tag">${esc(f)}</span>`).join(" ")}</dd>`:""}
+      </dl>
+      <div class="chips">${Object.entries(ch).filter(([,v]) => v!==null).map(([k,v]) => `<span class="chip ${v?"t":"f"}">${v?"✓":"✗"} ${esc(k)}</span>`).join("")}</div>
+      ${(d.signal_diff||[]).length?`<ul class="rs">${d.signal_diff.map(s=>`<li>signal ${esc(s)}</li>`).join("")}</ul>`:""}
+      <div class="stats">
+        <div class="stat"><div class="k">latency</div><div class="v">${(t.latency_ms/1000).toFixed(1)}s</div></div>
+        <div class="stat"><div class="k">cost</div><div class="v">$${(+t.cost_usd).toFixed(3)}</div></div>
+        <div class="stat"><div class="k">model / tool</div><div class="v">${t.model_calls} / ${t.tool_calls}</div></div>
+        <div class="stat"><div class="k">tokens in</div><div class="v">${(t.input_tokens/1000).toFixed(1)}k</div></div>
+      </div>
+      ${waterfall(d.events||[])}
+      ${(res.reasons||[]).length?`<details><summary>Reasons (${res.reasons.length})</summary><ul class="rs">${res.reasons.map(x=>`<li>${esc(x)}</li>`).join("")}</ul></details>`:""}
+      ${res.outreach_draft?`<details open><summary>Draft email (waits for rep approval)</summary><div class="draft">${esc(res.outreach_draft)}</div></details>`:""}
+      <div class="levelnote" style="margin:10px 0 0">trace: <span class="mono">${esc((t.trace_file||"").split("/").slice(-2).join("/"))}</span></div>
+    </div></div>`;
+}
+
+async function run(caseId, agent){
+  const lvl = S.level, k = key(lvl,caseId), rk = k+":"+agent;
+  if(S.running[rk]) return;
+  S.running[rk] = Date.now();
+  if(S.sel===caseId && S.level===lvl) renderMain();
+  let data;
+  try{
+    const resp = await fetch("/api/run", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({level:lvl, case_id:caseId, agent})});
+    data = await resp.json();
+  }catch(err){ data = {error: "Request failed: "+err}; }
+  delete S.running[rk];
+  (S.results[k] ||= {})[agent] = {data};
+  if(S.level===lvl){ renderCases(); if(S.sel===caseId) renderMain(); }
+}
+
+setInterval(() => document.querySelectorAll(".el").forEach(el => el.textContent = Math.round((Date.now()-(+el.dataset.t))/1000)+"s"), 500);
+boot().catch(err => { $("#main").innerHTML = `<div class="err">Could not reach the UI server: ${esc(err)}</div>`; });
+</script>
+</body>
+</html>

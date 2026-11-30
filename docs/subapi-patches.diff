@@ -1,0 +1,21 @@
+diff --git a/src/protocol.js b/src/protocol.js
+index f8804f6..6126cff 100644
+--- a/src/protocol.js
++++ b/src/protocol.js
+@@ -9,7 +9,7 @@ const namePattern = /^[a-zA-Z0-9_-]{1,64}$/;
+ const validName = value => typeof value === 'string' && namePattern.test(value);
+ 
+ function contentText(content, nullable = false) {
+-  if (nullable && content === null) return null;
++  if (nullable && (content === null || content === undefined)) return null;  // OpenAI allows omitting content on a tool-calling assistant message
+   if (typeof content === 'string') return content;
+   if (Array.isArray(content) && content.every(p => object(p) && p.type === 'text' && typeof p.text === 'string')) return content.map(p => p.text).join('\n');
+   throw invalid('Only text message content is supported.', 'messages');
+@@ -117,6 +117,7 @@ export function buildPrompt(request) {
+   if (request.toolMode) {
+     schema = structuredClone(toolSchema);
+     schema.properties.tool_calls.items.properties.name.enum = request.tools.map(t => t.function.name);
++    rules.push('You have no native tools in this session. Never attempt a native tool call for an application function: it fails with "No such tool available". The only way to call an application function is to list it in tool_calls of the JSON object you return.');
+     rules.push('Return a JSON object with content (string or null) and tool_calls (array). Each call has name and arguments (a JSON-encoded object string). Use an empty tool_calls array when answering normally. Match the function parameter schemas.',
+       `Tool choice: ${JSON.stringify(request.choice)}. ${request.parallel ? 'Multiple calls are allowed.' : 'Return at most one call.'}`,
+       `Available application functions: ${JSON.stringify(request.tools)}`);
