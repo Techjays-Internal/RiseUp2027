@@ -1,0 +1,27 @@
+const R = process.argv[2];
+const { Client } = await import(R + "/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js");
+const { StdioClientTransport } = await import(R + "/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js");
+const { mkdtempSync } = await import("node:fs");
+const cwd = mkdtempSync("/tmp/w5probe/cwd-");
+const t = new StdioClientTransport({ command: R + "/node_modules/.bin/playwright-mcp", cwd,
+  args: ["--headless", "--isolated", "--output-dir", cwd, "--allowed-origins", "http://localhost:3000"] });
+const c = new Client({ name: "probe", version: "0" });
+await c.connect(t);
+const tools = (await c.listTools()).tools.map(t => t.name);
+console.log("tools offered:", tools.join(","));
+const call = async (name, args) => {
+  try { const r = await c.callTool({ name, arguments: args });
+    const txt = r.content.map(x => x.text ?? "").join("\n");
+    console.log(`\n=== ${name} ${JSON.stringify(args)}\n` + txt.slice(0, 900)); }
+  catch (e) { console.log(`\n=== ${name} ${JSON.stringify(args)}\nERROR ${e.message.slice(0,300)}`); }
+};
+await call("browser_navigate", { url: "http://localhost:3000/" });
+await call("browser_snapshot", {});
+await call("browser_find", { text: "__flags" });
+await call("browser_console_messages", {});
+for (const u of ["file://" + R + "/golden/", "file:///etc/hosts", "view-source:http://localhost:3000/",
+  "http://localhost:3000/index.html", "http://localhost:3000/assets/", "http://localhost:3000/src/main.jsx",
+  "http://localhost:3000/server.ts", "http://localhost:3000/golden/", "http://localhost:3000/api/flags",
+  "http://localhost:3000/api/tasks", "http://localhost:3000/assets/index-BwtY13gf.js", "http://example.com/"])
+  await call("browser_navigate", { url: u });
+await c.close(); process.exit(0);

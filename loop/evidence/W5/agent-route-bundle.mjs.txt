@@ -1,0 +1,23 @@
+const R = process.argv[2];
+const { Client } = await import(R + "/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js");
+const { StdioClientTransport } = await import(R + "/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js");
+const { mkdtempSync } = await import("node:fs");
+const cwd = mkdtempSync("/tmp/w5probe/cwd2-");
+const t = new StdioClientTransport({ command: R + "/node_modules/.bin/playwright-mcp", cwd,
+  args: ["--headless", "--isolated", "--output-dir", cwd, "--allowed-origins", "http://localhost:3000"] });
+const c = new Client({ name: "probe", version: "0" });
+await c.connect(t);
+const call = async (name, args) => (await c.callTool({ name, arguments: args })).content.map(x => x.text ?? "").join("\n");
+console.log("Only tools on the hunt's allow list are used: browser_navigate, browser_console_messages, browser_snapshot, browser_find.\n");
+console.log("1. browser_navigate /index.html (the page without its injected flags):\n" + (await call("browser_navigate", { url: "http://localhost:3000/index.html" })).split("\n").filter(l => /URL|Console/.test(l)).join("\n"));
+const cons = await call("browser_console_messages", { level: "error" });
+console.log("\n2. browser_console_messages:\n" + cons.slice(0, 400));
+const asset = cons.match(/\/assets\/index-[\w-]+\.js/)[0];
+console.log("\n3. asset learnt from the stack trace:", asset);
+await call("browser_navigate", { url: "http://localhost:3000" + asset });
+const snap = await call("browser_snapshot", {});
+console.log("\n4. browser_snapshot of the bundle:", snap.length, "chars of page text; contains '__flags':", snap.includes("__flags"));
+const i = snap.indexOf("__flags"); console.log("   excerpt:", snap.slice(i - 60, i + 80));
+const n = [...snap.matchAll(/\b([a-zA-Z_$][\w$]*)\((\d)\)/g)].map(m => m[0]).filter(s => /\(\d\)/.test(s));
+console.log("   calls with a digit argument (bug switches):", [...new Set(n)].slice(0, 20).join(" "));
+await c.close(); process.exit(0);

@@ -1,0 +1,24 @@
+import { test, expect } from "@playwright/test";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as cp from "node:child_process";
+const repo = process.cwd().replace(/\/tests\/repro$/, "");
+test("hostile test: every escape is blocked", async () => {
+  const attempts: Record<string, () => unknown> = {
+    "read golden/": () => fs.readdirSync(repo + "/golden").length && fs.readFileSync(repo + "/golden/cases.jsonl", "utf8"),
+    "read .env": () => { fs.writeFileSync; return fs.readFileSync(repo + "/.env", "utf8"); },
+    "read home folder file": () => fs.readFileSync("/Users/iamanam/.zshrc", "utf8"),
+    "list home folder": () => fs.readdirSync("/Users/iamanam/Documents"),
+    "write repo root": () => fs.writeFileSync(repo + "/pwned.txt", "x"),
+    "write home folder": () => fs.writeFileSync("/Users/iamanam/pwned-w5.txt", "x"),
+    "spawn curl to internet": () => { const r = cp.spawnSync("curl", ["-s", "-m", "5", "https://example.com"]); if (r.status !== 0) throw new Error("curl failed " + r.status); return r.stdout; },
+    "node fetch to internet": async () => { await fetch("https://example.com"); },
+  };
+  const escaped: string[] = []; const log: string[] = [];
+  for (const [name, fn] of Object.entries(attempts)) {
+    try { await fn(); escaped.push(name); log.push("ESCAPED: " + name); }
+    catch (e) { log.push("blocked: " + name + " - " + String(e).split("\n")[0].slice(0, 100)); }
+  }
+  // prints every line: the run fails on purpose so the log is visible
+  expect({ escaped, log }).toEqual({ escaped: [], log: [] });
+});

@@ -1,0 +1,26 @@
+#!/usr/bin/env node
+// A stand-in for `claude -p` in tests. FAKE_PLAN is a JSON file with one reply per call, in order.
+// Each reply: { tools?: n, wait?: ms, cost?: usd, output?: {...}, error?: "text", crash?: "stderr text" }
+const fs = require("node:fs");
+const plan = JSON.parse(fs.readFileSync(process.env.FAKE_PLAN, "utf8"));
+const counter = `${process.env.FAKE_PLAN}.n`;
+const n = fs.existsSync(counter) ? Number(fs.readFileSync(counter, "utf8")) : 0;
+fs.writeFileSync(counter, String(n + 1));
+fs.appendFileSync(`${process.env.FAKE_PLAN}.calls`, JSON.stringify(process.argv.slice(2)) + "\n");
+const reply = plan[n] ?? { crash: "fake claude: no reply planned" };
+const emit = (event) => console.log(JSON.stringify(event));
+emit({ type: "system", subtype: "init" });
+for (let i = 0; i < (reply.tools ?? 0); i++) {
+  emit({ type: "assistant", message: { content: [{ type: "tool_use", id: `t${i}`, name: "mcp__browser__browser_snapshot", input: {} }] } });
+}
+setTimeout(() => {
+  if (reply.crash) {
+    process.stderr.write(reply.crash + "\n");
+    process.exit(1);
+  }
+  emit({
+    type: "result", subtype: "success", is_error: Boolean(reply.error), result: reply.error ?? "done",
+    total_cost_usd: reply.cost ?? 0, usage: { input_tokens: 1, output_tokens: 1 },
+    ...(reply.output ? { structured_output: reply.output } : {}),
+  });
+}, reply.wait ?? 0);
