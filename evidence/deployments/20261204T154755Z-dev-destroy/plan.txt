@@ -1,0 +1,2695 @@
+
+Terraform used the selected providers to generate the following execution
+plan. Resource actions are indicated with the following symbols:
+  - destroy
+
+Terraform will perform the following actions:
+
+  # module.app.aws_ssm_document.app will be destroyed
+  - resource "aws_ssm_document" "app" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:document/bos-dev-app" -> null
+      - content          = jsonencode(
+            {
+              - description   = "BOS bos-dev: preflight checks, or start a BOS release (images from the registry, or built here)"
+              - mainSteps     = [
+                  - {
+                      - action = "aws:runShellScript"
+                      - inputs = {
+                          - runCommand     = [
+                              - "bash <<'BOSSCRIPT'",
+                              - "set -uo pipefail",
+                              - "export PATH=\"$PATH:/snap/bin\"   # the AWS CLI is a snap (modules/compute user data)",
+                              - "ACTION='{{ action }}'",
+                              - "RELEASE='{{ release }}'",
+                              - "PREFIX='/bos-dev'",
+                              - "OTHERS='/bos-preview /bos-staging'",
+                              - "REGION='us-east-1'",
+                              - "BUCKET='bos-dev-artifacts-********5826'",
+                              - "MIN_PARAMS=14",
+                              - "EXPECT_DATA=1",
+                              - "PARALLEL=1",
+                              - "REGISTRY='********5826.dkr.ecr.us-east-1.amazonaws.com'",
+                              - "REPO_PREFIX='bos-dev'",
+                              - "IMAGES='memory brain salesops mission-control'",
+                              - "ROOT=/opt/salesops-v15",
+                              - "REPOS=\"bos-v1.5 BOS-SalesOps bos-brain-v1.5 bos-memory-v1.5\"",
+                              - "SANDBOX_COMPOSE=\"docker-compose.yml:docker-compose.server.yml:../local/docker-compose.sandbox.yml\"",
+                              - "fail=0",
+                              - "ok() { echo \"ok    $*\"; }",
+                              - "bad() { echo \"FAIL  $*\"; fail=1; }",
+                              - "",
+                              - "if [ \"$ACTION\" = deploy ] && [ ! -f /var/lib/bos-bootstrap.done ]; then # a host applied minutes ago (make up-<env>)",
+                              - "  echo \"waiting for the host's first boot to finish (up to 15 min)\"",
+                              - "  for _ in $(seq 1 90); do [ -f /var/lib/bos-bootstrap.done ] && break; sleep 10; done",
+                              - "fi",
+                              - "echo \"== BOS host preflight: $(hostname) $(date -u +%FT%TZ)\"",
+                              - "[ -f /var/lib/bos-bootstrap.done ] && ok \"first boot finished\" || bad \"first boot not finished (see /var/log/bos-bootstrap.log)\"",
+                              - "if [ -f $ROOT/local/server.env ]; then",
+                              - "  ok \"server.env present: $(tr '\\n' ' ' < $ROOT/local/server.env)\"",
+                              - "  grep -q \"^BOS_SSM_PREFIX=$PREFIX$\" $ROOT/local/server.env && ok \"server.env names this environment's prefix\" || bad \"server.env prefix is not $PREFIX\"",
+                              - "else",
+                              - "  bad \"no $ROOT/local/server.env: env-from-ssm.py would fall back to production values\"",
+                              - "fi",
+                              - "[ -f $ROOT/local/docker-compose.sandbox.yml ] && ok \"sandbox overlay present (Gmail reader and worker off)\" || bad \"no sandbox overlay\"",
+                              - "docker compose version >/dev/null 2>&1 && ok \"$(docker --version)\" || bad \"docker compose missing\"",
+                              - "if [ \"$EXPECT_DATA\" = 1 ]; then",
+                              - "  mountpoint -q /var/lib/docker && ok \"data volume mounted at /var/lib/docker ($(df -h --output=size,avail /var/lib/docker | tail -1 | xargs))\" || bad \"/var/lib/docker is not the data volume\"",
+                              - "fi",
+                              - "free_gb=$(df -BG --output=avail /var/lib/docker 2>/dev/null | tail -1 | tr -dc 0-9)",
+                              - "[ \"${free_gb:-0}\" -ge 5 ] && ok \"$free_gb GB free for images and Postgres\" || bad \"under 5 GB free: the BOS deploy refuses to build\"",
+                              - "# Count names, not length(Parameters): the CLI pages results (10 per page) and applies --query per page.",
+                              - "n=$(aws ssm get-parameters-by-path --region \"$REGION\" --path \"$PREFIX\" --recursive --query 'Parameters[].Name' --output text 2>/dev/null | wc -w)",
+                              - "[ \"${n:-0}\" -ge \"$MIN_PARAMS\" ] && ok \"reads its own $n parameters under $PREFIX (names only, no values)\" || bad \"cannot read $MIN_PARAMS parameters under $PREFIX (got ${n:-error})\"",
+                              - "for OTHER in $OTHERS; do",
+                              - "  if err=$(aws ssm get-parameters-by-path --region \"$REGION\" --path \"$OTHER\" --max-items 1 2>&1 >/dev/null); then",
+                              - "    bad \"CAN read $OTHER: the host role is not scoped to its own environment\"",
+                              - "  elif echo \"$err\" | grep -q AccessDenied; then",
+                              - "    ok \"cannot read $OTHER (AccessDenied, as intended)\"",
+                              - "  else",
+                              - "    bad \"could not test $OTHER: $(echo \"$err\" | head -1)\"",
+                              - "  fi",
+                              - "done",
+                              - "",
+                              - "if [ \"$ACTION\" = status ]; then # read-only: the host checks above, then which release runs and what is up",
+                              - "  echo \"== Deployed release\"",
+                              - "  [ -f $ROOT/local/release.json ] && sed -n '1,4p' $ROOT/local/release.json | sed 's/^/  /' || echo \"  none yet\"",
+                              - "  echo \"== Running services\"",
+                              - "  [ -f $ROOT/bos-v1.5/.env ] && sudo -iu bos bash -c \"cd $ROOT/bos-v1.5 && docker compose ps\" | sed 's/^/  /' || echo \"  BOS not deployed\"",
+                              - "  [ $fail = 0 ]; exit $?",
+                              - "fi",
+                              - "if [ \"$ACTION\" != deploy ]; then",
+                              - "  [ $fail = 0 ] && echo \"preflight: host ready\" || { echo \"preflight: NOT ready\"; exit 1; }",
+                              - "  exit 0",
+                              - "fi",
+                              - "",
+                              - "# ---------------------------------------------------------------- deploy",
+                              - "[ $fail = 0 ] || { echo \"not deployed: the host preflight failed; nothing changed\"; exit 1; }",
+                              - "[ -n \"$BUCKET\" ] || { echo \"STOP  no artifacts bucket for this environment; nothing changed\"; exit 3; }",
+                              - "[[ \"$RELEASE\" =~ ^r-[0-9]{8}-[0-9a-f]{8}$ ]] || { echo \"STOP  release must look like r-YYYYMMDD-xxxxxxxx (scripts/release.py prints it); nothing changed\"; exit 2; }",
+                              - "LOG=/var/log/bos-deploy-$RELEASE.log",
+                              - ": >\"$LOG\"",
+                              - "echo \"== Deploy release $RELEASE (full log on the host: $LOG)\"",
+                              - "rollback_hint() { # the release that ran before this deploy, if any: its images are still in the registry",
+                              - "  prev=$(jq -r .release $ROOT/local/release.prev.json 2>/dev/null || true)",
+                              - "  [ -n \"$prev\" ] && [ \"$prev\" != null ] && [ \"$prev\" != \"$RELEASE\" ] && echo \"to roll back: make app-deploy-dev RELEASE=$prev (redeploys $prev, no rebuild)\"",
+                              - "  return 0",
+                              - "}",
+                              - "step() { # step <label> <command...>: quiet unless it fails, then the log's tail",
+                              - "  printf '%-34s' \"$1\"; shift",
+                              - "  if \"$@\" >>\"$LOG\" 2>&1; then echo ok; else echo FAILED; echo \"--- last 40 lines of $LOG:\"; tail -40 \"$LOG\"; rollback_hint; exit 1; fi",
+                              - "}",
+                              - "as_bos() { sudo -iu bos env PATH=\"/home/bos/.local/bin:/snap/bin:/usr/local/bin:/usr/bin:/bin\" COMPOSE_PARALLEL_LIMIT=\"$PARALLEL\" bash -c \"cd $ROOT/bos-v1.5 && $1\"; }",
+                              - "",
+                              - "STAGE=$(mktemp -d /var/tmp/bos-release.XXXXXX)",
+                              - "step \"download release\"            aws s3 cp --only-show-errors --region \"$REGION\" --recursive \"s3://$BUCKET/releases/$RELEASE/\" \"$STAGE/\"",
+                              - "step \"verify SHA-256 sums\"         bash -c \"cd '$STAGE' && sha256sum --check --strict SHA256SUMS\"",
+                              - "if [ -z \"$REGISTRY\" ]; then",
+                              - "  step \"build tooling (buildx)\"    bash -c \"docker buildx version || { apt-get update -qq && apt-get install -y -qq docker-buildx; }\"",
+                              - "fi",
+                              - "unpack() { # the new snapshots side by side first; then swap, keeping the previous release as <repo>.prev",
+                              - "  for repo in $REPOS; do",
+                              - "    rm -rf \"$ROOT/$repo.new\" && mkdir -p \"$ROOT/$repo.new\" && tar -xzf \"$STAGE/$repo.tar.gz\" -C \"$ROOT/$repo.new\" || return 1",
+                              - "  done",
+                              - "  for repo in $REPOS; do",
+                              - "    rm -rf \"$ROOT/$repo.prev\"; [ -d \"$ROOT/$repo\" ] && mv \"$ROOT/$repo\" \"$ROOT/$repo.prev\"; mv \"$ROOT/$repo.new\" \"$ROOT/$repo\"",
+                              - "    chown -R bos:bos \"$ROOT/$repo\"",
+                              - "  done",
+                              - "  if [ -f \"$ROOT/local/release.json\" ]; then cp \"$ROOT/local/release.json\" \"$ROOT/local/release.prev.json\"; fi",
+                              - "  cp \"$STAGE/manifest.json\" \"$ROOT/local/release.json\" && chown bos:bos \"$ROOT/local/release.json\"",
+                              - "}",
+                              - "step \"unpack the four snapshots\"   unpack",
+                              - "step \"reps (dev: demo rep only)\"   as_bos \"uv run --quiet python scripts/reps.py merge\"",
+                              - "step \"env files from SSM\"          as_bos \"python3 deploy/aws/env-from-ssm.py\"",
+                              - "# The sandbox overlay, for this and every later compose command on the host (BOS's COMPOSE_FILE gap, D27, closed",
+                              - "# without changing BOS code: env-from-ssm.py writes the line, the deploy rewrites it).",
+                              - "step \"add the sandbox overlay\"     as_bos \"sed -i 's#^COMPOSE_FILE=.*#COMPOSE_FILE=$SANDBOX_COMPOSE#' .env && grep -q '^COMPOSE_FILE=$SANDBOX_COMPOSE$' .env\"",
+                              - "if [ -n \"$REGISTRY\" ]; then",
+                              - "  # The images were built (modules/image-build) with this host's build values: refuse a host whose .env differs.",
+                              - "  step \"images match this host\"    as_bos \"grep -qx 'COMPOSE_PROJECT_NAME=bos-v15' .env && grep -qx 'VITE_ANALYTICS_ENABLED=false' .env\"",
+                              - "  step \"registry login\"            bash -c \"aws ecr get-login-password --region '$REGION' | docker login --username AWS --password-stdin '$REGISTRY'\"",
+                              - "  for img in $IMAGES; do # pulled by release id, tagged with the name BOS's compose file runs",
+                              - "    step \"pull $img\"               bash -c \"docker pull -q '$REGISTRY/$REPO_PREFIX/$img:$RELEASE' && docker tag '$REGISTRY/$REPO_PREFIX/$img:$RELEASE' 'bos-v15-$img:v1.5'\"",
+                              - "  done",
+                              - "  step \"start (no build), wait\"    as_bos \"docker compose up -d --no-build --remove-orphans --wait\"",
+                              - "else",
+                              - "  step \"build images, start, wait\" as_bos \"docker compose up -d --build --remove-orphans --wait\"",
+                              - "fi",
+                              - "no_mail() { # hard stop: the Gmail reader and the worker must never run in the sandbox",
+                              - "  running=$(as_bos \"docker compose ps --services --status running\")",
+                              - "  if echo \"$running\" | grep -qE '^salesops-(reader|worker)$'; then",
+                              - "    as_bos \"docker compose stop salesops-reader salesops-worker\" ; return 1",
+                              - "  fi",
+                              - "}",
+                              - "step \"reader and worker are off\"   no_mail",
+                              - "# Nothing but Caddy is published: seed and preflight reach the services on their container addresses, as BOS's",
+                              - "# deploy does. jq, not docker's Go templates: SSM reads double braces in a document as its own parameters.",
+                              - "urls='addr() { docker inspect \"$(docker compose ps -q \"$1\")\" | jq -r \".[0].NetworkSettings.Networks[].IPAddress\" | head -1; }; export BOS_MEMORY_URL=http://$(addr memory):8000 BOS_BRAIN_URL=http://$(addr brain):8000 BOS_SALESOPS_URL=http://$(addr salesops-api):8090 BOS_MC_URL=https://$(grep -E ^SERVER_HOSTNAME= .env | cut -d= -f2)'",
+                              - "step \"seed the synthetic demo data\" as_bos \"$urls && scripts/seed.sh\"",
+                              - "",
+                              - "echo \"== Running services\"",
+                              - "as_bos \"docker compose ps\" | sed 's/^/  /'",
+                              - "echo \"== BOS preflight (scripts/preflight.sh --skip-email)\"",
+                              - "as_bos \"$urls && scripts/preflight.sh --skip-email\" 2>&1 | tail -25 | sed 's/^/  /'",
+                              - "pf=${PIPESTATUS[0]}",
+                              - "HOST=$(grep -E '^SERVER_HOSTNAME=' $ROOT/bos-v1.5/.env | cut -d= -f2)",
+                              - "code=000",
+                              - "for _ in $(seq 1 18); do # Caddy may still be fetching its certificate",
+                              - "  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 \"https://$HOST/mc/\" || true)",
+                              - "  [ \"$code\" = 200 ] && break; sleep 10",
+                              - "done",
+                              - "echo \"== Mission Control over HTTPS (trusted certificate): HTTP $code\"",
+                              - "rm -rf \"$STAGE\"",
+                              - "if [ \"$code\" != 200 ]; then echo \"deploy: services up, but Mission Control is not answering over HTTPS\"; rollback_hint; exit 1; fi",
+                              - "[ \"$pf\" = 0 ] && echo \"deploy: release $RELEASE running, BOS preflight green\" || echo \"deploy: release $RELEASE running; BOS preflight has red checks above (expected in a sandbox for HubSpot)\"",
+                              - "BOSSCRIPT",
+                            ]
+                          - timeoutSeconds = "7200"
+                        }
+                      - name   = "bos"
+                    },
+                ]
+              - parameters    = {
+                  - action  = {
+                      - allowedValues = [
+                          - "preflight",
+                          - "status",
+                          - "deploy",
+                        ]
+                      - default       = "preflight"
+                      - description   = "preflight or status (read-only), or deploy"
+                      - type          = "String"
+                    }
+                  - release = {
+                      - allowedPattern = "^(none|r-[0-9]{8}-[0-9a-f]{8})$"
+                      - default        = "none"
+                      - description    = "Release id from scripts/release.py (deploy only)"
+                      - type           = "String"
+                    }
+                }
+              - schemaVersion = "2.2"
+            }
+        ) -> null
+      - created_date     = "2026-12-04T14:07:49Z" -> null
+      - default_version  = "1" -> null
+      - description      = "BOS bos-dev: preflight checks, or start a BOS release (images from the registry, or built here)" -> null
+      - document_format  = "JSON" -> null
+      - document_type    = "Command" -> null
+      - document_version = "1" -> null
+      - hash             = "99731d9746514908b4b62ff68917ca216f4da9789738119e8e923c9a36427241" -> null
+      - hash_type        = "Sha256" -> null
+      - id               = "bos-dev-app" -> null
+      - latest_version   = "1" -> null
+      - name             = "bos-dev-app" -> null
+      - owner            = "********5826" -> null
+      - parameter        = [
+          - {
+              - default_value = "preflight"
+              - description   = "preflight or status (read-only), or deploy"
+              - name          = "action"
+              - type          = "String"
+            },
+          - {
+              - default_value = "none"
+              - description   = "Release id from scripts/release.py (deploy only)"
+              - name          = "release"
+              - type          = "String"
+            },
+        ] -> null
+      - permissions      = {} -> null
+      - platform_types   = [
+          - "Linux",
+          - "MacOS",
+        ] -> null
+      - region           = "us-east-1" -> null
+      - schema_version   = "2.2" -> null
+      - status           = "Active" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - target_type      = "/AWS::EC2::Instance" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.artifacts.aws_s3_bucket.this will be destroyed
+  - resource "aws_s3_bucket" "this" {
+      - arn                         = "arn:aws:s3:::bos-dev-artifacts-********5826" -> null
+      - bucket                      = "bos-dev-artifacts-********5826" -> null
+      - bucket_domain_name          = "bos-dev-artifacts-********5826.s3.amazonaws.com" -> null
+      - bucket_namespace            = "global" -> null
+      - bucket_region               = "us-east-1" -> null
+      - bucket_regional_domain_name = "bos-dev-artifacts-********5826.s3.us-east-1.amazonaws.com" -> null
+      - force_destroy               = true -> null
+      - hosted_zone_id              = "Z3AQBSTGFYJSTF" -> null
+      - id                          = "bos-dev-artifacts-********5826" -> null
+      - object_lock_enabled         = false -> null
+      - policy                      = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "s3:*"
+                      - Condition = {
+                          - Bool = {
+                              - "aws:SecureTransport" = "false"
+                            }
+                        }
+                      - Effect    = "Deny"
+                      - Principal = "*"
+                      - Resource  = [
+                          - "arn:aws:s3:::bos-dev-artifacts-********5826/*",
+                          - "arn:aws:s3:::bos-dev-artifacts-********5826",
+                        ]
+                      - Sid       = "DenyInsecureTransport"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - region                      = "us-east-1" -> null
+      - request_payer               = "BucketOwner" -> null
+      - tags                        = {
+          - "Name"    = "bos-dev-artifacts-********5826"
+          - "Purpose" = "release-bundles"
+        } -> null
+      - tags_all                    = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-artifacts-********5826"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Purpose"     = "release-bundles"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+        # (2 unchanged attributes hidden)
+
+      - grant {
+          - id          = "88cd824e5ec4d06af018389b1567b5cca6ddd82e9d0845238937979dc5c96f16" -> null
+          - permissions = [
+              - "FULL_CONTROL",
+            ] -> null
+          - type        = "CanonicalUser" -> null
+            # (1 unchanged attribute hidden)
+        }
+
+      - lifecycle_rule {
+          - abort_incomplete_multipart_upload_days = 1 -> null
+          - enabled                                = true -> null
+          - id                                     = "expire-releases" -> null
+          - tags                                   = {} -> null
+            # (1 unchanged attribute hidden)
+
+          - expiration {
+              - days                         = 30 -> null
+              - expired_object_delete_marker = false -> null
+                # (1 unchanged attribute hidden)
+            }
+
+          - noncurrent_version_expiration {
+              - days = 1 -> null
+            }
+        }
+
+      - server_side_encryption_configuration {
+          - rule {
+              - bucket_key_enabled = true -> null
+
+              - apply_server_side_encryption_by_default {
+                  - kms_master_key_id = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+                  - sse_algorithm     = "aws:kms" -> null
+                }
+            }
+        }
+
+      - versioning {
+          - enabled    = true -> null
+          - mfa_delete = false -> null
+        }
+    }
+
+  # module.artifacts.aws_s3_bucket_lifecycle_configuration.this will be destroyed
+  - resource "aws_s3_bucket_lifecycle_configuration" "this" {
+      - bucket                                 = "bos-dev-artifacts-********5826" -> null
+      - id                                     = "bos-dev-artifacts-********5826" -> null
+      - region                                 = "us-east-1" -> null
+      - transition_default_minimum_object_size = "all_storage_classes_128K" -> null
+        # (1 unchanged attribute hidden)
+
+      - rule {
+          - id     = "expire-releases" -> null
+          - status = "Enabled" -> null
+            # (1 unchanged attribute hidden)
+
+          - abort_incomplete_multipart_upload {
+              - days_after_initiation = 1 -> null
+            }
+
+          - expiration {
+              - days                         = 30 -> null
+              - expired_object_delete_marker = false -> null
+            }
+
+          - filter {
+                # (1 unchanged attribute hidden)
+            }
+
+          - noncurrent_version_expiration {
+              - noncurrent_days = 1 -> null
+            }
+        }
+    }
+
+  # module.artifacts.aws_s3_bucket_ownership_controls.this will be destroyed
+  - resource "aws_s3_bucket_ownership_controls" "this" {
+      - bucket = "bos-dev-artifacts-********5826" -> null
+      - id     = "bos-dev-artifacts-********5826" -> null
+      - region = "us-east-1" -> null
+
+      - rule {
+          - object_ownership = "BucketOwnerEnforced" -> null
+        }
+    }
+
+  # module.artifacts.aws_s3_bucket_policy.this will be destroyed
+  - resource "aws_s3_bucket_policy" "this" {
+      - bucket = "bos-dev-artifacts-********5826" -> null
+      - id     = "bos-dev-artifacts-********5826" -> null
+      - policy = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "s3:*"
+                      - Condition = {
+                          - Bool = {
+                              - "aws:SecureTransport" = "false"
+                            }
+                        }
+                      - Effect    = "Deny"
+                      - Principal = "*"
+                      - Resource  = [
+                          - "arn:aws:s3:::bos-dev-artifacts-********5826/*",
+                          - "arn:aws:s3:::bos-dev-artifacts-********5826",
+                        ]
+                      - Sid       = "DenyInsecureTransport"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - region = "us-east-1" -> null
+    }
+
+  # module.artifacts.aws_s3_bucket_public_access_block.this will be destroyed
+  - resource "aws_s3_bucket_public_access_block" "this" {
+      - block_public_acls       = true -> null
+      - block_public_policy     = true -> null
+      - bucket                  = "bos-dev-artifacts-********5826" -> null
+      - id                      = "bos-dev-artifacts-********5826" -> null
+      - ignore_public_acls      = true -> null
+      - region                  = "us-east-1" -> null
+      - restrict_public_buckets = true -> null
+    }
+
+  # module.artifacts.aws_s3_bucket_server_side_encryption_configuration.this will be destroyed
+  - resource "aws_s3_bucket_server_side_encryption_configuration" "this" {
+      - bucket                = "bos-dev-artifacts-********5826" -> null
+      - id                    = "bos-dev-artifacts-********5826" -> null
+      - region                = "us-east-1" -> null
+        # (1 unchanged attribute hidden)
+
+      - rule {
+          - blocked_encryption_types = [
+              - "SSE-C",
+            ] -> null
+          - bucket_key_enabled       = true -> null
+
+          - apply_server_side_encryption_by_default {
+              - kms_master_key_id = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+              - sse_algorithm     = "aws:kms" -> null
+            }
+        }
+    }
+
+  # module.artifacts.aws_s3_bucket_versioning.this will be destroyed
+  - resource "aws_s3_bucket_versioning" "this" {
+      - bucket                = "bos-dev-artifacts-********5826" -> null
+      - id                    = "bos-dev-artifacts-********5826" -> null
+      - region                = "us-east-1" -> null
+        # (1 unchanged attribute hidden)
+
+      - versioning_configuration {
+          - mfa_delete = "Disabled" -> null
+          - status     = "Enabled" -> null
+        }
+    }
+
+  # module.backup.aws_dlm_lifecycle_policy.this will be destroyed
+  - resource "aws_dlm_lifecycle_policy" "this" {
+      - arn                = "arn:aws:dlm:us-east-1:********5826:policy/policy-0f2df389901570b37" -> null
+      - description        = "bos-dev root disk snapshots" -> null
+      - execution_role_arn = "arn:aws:iam::********5826:role/bos-dev-dlm" -> null
+      - id                 = "policy-0f2df389901570b37" -> null
+      - region             = "us-east-1" -> null
+      - state              = "ENABLED" -> null
+      - tags               = {
+          - "Name" = "bos-dev-snapshots"
+        } -> null
+      - tags_all           = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-snapshots"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+
+      - policy_details {
+          - copy_tags          = false -> null
+          - create_interval    = 0 -> null
+          - extend_deletion    = false -> null
+          - policy_language    = "STANDARD" -> null
+          - policy_type        = "EBS_SNAPSHOT_MANAGEMENT" -> null
+          - resource_locations = [
+              - "CLOUD",
+            ] -> null
+          - resource_types     = [
+              - "VOLUME",
+            ] -> null
+          - retain_interval    = 0 -> null
+          - target_tags        = {
+              - "Snapshot" = "bos-dev"
+            } -> null
+            # (1 unchanged attribute hidden)
+
+          - schedule {
+              - copy_tags     = true -> null
+              - name          = "daily" -> null
+              - tags_to_add   = {
+                  - "Purpose"        = "daily"
+                  - "SnapshotPolicy" = "bos-dev"
+                } -> null
+              - variable_tags = {} -> null
+
+              - create_rule {
+                  - interval        = 24 -> null
+                  - interval_unit   = "HOURS" -> null
+                  - location        = "CLOUD" -> null
+                  - times           = [
+                      - "21:30",
+                    ] -> null
+                    # (1 unchanged attribute hidden)
+                }
+
+              - retain_rule {
+                  - count         = 7 -> null
+                  - interval      = 0 -> null
+                    # (1 unchanged attribute hidden)
+                }
+            }
+        }
+    }
+
+  # module.backup.aws_iam_role.dlm will be destroyed
+  - resource "aws_iam_role" "dlm" {
+      - arn                   = "arn:aws:iam::********5826:role/bos-dev-dlm" -> null
+      - assume_role_policy    = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "sts:AssumeRole"
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - Service = "dlm.amazonaws.com"
+                        }
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - create_date           = "2026-12-04T14:07:24Z" -> null
+      - force_detach_policies = false -> null
+      - id                    = "bos-dev-dlm" -> null
+      - managed_policy_arns   = [
+          - "arn:aws:iam::aws:policy/service-role/AWSDataLifecycleManagerServiceRole",
+        ] -> null
+      - max_session_duration  = 3600 -> null
+      - name                  = "bos-dev-dlm" -> null
+      - path                  = "/" -> null
+      - tags                  = {} -> null
+      - tags_all              = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - unique_id             = "AROA5BM4AIZBPDIDO34AQ" -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.backup.aws_iam_role_policy_attachment.dlm will be destroyed
+  - resource "aws_iam_role_policy_attachment" "dlm" {
+      - id         = "bos-dev-dlm/arn:aws:iam::aws:policy/service-role/AWSDataLifecycleManagerServiceRole" -> null
+      - policy_arn = "arn:aws:iam::aws:policy/service-role/AWSDataLifecycleManagerServiceRole" -> null
+      - role       = "bos-dev-dlm" -> null
+    }
+
+  # module.compute.aws_eip.this will be destroyed
+  - resource "aws_eip" "this" {
+      - allocation_id            = "eipalloc-0ae1f497d5399bd82" -> null
+      - arn                      = "arn:aws:ec2:us-east-1:********5826:elastic-ip/eipalloc-0ae1f497d5399bd82" -> null
+      - domain                   = "vpc" -> null
+      - id                       = "eipalloc-0ae1f497d5399bd82" -> null
+      - network_border_group     = "us-east-1" -> null
+      - public_dns               = "ec2-44-198-79-51.compute-1.amazonaws.com" -> null
+      - public_ip                = "x.x.x.x" -> null
+      - public_ipv4_pool         = "amazon" -> null
+      - region                   = "us-east-1" -> null
+      - tags                     = {
+          - "Name" = "bos-dev-host"
+        } -> null
+      - tags_all                 = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-host"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+        # (10 unchanged attributes hidden)
+    }
+
+  # module.compute.aws_iam_instance_profile.host will be destroyed
+  - resource "aws_iam_instance_profile" "host" {
+      - arn         = "arn:aws:iam::********5826:instance-profile/bos-dev-host" -> null
+      - create_date = "2026-12-04T14:07:25Z" -> null
+      - id          = "bos-dev-host" -> null
+      - name        = "bos-dev-host" -> null
+      - path        = "/" -> null
+      - role        = "bos-dev-host-role" -> null
+      - tags        = {} -> null
+      - tags_all    = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - unique_id   = "AIPA5BM4AIZBCJZW55TQR" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.compute.aws_iam_role.host will be destroyed
+  - resource "aws_iam_role" "host" {
+      - arn                   = "arn:aws:iam::********5826:role/bos-dev-host-role" -> null
+      - assume_role_policy    = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "sts:AssumeRole"
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - Service = "ec2.amazonaws.com"
+                        }
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - create_date           = "2026-12-04T14:07:24Z" -> null
+      - description           = "BOS bos-dev host: SSM sessions and its own parameters, nothing else" -> null
+      - force_detach_policies = false -> null
+      - id                    = "bos-dev-host-role" -> null
+      - managed_policy_arns   = [
+          - "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
+        ] -> null
+      - max_session_duration  = 3600 -> null
+      - name                  = "bos-dev-host-role" -> null
+      - path                  = "/" -> null
+      - tags                  = {} -> null
+      - tags_all              = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - unique_id             = "AROA5BM4AIZBH45BM6RZJ" -> null
+        # (2 unchanged attributes hidden)
+
+      - inline_policy {
+          - name   = "pull-images" -> null
+          - policy = jsonencode(
+                {
+                  - Statement = [
+                      - {
+                          - Action   = "ecr:GetAuthorizationToken"
+                          - Effect   = "Allow"
+                          - Resource = "*"
+                          - Sid      = "RegistryLogin"
+                        },
+                      - {
+                          - Action   = [
+                              - "ecr:GetDownloadUrlForLayer",
+                              - "ecr:BatchGetImage",
+                              - "ecr:BatchCheckLayerAvailability",
+                            ]
+                          - Effect   = "Allow"
+                          - Resource = [
+                              - "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/salesops",
+                              - "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/mission-control",
+                              - "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/memory",
+                              - "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/brain",
+                            ]
+                          - Sid      = "PullBosImages"
+                        },
+                    ]
+                  - Version   = "2012-10-17"
+                }
+            ) -> null
+        }
+      - inline_policy {
+          - name   = "read-own-parameters" -> null
+          - policy = jsonencode(
+                {
+                  - Statement = [
+                      - {
+                          - Action   = [
+                              - "ssm:GetParametersByPath",
+                              - "ssm:GetParameters",
+                              - "ssm:GetParameter",
+                            ]
+                          - Effect   = "Allow"
+                          - Resource = [
+                              - "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/*",
+                              - "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev",
+                            ]
+                          - Sid      = "ReadThisEnvironmentsParametersOnly"
+                        },
+                      - {
+                          - Action    = "kms:Decrypt"
+                          - Condition = {
+                              - StringEquals = {
+                                  - "kms:ViaService" = "ssm.us-east-1.amazonaws.com"
+                                }
+                            }
+                          - Effect    = "Allow"
+                          - Resource  = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1"
+                          - Sid       = "DecryptThisEnvironmentsKeyThroughSsmOnly"
+                        },
+                    ]
+                  - Version   = "2012-10-17"
+                }
+            ) -> null
+        }
+      - inline_policy {
+          - name   = "read-release-bundles" -> null
+          - policy = jsonencode(
+                {
+                  - Statement = [
+                      - {
+                          - Action    = "s3:ListBucket"
+                          - Condition = {
+                              - StringLike = {
+                                  - "s3:prefix" = "releases/*"
+                                }
+                            }
+                          - Effect    = "Allow"
+                          - Resource  = "arn:aws:s3:::bos-dev-artifacts-********5826"
+                          - Sid       = "ListReleases"
+                        },
+                      - {
+                          - Action   = "s3:GetObject"
+                          - Effect   = "Allow"
+                          - Resource = "arn:aws:s3:::bos-dev-artifacts-********5826/releases/*"
+                          - Sid      = "ReadReleases"
+                        },
+                      - {
+                          - Action    = "kms:Decrypt"
+                          - Condition = {
+                              - StringEquals = {
+                                  - "kms:ViaService" = "s3.us-east-1.amazonaws.com"
+                                }
+                            }
+                          - Effect    = "Allow"
+                          - Resource  = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1"
+                          - Sid       = "DecryptThroughS3Only"
+                        },
+                    ]
+                  - Version   = "2012-10-17"
+                }
+            ) -> null
+        }
+    }
+
+  # module.compute.aws_iam_role_policy.additional["pull-images"] will be destroyed
+  - resource "aws_iam_role_policy" "additional" {
+      - id          = "bos-dev-host-role:pull-images" -> null
+      - name        = "pull-images" -> null
+      - policy      = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action   = "ecr:GetAuthorizationToken"
+                      - Effect   = "Allow"
+                      - Resource = "*"
+                      - Sid      = "RegistryLogin"
+                    },
+                  - {
+                      - Action   = [
+                          - "ecr:GetDownloadUrlForLayer",
+                          - "ecr:BatchGetImage",
+                          - "ecr:BatchCheckLayerAvailability",
+                        ]
+                      - Effect   = "Allow"
+                      - Resource = [
+                          - "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/salesops",
+                          - "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/mission-control",
+                          - "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/memory",
+                          - "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/brain",
+                        ]
+                      - Sid      = "PullBosImages"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - role        = "bos-dev-host-role" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.compute.aws_iam_role_policy.additional["read-release-bundles"] will be destroyed
+  - resource "aws_iam_role_policy" "additional" {
+      - id          = "bos-dev-host-role:read-release-bundles" -> null
+      - name        = "read-release-bundles" -> null
+      - policy      = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "s3:ListBucket"
+                      - Condition = {
+                          - StringLike = {
+                              - "s3:prefix" = "releases/*"
+                            }
+                        }
+                      - Effect    = "Allow"
+                      - Resource  = "arn:aws:s3:::bos-dev-artifacts-********5826"
+                      - Sid       = "ListReleases"
+                    },
+                  - {
+                      - Action   = "s3:GetObject"
+                      - Effect   = "Allow"
+                      - Resource = "arn:aws:s3:::bos-dev-artifacts-********5826/releases/*"
+                      - Sid      = "ReadReleases"
+                    },
+                  - {
+                      - Action    = "kms:Decrypt"
+                      - Condition = {
+                          - StringEquals = {
+                              - "kms:ViaService" = "s3.us-east-1.amazonaws.com"
+                            }
+                        }
+                      - Effect    = "Allow"
+                      - Resource  = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1"
+                      - Sid       = "DecryptThroughS3Only"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - role        = "bos-dev-host-role" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.compute.aws_iam_role_policy.parameters will be destroyed
+  - resource "aws_iam_role_policy" "parameters" {
+      - id          = "bos-dev-host-role:read-own-parameters" -> null
+      - name        = "read-own-parameters" -> null
+      - policy      = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action   = [
+                          - "ssm:GetParametersByPath",
+                          - "ssm:GetParameters",
+                          - "ssm:GetParameter",
+                        ]
+                      - Effect   = "Allow"
+                      - Resource = [
+                          - "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/*",
+                          - "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev",
+                        ]
+                      - Sid      = "ReadThisEnvironmentsParametersOnly"
+                    },
+                  - {
+                      - Action    = "kms:Decrypt"
+                      - Condition = {
+                          - StringEquals = {
+                              - "kms:ViaService" = "ssm.us-east-1.amazonaws.com"
+                            }
+                        }
+                      - Effect    = "Allow"
+                      - Resource  = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1"
+                      - Sid       = "DecryptThisEnvironmentsKeyThroughSsmOnly"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - role        = "bos-dev-host-role" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.compute.aws_iam_role_policy_attachment.ssm_core will be destroyed
+  - resource "aws_iam_role_policy_attachment" "ssm_core" {
+      - id         = "bos-dev-host-role/arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore" -> null
+      - policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore" -> null
+      - role       = "bos-dev-host-role" -> null
+    }
+
+  # module.image_build.aws_cloudwatch_log_group.build will be destroyed
+  - resource "aws_cloudwatch_log_group" "build" {
+      - arn                         = "arn:aws:logs:us-east-1:********5826:log-group:/aws/codebuild/bos-dev-images" -> null
+      - deletion_protection_enabled = false -> null
+      - id                          = "/aws/codebuild/bos-dev-images" -> null
+      - kms_key_id                  = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - log_group_class             = "STANDARD" -> null
+      - name                        = "/aws/codebuild/bos-dev-images" -> null
+      - region                      = "us-east-1" -> null
+      - retention_in_days           = 30 -> null
+      - skip_destroy                = false -> null
+      - tags                        = {} -> null
+      - tags_all                    = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.image_build.aws_codebuild_project.images will be destroyed
+  - resource "aws_codebuild_project" "images" {
+      - arn                    = "arn:aws:codebuild:us-east-1:********5826:project/bos-dev-images" -> null
+      - auto_retry_limit       = 0 -> null
+      - badge_enabled          = false -> null
+      - build_timeout          = 60 -> null
+      - concurrent_build_limit = 0 -> null
+      - description            = "Build the BOS images of one release bundle and push them to bos-dev/* (started by scripts/app.sh only)" -> null
+      - encryption_key         = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - id                     = "arn:aws:codebuild:us-east-1:********5826:project/bos-dev-images" -> null
+      - name                   = "bos-dev-images" -> null
+      - project_visibility     = "PRIVATE" -> null
+      - queued_timeout         = 480 -> null
+      - region                 = "us-east-1" -> null
+      - service_role           = "arn:aws:iam::********5826:role/bos-dev-image-build" -> null
+      - tags                   = {} -> null
+      - tags_all               = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+        # (4 unchanged attributes hidden)
+
+      - artifacts {
+          - encryption_disabled    = false -> null
+            name                   = null
+          - override_artifact_name = false -> null
+          - type                   = "NO_ARTIFACTS" -> null
+            # (6 unchanged attributes hidden)
+        }
+
+      - cache {
+          - modes           = [] -> null
+          - type            = "NO_CACHE" -> null
+            # (2 unchanged attributes hidden)
+        }
+
+      - environment {
+          - compute_type                = "BUILD_GENERAL1_SMALL" -> null
+          - image                       = "aws/codebuild/amazonlinux-aarch64-standard:3.0" -> null
+          - image_pull_credentials_type = "CODEBUILD" -> null
+          - privileged_mode             = true -> null
+          - type                        = "ARM_CONTAINER" -> null
+            # (2 unchanged attributes hidden)
+
+          - environment_variable {
+              - name  = "RELEASE" -> null
+              - type  = "PLAINTEXT" -> null
+              - value = "none" -> null
+            }
+        }
+
+      - logs_config {
+          - cloudwatch_logs {
+              - group_name  = "/aws/codebuild/bos-dev-images" -> null
+              - status      = "ENABLED" -> null
+                # (1 unchanged attribute hidden)
+            }
+          - s3_logs {
+              - encryption_disabled = false -> null
+              - status              = "DISABLED" -> null
+                # (2 unchanged attributes hidden)
+            }
+        }
+
+      - source {
+          - buildspec           = <<-EOT
+                "phases":
+                  "build":
+                    "commands":
+                    - |-
+                      bash -euo pipefail <<'BOSBUILD'
+                      RELEASE="${RELEASE:-none}"
+                      BUCKET='bos-dev-artifacts-********5826'
+                      REGISTRY='********5826.dkr.ecr.us-east-1.amazonaws.com'
+                      PREFIX='bos-dev'
+                      IMAGES='memory brain salesops mission-control'
+                      REPOS='bos-v1.5 BOS-SalesOps bos-brain-v1.5 bos-memory-v1.5'
+                      [[ "$RELEASE" =~ ^r-[0-9]{8}-[0-9a-f]{8}$ ]] || { echo "STOP  RELEASE must look like r-YYYYMMDD-xxxxxxxx (scripts/app.sh sets it)"; exit 2; }
+                      echo "== BOS images for release $RELEASE"
+                
+                      missing=""
+                      for img in $IMAGES; do
+                        if aws ecr describe-images --repository-name "$PREFIX/$img" --image-ids imageTag="$RELEASE" >/dev/null 2>&1; then
+                          echo "ok    $img:$RELEASE already in the registry"
+                        else
+                          missing="$missing $img"
+                        fi
+                      done
+                      [ -n "$missing" ] || { echo "nothing to build"; exit 0; }
+                
+                      # Build tooling: the managed image ships Docker; add the compose and buildx plugins only if missing, pinned and
+                      # checked against the checksums their release publishes.
+                      plugin() { # plugin <name> <binary url> <checksum url> <name in the checksum file>
+                        local dir=$HOME/.docker/cli-plugins sum
+                        mkdir -p "$dir"
+                        curl -fsSL --retry 3 -o "$dir/docker-$1" "$2"
+                        sum=$(curl -fsSL --retry 3 "$3" | awk -v f="$4" '$2 == f || $2 == "*" f { print $1 }')
+                        [ -n "$sum" ] || { echo "no published checksum for $4"; return 1; }
+                        echo "$sum  $dir/docker-$1" | sha256sum --check --strict
+                        chmod +x "$dir/docker-$1"
+                      }
+                      if ! docker compose version >/dev/null 2>&1; then
+                        plugin compose "https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-aarch64" \
+                          "https://github.com/docker/compose/releases/download/v2.29.7/checksums.txt" "docker-compose-linux-aarch64"
+                      fi
+                      if ! docker buildx version >/dev/null 2>&1; then
+                        plugin buildx "https://github.com/docker/buildx/releases/download/v0.17.1/buildx-v0.17.1.linux-arm64" \
+                          "https://github.com/docker/buildx/releases/download/v0.17.1/checksums.txt" "buildx-v0.17.1.linux-arm64"
+                      fi
+                      docker compose version && docker buildx version
+                
+                      WORK=$(mktemp -d)
+                      aws s3 cp --only-show-errors --recursive "s3://$BUCKET/releases/$RELEASE/" "$WORK/release/"
+                      (cd "$WORK/release" && sha256sum --check --strict SHA256SUMS)
+                      for repo in $REPOS; do mkdir -p "$WORK/src/$repo" && tar -xzf "$WORK/release/$repo.tar.gz" -C "$WORK/src/$repo"; done
+                      cd "$WORK/src/bos-v1.5"
+                      # Build-time values only, exactly as env-from-ssm.py writes them on a sandbox (BOS_ENV=dev) host. The passwords
+                      # are placeholders that satisfy the compose file's required variables; no image contains them.
+                      cat >.env <<'BUILDENV'
+                      COMPOSE_PROJECT_NAME=bos-v15
+                      SALESOPS_DIR=../BOS-SalesOps
+                      MC_DIR=../BOS-SalesOps
+                      MEMORY_DIR=../bos-memory-v1.5
+                      BRAIN_DIR=../bos-brain-v1.5
+                      VITE_ANALYTICS_ENABLED=false
+                      VITE_GA4_MEASUREMENT_ID=
+                      POSTGRES_PASSWORD=build-only
+                      MEMORY_DB_PASSWORD=build-only
+                      SALESOPS_DB_PASSWORD=build-only
+                      BRAIN_DB_PASSWORD=build-only
+                      BUILDENV
+                
+                      # Base images come from Docker Hub; a shared build IP can hit its anonymous rate limit, so one retry.
+                      docker compose -f docker-compose.yml build || { echo "build failed; retrying once in 60 s"; sleep 60; docker compose -f docker-compose.yml build; }
+                
+                      aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+                      for img in $missing; do
+                        docker tag "bos-v15-$img:v1.5" "$REGISTRY/$PREFIX/$img:$RELEASE"
+                        docker push --quiet "$REGISTRY/$PREFIX/$img:$RELEASE"
+                        echo "pushed $PREFIX/$img:$RELEASE"
+                      done
+                      echo "images for $RELEASE are in the registry"
+                      BOSBUILD
+                "version": "0.2"
+            EOT -> null
+          - git_clone_depth     = 0 -> null
+          - insecure_ssl        = false -> null
+          - report_build_status = false -> null
+          - type                = "NO_SOURCE" -> null
+            # (1 unchanged attribute hidden)
+        }
+    }
+
+  # module.image_build.aws_iam_role.build will be destroyed
+  - resource "aws_iam_role" "build" {
+      - arn                   = "arn:aws:iam::********5826:role/bos-dev-image-build" -> null
+      - assume_role_policy    = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "sts:AssumeRole"
+                      - Condition = {
+                          - StringEquals = {
+                              - "aws:SourceAccount" = "********5826"
+                            }
+                        }
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - Service = "codebuild.amazonaws.com"
+                        }
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - create_date           = "2026-12-04T14:07:24Z" -> null
+      - description           = "CodeBuild: build BOS images from a release bundle and push them to bos-dev/*" -> null
+      - force_detach_policies = false -> null
+      - id                    = "bos-dev-image-build" -> null
+      - managed_policy_arns   = [] -> null
+      - max_session_duration  = 3600 -> null
+      - name                  = "bos-dev-image-build" -> null
+      - path                  = "/" -> null
+      - tags                  = {} -> null
+      - tags_all              = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - unique_id             = "AROA5BM4AIZBEAK7GNUKX" -> null
+        # (2 unchanged attributes hidden)
+
+      - inline_policy {
+          - name   = "build" -> null
+          - policy = jsonencode(
+                {
+                  - Statement = [
+                      - {
+                          - Action   = [
+                              - "logs:PutLogEvents",
+                              - "logs:CreateLogStream",
+                            ]
+                          - Effect   = "Allow"
+                          - Resource = "arn:aws:logs:us-east-1:********5826:log-group:/aws/codebuild/bos-dev-images:*"
+                          - Sid      = "OwnLogs"
+                        },
+                      - {
+                          - Action    = [
+                              - "kms:GenerateDataKey",
+                              - "kms:DescribeKey",
+                              - "kms:Decrypt",
+                            ]
+                          - Condition = {
+                              - StringEquals = {
+                                  - "kms:ViaService" = [
+                                      - "s3.us-east-1.amazonaws.com",
+                                      - "ecr.us-east-1.amazonaws.com",
+                                      - "codebuild.us-east-1.amazonaws.com",
+                                    ]
+                                }
+                            }
+                          - Effect    = "Allow"
+                          - Resource  = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1"
+                          - Sid       = "EnvironmentKeyThroughServices"
+                        },
+                    ]
+                  - Version   = "2012-10-17"
+                }
+            ) -> null
+        }
+      - inline_policy {
+          - name   = "push-images" -> null
+          - policy = jsonencode(
+                {
+                  - Statement = [
+                      - {
+                          - Action   = "ecr:GetAuthorizationToken"
+                          - Effect   = "Allow"
+                          - Resource = "*"
+                          - Sid      = "RegistryLogin"
+                        },
+                      - {
+                          - Action   = [
+                              - "ecr:UploadLayerPart",
+                              - "ecr:PutImage",
+                              - "ecr:InitiateLayerUpload",
+                              - "ecr:GetDownloadUrlForLayer",
+                              - "ecr:DescribeImages",
+                              - "ecr:CompleteLayerUpload",
+                              - "ecr:BatchGetImage",
+                              - "ecr:BatchCheckLayerAvailability",
+                            ]
+                          - Effect   = "Allow"
+                          - Resource = [
+                              - "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/salesops",
+                              - "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/mission-control",
+                              - "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/memory",
+                              - "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/brain",
+                            ]
+                          - Sid      = "PushBosImages"
+                        },
+                    ]
+                  - Version   = "2012-10-17"
+                }
+            ) -> null
+        }
+      - inline_policy {
+          - name   = "read-release-bundles" -> null
+          - policy = jsonencode(
+                {
+                  - Statement = [
+                      - {
+                          - Action    = "s3:ListBucket"
+                          - Condition = {
+                              - StringLike = {
+                                  - "s3:prefix" = "releases/*"
+                                }
+                            }
+                          - Effect    = "Allow"
+                          - Resource  = "arn:aws:s3:::bos-dev-artifacts-********5826"
+                          - Sid       = "ListReleases"
+                        },
+                      - {
+                          - Action   = "s3:GetObject"
+                          - Effect   = "Allow"
+                          - Resource = "arn:aws:s3:::bos-dev-artifacts-********5826/releases/*"
+                          - Sid      = "ReadReleases"
+                        },
+                      - {
+                          - Action    = "kms:Decrypt"
+                          - Condition = {
+                              - StringEquals = {
+                                  - "kms:ViaService" = "s3.us-east-1.amazonaws.com"
+                                }
+                            }
+                          - Effect    = "Allow"
+                          - Resource  = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1"
+                          - Sid       = "DecryptThroughS3Only"
+                        },
+                    ]
+                  - Version   = "2012-10-17"
+                }
+            ) -> null
+        }
+    }
+
+  # module.image_build.aws_iam_role_policy.build will be destroyed
+  - resource "aws_iam_role_policy" "build" {
+      - id          = "bos-dev-image-build:build" -> null
+      - name        = "build" -> null
+      - policy      = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action   = [
+                          - "logs:PutLogEvents",
+                          - "logs:CreateLogStream",
+                        ]
+                      - Effect   = "Allow"
+                      - Resource = "arn:aws:logs:us-east-1:********5826:log-group:/aws/codebuild/bos-dev-images:*"
+                      - Sid      = "OwnLogs"
+                    },
+                  - {
+                      - Action    = [
+                          - "kms:GenerateDataKey",
+                          - "kms:DescribeKey",
+                          - "kms:Decrypt",
+                        ]
+                      - Condition = {
+                          - StringEquals = {
+                              - "kms:ViaService" = [
+                                  - "s3.us-east-1.amazonaws.com",
+                                  - "ecr.us-east-1.amazonaws.com",
+                                  - "codebuild.us-east-1.amazonaws.com",
+                                ]
+                            }
+                        }
+                      - Effect    = "Allow"
+                      - Resource  = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1"
+                      - Sid       = "EnvironmentKeyThroughServices"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - role        = "bos-dev-image-build" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.image_build.aws_iam_role_policy.push_images will be destroyed
+  - resource "aws_iam_role_policy" "push_images" {
+      - id          = "bos-dev-image-build:push-images" -> null
+      - name        = "push-images" -> null
+      - policy      = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action   = "ecr:GetAuthorizationToken"
+                      - Effect   = "Allow"
+                      - Resource = "*"
+                      - Sid      = "RegistryLogin"
+                    },
+                  - {
+                      - Action   = [
+                          - "ecr:UploadLayerPart",
+                          - "ecr:PutImage",
+                          - "ecr:InitiateLayerUpload",
+                          - "ecr:GetDownloadUrlForLayer",
+                          - "ecr:DescribeImages",
+                          - "ecr:CompleteLayerUpload",
+                          - "ecr:BatchGetImage",
+                          - "ecr:BatchCheckLayerAvailability",
+                        ]
+                      - Effect   = "Allow"
+                      - Resource = [
+                          - "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/salesops",
+                          - "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/mission-control",
+                          - "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/memory",
+                          - "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/brain",
+                        ]
+                      - Sid      = "PushBosImages"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - role        = "bos-dev-image-build" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.image_build.aws_iam_role_policy.read_releases will be destroyed
+  - resource "aws_iam_role_policy" "read_releases" {
+      - id          = "bos-dev-image-build:read-release-bundles" -> null
+      - name        = "read-release-bundles" -> null
+      - policy      = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "s3:ListBucket"
+                      - Condition = {
+                          - StringLike = {
+                              - "s3:prefix" = "releases/*"
+                            }
+                        }
+                      - Effect    = "Allow"
+                      - Resource  = "arn:aws:s3:::bos-dev-artifacts-********5826"
+                      - Sid       = "ListReleases"
+                    },
+                  - {
+                      - Action   = "s3:GetObject"
+                      - Effect   = "Allow"
+                      - Resource = "arn:aws:s3:::bos-dev-artifacts-********5826/releases/*"
+                      - Sid      = "ReadReleases"
+                    },
+                  - {
+                      - Action    = "kms:Decrypt"
+                      - Condition = {
+                          - StringEquals = {
+                              - "kms:ViaService" = "s3.us-east-1.amazonaws.com"
+                            }
+                        }
+                      - Effect    = "Allow"
+                      - Resource  = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1"
+                      - Sid       = "DecryptThroughS3Only"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - role        = "bos-dev-image-build" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.kms.aws_kms_alias.this will be destroyed
+  - resource "aws_kms_alias" "this" {
+      - arn            = "arn:aws:kms:us-east-1:********5826:alias/bos-dev" -> null
+      - id             = "alias/bos-dev" -> null
+      - name           = "alias/bos-dev" -> null
+      - region         = "us-east-1" -> null
+      - target_key_arn = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - target_key_id  = "2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.kms.aws_kms_key.this will be destroyed
+  - resource "aws_kms_key" "this" {
+      - arn                                = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - bypass_policy_lockout_safety_check = false -> null
+      - customer_master_key_spec           = "SYMMETRIC_DEFAULT" -> null
+      - deletion_window_in_days            = 7 -> null
+      - description                        = "BOS environment key: SSM SecureStrings, logs and alarm notifications." -> null
+      - enable_key_rotation                = true -> null
+      - id                                 = "2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - is_enabled                         = true -> null
+      - key_id                             = "2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - key_usage                          = "ENCRYPT_DECRYPT" -> null
+      - multi_region                       = false -> null
+      - policy                             = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "kms:*"
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - AWS = "arn:aws:iam::********5826:root"
+                        }
+                      - Resource  = "*"
+                      - Sid       = "AccountAdministersThroughIam"
+                    },
+                  - {
+                      - Action    = [
+                          - "kms:ReEncrypt*",
+                          - "kms:GenerateDataKey*",
+                          - "kms:Encrypt",
+                          - "kms:DescribeKey",
+                          - "kms:Decrypt",
+                        ]
+                      - Condition = {
+                          - StringEquals = {
+                              - "aws:SourceAccount" = "********5826"
+                            }
+                        }
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - Service = [
+                              - "sns.amazonaws.com",
+                              - "logs.us-east-1.amazonaws.com",
+                              - "cloudwatch.amazonaws.com",
+                              - "budgets.amazonaws.com",
+                            ]
+                        }
+                      - Resource  = "*"
+                      - Sid       = "AwsServicesForThisAccount"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - region                             = "us-east-1" -> null
+      - rotation_period_in_days            = 365 -> null
+      - tags                               = {
+          - "Name" = "bos-dev"
+        } -> null
+      - tags_all                           = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+        # (2 unchanged attributes hidden)
+    }
+
+  # module.monitoring.aws_budgets_budget.monthly[0] will be destroyed
+  - resource "aws_budgets_budget" "monthly" {
+      - account_id        = "********5826" -> null
+      - arn               = "arn:aws:budgets::********5826:budget/bos-dev-monthly" -> null
+      - budget_type       = "COST" -> null
+      - id                = "********5826:bos-dev-monthly" -> null
+      - limit_amount      = "40.0" -> null
+      - limit_unit        = "USD" -> null
+      - metrics           = [] -> null
+      - name              = "bos-dev-monthly" -> null
+      - tags              = {} -> null
+      - tags_all          = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - time_period_end   = "2087-06-15_00:00" -> null
+      - time_period_start = "2026-12-01_00:00" -> null
+      - time_unit         = "MONTHLY" -> null
+        # (2 unchanged attributes hidden)
+
+      - cost_filter {
+          - name   = "TagKeyValue" -> null
+          - values = [
+              - "user:Environment${var.environment}",
+            ] -> null
+        }
+
+      - cost_types {
+          - include_credit             = true -> null
+          - include_discount           = true -> null
+          - include_other_subscription = true -> null
+          - include_recurring          = true -> null
+          - include_refund             = true -> null
+          - include_subscription       = true -> null
+          - include_support            = true -> null
+          - include_tax                = true -> null
+          - include_upfront            = true -> null
+          - use_amortized              = false -> null
+          - use_blended                = false -> null
+        }
+
+      - notification {
+          - comparison_operator        = "GREATER_THAN" -> null
+          - notification_type          = "ACTUAL" -> null
+          - subscriber_email_addresses = [] -> null
+          - subscriber_sns_topic_arns  = [
+              - "arn:aws:sns:us-east-1:********5826:bos-dev-alerts",
+            ] -> null
+          - threshold                  = 80 -> null
+          - threshold_type             = "PERCENTAGE" -> null
+        }
+      - notification {
+          - comparison_operator        = "GREATER_THAN" -> null
+          - notification_type          = "FORECASTED" -> null
+          - subscriber_email_addresses = [] -> null
+          - subscriber_sns_topic_arns  = [
+              - "arn:aws:sns:us-east-1:********5826:bos-dev-alerts",
+            ] -> null
+          - threshold                  = 100 -> null
+          - threshold_type             = "PERCENTAGE" -> null
+        }
+    }
+
+  # module.monitoring.aws_sns_topic.alerts will be destroyed
+  - resource "aws_sns_topic" "alerts" {
+      - application_success_feedback_sample_rate = 0 -> null
+      - arn                                      = "arn:aws:sns:us-east-1:********5826:bos-dev-alerts" -> null
+      - content_based_deduplication              = false -> null
+      - fifo_topic                               = false -> null
+      - firehose_success_feedback_sample_rate    = 0 -> null
+      - http_success_feedback_sample_rate        = 0 -> null
+      - id                                       = "arn:aws:sns:us-east-1:********5826:bos-dev-alerts" -> null
+      - kms_master_key_id                        = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - lambda_success_feedback_sample_rate      = 0 -> null
+      - maximum_message_size                     = 0 -> null
+      - name                                     = "bos-dev-alerts" -> null
+      - owner                                    = "********5826" -> null
+      - policy                                   = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "sns:Publish"
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - Service = [
+                              - "cloudwatch.amazonaws.com",
+                              - "budgets.amazonaws.com",
+                            ]
+                        }
+                      - Resource  = "arn:aws:sns:us-east-1:********5826:bos-dev-alerts"
+                      - Sid       = "CloudWatchAndBudgetsPublish"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - region                                   = "us-east-1" -> null
+      - signature_version                        = 0 -> null
+      - sqs_success_feedback_sample_rate         = 0 -> null
+      - tags                                     = {} -> null
+      - tags_all                                 = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+        # (17 unchanged attributes hidden)
+    }
+
+  # module.monitoring.aws_sns_topic_policy.alerts will be destroyed
+  - resource "aws_sns_topic_policy" "alerts" {
+      - arn    = "arn:aws:sns:us-east-1:********5826:bos-dev-alerts" -> null
+      - id     = "arn:aws:sns:us-east-1:********5826:bos-dev-alerts" -> null
+      - owner  = "********5826" -> null
+      - policy = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "sns:Publish"
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - Service = [
+                              - "cloudwatch.amazonaws.com",
+                              - "budgets.amazonaws.com",
+                            ]
+                        }
+                      - Resource  = "arn:aws:sns:us-east-1:********5826:bos-dev-alerts"
+                      - Sid       = "CloudWatchAndBudgetsPublish"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - region = "us-east-1" -> null
+    }
+
+  # module.network.aws_cloudwatch_log_group.flow[0] will be destroyed
+  - resource "aws_cloudwatch_log_group" "flow" {
+      - arn                         = "arn:aws:logs:us-east-1:********5826:log-group:/bos/bos-dev/vpc-flow" -> null
+      - deletion_protection_enabled = false -> null
+      - id                          = "/bos/bos-dev/vpc-flow" -> null
+      - kms_key_id                  = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - log_group_class             = "STANDARD" -> null
+      - name                        = "/bos/bos-dev/vpc-flow" -> null
+      - region                      = "us-east-1" -> null
+      - retention_in_days           = 14 -> null
+      - skip_destroy                = false -> null
+      - tags                        = {} -> null
+      - tags_all                    = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.network.aws_default_security_group.this will be destroyed
+  - resource "aws_default_security_group" "this" {
+      - arn                    = "arn:aws:ec2:us-east-1:********5826:security-group/sg-0c9726d62f64a63ab" -> null
+      - description            = "default VPC security group" -> null
+      - egress                 = [] -> null
+      - id                     = "sg-0c9726d62f64a63ab" -> null
+      - ingress                = [] -> null
+      - name                   = "default" -> null
+      - owner_id               = "********5826" -> null
+      - region                 = "us-east-1" -> null
+      - revoke_rules_on_delete = false -> null
+      - tags                   = {
+          - "Name" = "bos-dev-default-closed"
+        } -> null
+      - tags_all               = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-default-closed"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - vpc_id                 = "vpc-072be667a11dccb64" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.network.aws_flow_log.this[0] will be destroyed
+  - resource "aws_flow_log" "this" {
+      - arn                        = "arn:aws:ec2:us-east-1:********5826:vpc-flow-log/fl-098e13aacdd907c48" -> null
+      - iam_role_arn               = "arn:aws:iam::********5826:role/bos-dev-vpc-flow" -> null
+      - id                         = "fl-098e13aacdd907c48" -> null
+      - log_destination            = "arn:aws:logs:us-east-1:********5826:log-group:/bos/bos-dev/vpc-flow" -> null
+      - log_destination_type       = "cloud-watch-logs" -> null
+      - log_format                 = "${version} ${account-id} ${interface-id} ${srcaddr} ${dstaddr} ${srcport} ${dstport} ${protocol} ${packets} ${bytes} ${start} ${end} ${action} ${log-status}" -> null
+      - max_aggregation_interval   = 600 -> null
+      - region                     = "us-east-1" -> null
+      - tags                       = {
+          - "Name" = "bos-dev-vpc-flow"
+        } -> null
+      - tags_all                   = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-vpc-flow"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - traffic_type               = "ALL" -> null
+      - vpc_id                     = "vpc-072be667a11dccb64" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.network.aws_iam_role.flow[0] will be destroyed
+  - resource "aws_iam_role" "flow" {
+      - arn                   = "arn:aws:iam::********5826:role/bos-dev-vpc-flow" -> null
+      - assume_role_policy    = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "sts:AssumeRole"
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - Service = "vpc-flow-logs.amazonaws.com"
+                        }
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - create_date           = "2026-12-04T14:07:24Z" -> null
+      - force_detach_policies = false -> null
+      - id                    = "bos-dev-vpc-flow" -> null
+      - managed_policy_arns   = [] -> null
+      - max_session_duration  = 3600 -> null
+      - name                  = "bos-dev-vpc-flow" -> null
+      - path                  = "/" -> null
+      - tags                  = {} -> null
+      - tags_all              = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - unique_id             = "AROA5BM4AIZBKL7PCZMKT" -> null
+        # (3 unchanged attributes hidden)
+
+      - inline_policy {
+          - name   = "write-flow-logs" -> null
+          - policy = jsonencode(
+                {
+                  - Statement = [
+                      - {
+                          - Action   = [
+                              - "logs:PutLogEvents",
+                              - "logs:DescribeLogStreams",
+                              - "logs:CreateLogStream",
+                            ]
+                          - Effect   = "Allow"
+                          - Resource = "arn:aws:logs:us-east-1:********5826:log-group:/bos/bos-dev/vpc-flow:*"
+                          - Sid      = "WriteOnlyThisLogGroup"
+                        },
+                    ]
+                  - Version   = "2012-10-17"
+                }
+            ) -> null
+        }
+    }
+
+  # module.network.aws_iam_role_policy.flow[0] will be destroyed
+  - resource "aws_iam_role_policy" "flow" {
+      - id          = "bos-dev-vpc-flow:write-flow-logs" -> null
+      - name        = "write-flow-logs" -> null
+      - policy      = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action   = [
+                          - "logs:PutLogEvents",
+                          - "logs:DescribeLogStreams",
+                          - "logs:CreateLogStream",
+                        ]
+                      - Effect   = "Allow"
+                      - Resource = "arn:aws:logs:us-east-1:********5826:log-group:/bos/bos-dev/vpc-flow:*"
+                      - Sid      = "WriteOnlyThisLogGroup"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - role        = "bos-dev-vpc-flow" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.network.aws_internet_gateway.this will be destroyed
+  - resource "aws_internet_gateway" "this" {
+      - arn      = "arn:aws:ec2:us-east-1:********5826:internet-gateway/igw-02c5607e64920aabc" -> null
+      - id       = "igw-02c5607e64920aabc" -> null
+      - owner_id = "********5826" -> null
+      - region   = "us-east-1" -> null
+      - tags     = {
+          - "Name" = "bos-dev"
+        } -> null
+      - tags_all = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - vpc_id   = "vpc-072be667a11dccb64" -> null
+    }
+
+  # module.network.aws_route.internet will be destroyed
+  - resource "aws_route" "internet" {
+      - destination_cidr_block      = "0.0.0.0/0" -> null
+      - gateway_id                  = "igw-02c5607e64920aabc" -> null
+      - id                          = "r-rtb-0e423f41bed4369671080289494" -> null
+      - igw_firewall                = [] -> null
+      - origin                      = "CreateRoute" -> null
+      - region                      = "us-east-1" -> null
+      - route_table_id              = "rtb-0e423f41bed436967" -> null
+      - state                       = "active" -> null
+        # (14 unchanged attributes hidden)
+    }
+
+  # module.network.aws_route_table.public will be destroyed
+  - resource "aws_route_table" "public" {
+      - arn              = "arn:aws:ec2:us-east-1:********5826:route-table/rtb-0e423f41bed436967" -> null
+      - id               = "rtb-0e423f41bed436967" -> null
+      - owner_id         = "********5826" -> null
+      - propagating_vgws = [] -> null
+      - region           = "us-east-1" -> null
+      - route            = [
+          - {
+              - cidr_block                 = "0.0.0.0/0"
+              - gateway_id                 = "igw-02c5607e64920aabc"
+                # (12 unchanged attributes hidden)
+            },
+        ] -> null
+      - tags             = {
+          - "Name" = "bos-dev-public"
+        } -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-public"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - vpc_id           = "vpc-072be667a11dccb64" -> null
+    }
+
+  # module.network.aws_route_table_association.public["us-east-1a"] will be destroyed
+  - resource "aws_route_table_association" "public" {
+      - id             = "rtbassoc-039c2431de8410a74" -> null
+      - region         = "us-east-1" -> null
+      - route_table_id = "rtb-0e423f41bed436967" -> null
+      - subnet_id      = "subnet-0b2b7a689fa4d7cdf" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.network.aws_subnet.public["us-east-1a"] will be destroyed
+  - resource "aws_subnet" "public" {
+      - arn                                            = "arn:aws:ec2:us-east-1:********5826:subnet/subnet-0b2b7a689fa4d7cdf" -> null
+      - assign_ipv6_address_on_creation                = false -> null
+      - availability_zone                              = "us-east-1a" -> null
+      - availability_zone_id                           = "use1-az1" -> null
+      - cidr_block                                     = "10.40.0.0/24" -> null
+      - enable_dns64                                   = false -> null
+      - enable_lni_at_device_index                     = 0 -> null
+      - enable_resource_name_dns_a_record_on_launch    = false -> null
+      - enable_resource_name_dns_aaaa_record_on_launch = false -> null
+      - id                                             = "subnet-0b2b7a689fa4d7cdf" -> null
+      - ipv6_native                                    = false -> null
+      - map_customer_owned_ip_on_launch                = false -> null
+      - map_public_ip_on_launch                        = false -> null
+      - owner_id                                       = "********5826" -> null
+      - private_dns_hostname_type_on_launch            = "ip-name" -> null
+      - region                                         = "us-east-1" -> null
+      - tags                                           = {
+          - "Name" = "bos-dev-public-us-east-1a"
+          - "Tier" = "public"
+        } -> null
+      - tags_all                                       = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-public-us-east-1a"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+          - "Tier"        = "public"
+        } -> null
+      - vpc_id                                         = "vpc-072be667a11dccb64" -> null
+        # (5 unchanged attributes hidden)
+    }
+
+  # module.network.aws_vpc.this will be destroyed
+  - resource "aws_vpc" "this" {
+      - arn                                  = "arn:aws:ec2:us-east-1:********5826:vpc/vpc-072be667a11dccb64" -> null
+      - assign_generated_ipv6_cidr_block     = false -> null
+      - cidr_block                           = "10.40.0.0/16" -> null
+      - default_network_acl_id               = "acl-0f7ad6e909f695225" -> null
+      - default_route_table_id               = "rtb-05e158b55ba99b7fe" -> null
+      - default_security_group_id            = "sg-0c9726d62f64a63ab" -> null
+      - dhcp_options_id                      = "dopt-050f46eda9001e98b" -> null
+      - enable_dns_hostnames                 = true -> null
+      - enable_dns_support                   = true -> null
+      - enable_network_address_usage_metrics = false -> null
+      - id                                   = "vpc-072be667a11dccb64" -> null
+      - instance_tenancy                     = "default" -> null
+      - ipv6_netmask_length                  = 0 -> null
+      - main_route_table_id                  = "rtb-05e158b55ba99b7fe" -> null
+      - network_firewall_association         = [] -> null
+      - owner_id                             = "********5826" -> null
+      - region                               = "us-east-1" -> null
+      - tags                                 = {
+          - "Name" = "bos-dev"
+        } -> null
+      - tags_all                             = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+        # (4 unchanged attributes hidden)
+    }
+
+  # module.registry.aws_ecr_lifecycle_policy.this["brain"] will be destroyed
+  - resource "aws_ecr_lifecycle_policy" "this" {
+      - id          = "bos-dev/brain" -> null
+      - policy      = jsonencode(
+            {
+              - rules = [
+                  - {
+                      - action       = {
+                          - type = "expire"
+                        }
+                      - description  = "Keep the newest 5 images"
+                      - rulePriority = 1
+                      - selection    = {
+                          - countNumber = 5
+                          - countType   = "imageCountMoreThan"
+                          - tagStatus   = "any"
+                        }
+                    },
+                ]
+            }
+        ) -> null
+      - region      = "us-east-1" -> null
+      - registry_id = "********5826" -> null
+      - repository  = "bos-dev/brain" -> null
+    }
+
+  # module.registry.aws_ecr_lifecycle_policy.this["memory"] will be destroyed
+  - resource "aws_ecr_lifecycle_policy" "this" {
+      - id          = "bos-dev/memory" -> null
+      - policy      = jsonencode(
+            {
+              - rules = [
+                  - {
+                      - action       = {
+                          - type = "expire"
+                        }
+                      - description  = "Keep the newest 5 images"
+                      - rulePriority = 1
+                      - selection    = {
+                          - countNumber = 5
+                          - countType   = "imageCountMoreThan"
+                          - tagStatus   = "any"
+                        }
+                    },
+                ]
+            }
+        ) -> null
+      - region      = "us-east-1" -> null
+      - registry_id = "********5826" -> null
+      - repository  = "bos-dev/memory" -> null
+    }
+
+  # module.registry.aws_ecr_lifecycle_policy.this["mission-control"] will be destroyed
+  - resource "aws_ecr_lifecycle_policy" "this" {
+      - id          = "bos-dev/mission-control" -> null
+      - policy      = jsonencode(
+            {
+              - rules = [
+                  - {
+                      - action       = {
+                          - type = "expire"
+                        }
+                      - description  = "Keep the newest 5 images"
+                      - rulePriority = 1
+                      - selection    = {
+                          - countNumber = 5
+                          - countType   = "imageCountMoreThan"
+                          - tagStatus   = "any"
+                        }
+                    },
+                ]
+            }
+        ) -> null
+      - region      = "us-east-1" -> null
+      - registry_id = "********5826" -> null
+      - repository  = "bos-dev/mission-control" -> null
+    }
+
+  # module.registry.aws_ecr_lifecycle_policy.this["salesops"] will be destroyed
+  - resource "aws_ecr_lifecycle_policy" "this" {
+      - id          = "bos-dev/salesops" -> null
+      - policy      = jsonencode(
+            {
+              - rules = [
+                  - {
+                      - action       = {
+                          - type = "expire"
+                        }
+                      - description  = "Keep the newest 5 images"
+                      - rulePriority = 1
+                      - selection    = {
+                          - countNumber = 5
+                          - countType   = "imageCountMoreThan"
+                          - tagStatus   = "any"
+                        }
+                    },
+                ]
+            }
+        ) -> null
+      - region      = "us-east-1" -> null
+      - registry_id = "********5826" -> null
+      - repository  = "bos-dev/salesops" -> null
+    }
+
+  # module.registry.aws_ecr_repository.this["brain"] will be destroyed
+  - resource "aws_ecr_repository" "this" {
+      - arn                  = "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/brain" -> null
+      - force_delete         = true -> null
+      - id                   = "bos-dev/brain" -> null
+      - image_tag_mutability = "IMMUTABLE" -> null
+      - name                 = "bos-dev/brain" -> null
+      - region               = "us-east-1" -> null
+      - registry_id          = "********5826" -> null
+      - repository_url       = "********5826.dkr.ecr.us-east-1.amazonaws.com/bos-dev/brain" -> null
+      - tags                 = {
+          - "Name" = "bos-dev/brain"
+        } -> null
+      - tags_all             = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev/brain"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+
+      - encryption_configuration {
+          - encryption_type = "KMS" -> null
+          - kms_key         = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+        }
+
+      - image_scanning_configuration {
+          - scan_on_push = true -> null
+        }
+    }
+
+  # module.registry.aws_ecr_repository.this["memory"] will be destroyed
+  - resource "aws_ecr_repository" "this" {
+      - arn                  = "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/memory" -> null
+      - force_delete         = true -> null
+      - id                   = "bos-dev/memory" -> null
+      - image_tag_mutability = "IMMUTABLE" -> null
+      - name                 = "bos-dev/memory" -> null
+      - region               = "us-east-1" -> null
+      - registry_id          = "********5826" -> null
+      - repository_url       = "********5826.dkr.ecr.us-east-1.amazonaws.com/bos-dev/memory" -> null
+      - tags                 = {
+          - "Name" = "bos-dev/memory"
+        } -> null
+      - tags_all             = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev/memory"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+
+      - encryption_configuration {
+          - encryption_type = "KMS" -> null
+          - kms_key         = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+        }
+
+      - image_scanning_configuration {
+          - scan_on_push = true -> null
+        }
+    }
+
+  # module.registry.aws_ecr_repository.this["mission-control"] will be destroyed
+  - resource "aws_ecr_repository" "this" {
+      - arn                  = "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/mission-control" -> null
+      - force_delete         = true -> null
+      - id                   = "bos-dev/mission-control" -> null
+      - image_tag_mutability = "IMMUTABLE" -> null
+      - name                 = "bos-dev/mission-control" -> null
+      - region               = "us-east-1" -> null
+      - registry_id          = "********5826" -> null
+      - repository_url       = "********5826.dkr.ecr.us-east-1.amazonaws.com/bos-dev/mission-control" -> null
+      - tags                 = {
+          - "Name" = "bos-dev/mission-control"
+        } -> null
+      - tags_all             = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev/mission-control"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+
+      - encryption_configuration {
+          - encryption_type = "KMS" -> null
+          - kms_key         = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+        }
+
+      - image_scanning_configuration {
+          - scan_on_push = true -> null
+        }
+    }
+
+  # module.registry.aws_ecr_repository.this["salesops"] will be destroyed
+  - resource "aws_ecr_repository" "this" {
+      - arn                  = "arn:aws:ecr:us-east-1:********5826:repository/bos-dev/salesops" -> null
+      - force_delete         = true -> null
+      - id                   = "bos-dev/salesops" -> null
+      - image_tag_mutability = "IMMUTABLE" -> null
+      - name                 = "bos-dev/salesops" -> null
+      - region               = "us-east-1" -> null
+      - registry_id          = "********5826" -> null
+      - repository_url       = "********5826.dkr.ecr.us-east-1.amazonaws.com/bos-dev/salesops" -> null
+      - tags                 = {
+          - "Name" = "bos-dev/salesops"
+        } -> null
+      - tags_all             = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev/salesops"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+
+      - encryption_configuration {
+          - encryption_type = "KMS" -> null
+          - kms_key         = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+        }
+
+      - image_scanning_configuration {
+          - scan_on_push = true -> null
+        }
+    }
+
+  # module.scheduler.aws_iam_role.scheduler will be destroyed
+  - resource "aws_iam_role" "scheduler" {
+      - arn                   = "arn:aws:iam::********5826:role/bos-dev-scheduler" -> null
+      - assume_role_policy    = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "sts:AssumeRole"
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - Service = "scheduler.amazonaws.com"
+                        }
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - create_date           = "2026-12-04T14:07:24Z" -> null
+      - force_detach_policies = false -> null
+      - id                    = "bos-dev-scheduler" -> null
+      - managed_policy_arns   = [] -> null
+      - max_session_duration  = 3600 -> null
+      - name                  = "bos-dev-scheduler" -> null
+      - path                  = "/" -> null
+      - tags                  = {} -> null
+      - tags_all              = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - unique_id             = "AROA5BM4AIZBHTYD25EA6" -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.fernet["PERSON_TOKEN_ENCRYPTION_KEY"] will be destroyed
+  - resource "aws_ssm_parameter" "fernet" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/PERSON_TOKEN_ENCRYPTION_KEY" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/PERSON_TOKEN_ENCRYPTION_KEY" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - name             = "/bos-dev/PERSON_TOKEN_ENCRYPTION_KEY" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.generated["BOSM_SESSION_SECRET"] will be destroyed
+  - resource "aws_ssm_parameter" "generated" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/BOSM_SESSION_SECRET" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/BOSM_SESSION_SECRET" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - name             = "/bos-dev/BOSM_SESSION_SECRET" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.generated["BRAIN_DB_PASSWORD"] will be destroyed
+  - resource "aws_ssm_parameter" "generated" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/BRAIN_DB_PASSWORD" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/BRAIN_DB_PASSWORD" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - name             = "/bos-dev/BRAIN_DB_PASSWORD" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.generated["BRAIN_SERVER_TOKEN"] will be destroyed
+  - resource "aws_ssm_parameter" "generated" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/BRAIN_SERVER_TOKEN" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/BRAIN_SERVER_TOKEN" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - name             = "/bos-dev/BRAIN_SERVER_TOKEN" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.generated["CONNECTOR_TOKEN"] will be destroyed
+  - resource "aws_ssm_parameter" "generated" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/CONNECTOR_TOKEN" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/CONNECTOR_TOKEN" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - name             = "/bos-dev/CONNECTOR_TOKEN" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.generated["MEMORY_DB_PASSWORD"] will be destroyed
+  - resource "aws_ssm_parameter" "generated" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/MEMORY_DB_PASSWORD" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/MEMORY_DB_PASSWORD" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - name             = "/bos-dev/MEMORY_DB_PASSWORD" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.generated["POSTGRES_PASSWORD"] will be destroyed
+  - resource "aws_ssm_parameter" "generated" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/POSTGRES_PASSWORD" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/POSTGRES_PASSWORD" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - name             = "/bos-dev/POSTGRES_PASSWORD" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.generated["SALESOPS_DB_PASSWORD"] will be destroyed
+  - resource "aws_ssm_parameter" "generated" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/SALESOPS_DB_PASSWORD" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/SALESOPS_DB_PASSWORD" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - name             = "/bos-dev/SALESOPS_DB_PASSWORD" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.generated["SALESOPS_SESSION_SECRET"] will be destroyed
+  - resource "aws_ssm_parameter" "generated" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/SALESOPS_SESSION_SECRET" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/SALESOPS_SESSION_SECRET" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - name             = "/bos-dev/SALESOPS_SESSION_SECRET" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.placeholder["GOOGLE_OAUTH_CLIENT_ID"] will be destroyed
+  - resource "aws_ssm_parameter" "placeholder" {
+      - arn             = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/GOOGLE_OAUTH_CLIENT_ID" -> null
+      - data_type       = "text" -> null
+      - has_value_wo    = false -> null
+      - id              = "/bos-dev/GOOGLE_OAUTH_CLIENT_ID" -> null
+      - key_id          = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - name            = "/bos-dev/GOOGLE_OAUTH_CLIENT_ID" -> null
+      - region          = "us-east-1" -> null
+      - tags            = {} -> null
+      - tags_all        = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier            = "Standard" -> null
+      - type            = "SecureString" -> null
+      - value           = (sensitive value) -> null
+      - value_wo        = (write-only attribute) -> null
+      - version         = 1 -> null
+        # (2 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.placeholder["GOOGLE_OAUTH_CLIENT_SECRET"] will be destroyed
+  - resource "aws_ssm_parameter" "placeholder" {
+      - arn             = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/GOOGLE_OAUTH_CLIENT_SECRET" -> null
+      - data_type       = "text" -> null
+      - has_value_wo    = false -> null
+      - id              = "/bos-dev/GOOGLE_OAUTH_CLIENT_SECRET" -> null
+      - key_id          = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - name            = "/bos-dev/GOOGLE_OAUTH_CLIENT_SECRET" -> null
+      - region          = "us-east-1" -> null
+      - tags            = {} -> null
+      - tags_all        = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier            = "Standard" -> null
+      - type            = "SecureString" -> null
+      - value           = (sensitive value) -> null
+      - value_wo        = (write-only attribute) -> null
+      - version         = 1 -> null
+        # (2 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.placeholder["MEMORY_OPS_TOKEN"] will be destroyed
+  - resource "aws_ssm_parameter" "placeholder" {
+      - arn             = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/MEMORY_OPS_TOKEN" -> null
+      - data_type       = "text" -> null
+      - has_value_wo    = false -> null
+      - id              = "/bos-dev/MEMORY_OPS_TOKEN" -> null
+      - key_id          = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - name            = "/bos-dev/MEMORY_OPS_TOKEN" -> null
+      - region          = "us-east-1" -> null
+      - tags            = {} -> null
+      - tags_all        = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier            = "Standard" -> null
+      - type            = "SecureString" -> null
+      - value           = (sensitive value) -> null
+      - value_wo        = (write-only attribute) -> null
+      - version         = 1 -> null
+        # (2 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.placeholder["MEMORY_TOKEN"] will be destroyed
+  - resource "aws_ssm_parameter" "placeholder" {
+      - arn             = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/MEMORY_TOKEN" -> null
+      - data_type       = "text" -> null
+      - has_value_wo    = false -> null
+      - id              = "/bos-dev/MEMORY_TOKEN" -> null
+      - key_id          = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - name            = "/bos-dev/MEMORY_TOKEN" -> null
+      - region          = "us-east-1" -> null
+      - tags            = {} -> null
+      - tags_all        = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier            = "Standard" -> null
+      - type            = "SecureString" -> null
+      - value           = (sensitive value) -> null
+      - value_wo        = (write-only attribute) -> null
+      - version         = 1 -> null
+        # (2 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.setting["BRAIN_MODEL"] will be destroyed
+  - resource "aws_ssm_parameter" "setting" {
+      - arn             = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/BRAIN_MODEL" -> null
+      - data_type       = "text" -> null
+      - has_value_wo    = false -> null
+      - id              = "/bos-dev/BRAIN_MODEL" -> null
+      - key_id          = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - name            = "/bos-dev/BRAIN_MODEL" -> null
+      - region          = "us-east-1" -> null
+      - tags            = {} -> null
+      - tags_all        = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier            = "Standard" -> null
+      - type            = "SecureString" -> null
+      - value           = (sensitive value) -> null
+      - value_wo        = (write-only attribute) -> null
+      - version         = 1 -> null
+        # (2 unchanged attributes hidden)
+    }
+
+  # module.security.aws_security_group.host will be destroyed
+  - resource "aws_security_group" "host" {
+      - arn                    = "arn:aws:ec2:us-east-1:********5826:security-group/sg-0a9e0eeeb1bca5538" -> null
+      - description            = "BOS host: HTTP and HTTPS in (Caddy), all out" -> null
+      - egress                 = [
+          - {
+              - cidr_blocks      = [
+                  - "0.0.0.0/0",
+                ]
+              - description      = "Packages, images, GitHub, SSM and AWS APIs"
+              - from_port        = 0
+              - ipv6_cidr_blocks = []
+              - prefix_list_ids  = []
+              - protocol         = "-1"
+              - security_groups  = []
+              - self             = false
+              - to_port          = 0
+            },
+        ] -> null
+      - id                     = "sg-0a9e0eeeb1bca5538" -> null
+      - ingress                = [
+          - {
+              - cidr_blocks      = [
+                  - "0.0.0.0/0",
+                ]
+              - description      = "HTTP/3 (QUIC) to Caddy"
+              - from_port        = 443
+              - ipv6_cidr_blocks = []
+              - prefix_list_ids  = []
+              - protocol         = "udp"
+              - security_groups  = []
+              - self             = false
+              - to_port          = 443
+            },
+          - {
+              - cidr_blocks      = [
+                  - "0.0.0.0/0",
+                ]
+              - description      = "HTTP: ACME challenge and redirect to HTTPS"
+              - from_port        = 80
+              - ipv6_cidr_blocks = []
+              - prefix_list_ids  = []
+              - protocol         = "tcp"
+              - security_groups  = []
+              - self             = false
+              - to_port          = 80
+            },
+          - {
+              - cidr_blocks      = [
+                  - "0.0.0.0/0",
+                ]
+              - description      = "HTTPS: Mission Control and the API"
+              - from_port        = 443
+              - ipv6_cidr_blocks = []
+              - prefix_list_ids  = []
+              - protocol         = "tcp"
+              - security_groups  = []
+              - self             = false
+              - to_port          = 443
+            },
+        ] -> null
+      - name                   = "bos-dev-host" -> null
+      - owner_id               = "********5826" -> null
+      - region                 = "us-east-1" -> null
+      - revoke_rules_on_delete = false -> null
+      - tags                   = {
+          - "Name" = "bos-dev-host"
+        } -> null
+      - tags_all               = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-host"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - vpc_id                 = "vpc-072be667a11dccb64" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.security.aws_vpc_security_group_egress_rule.all will be destroyed
+  - resource "aws_vpc_security_group_egress_rule" "all" {
+      - arn                    = "arn:aws:ec2:us-east-1:********5826:security-group-rule/sgr-09f1c42f9c662c8fe" -> null
+      - cidr_ipv4              = "0.0.0.0/0" -> null
+      - description            = "Packages, images, GitHub, SSM and AWS APIs" -> null
+      - id                     = "sgr-09f1c42f9c662c8fe" -> null
+      - ip_protocol            = "-1" -> null
+      - region                 = "us-east-1" -> null
+      - security_group_id      = "sg-0a9e0eeeb1bca5538" -> null
+      - security_group_rule_id = "sgr-09f1c42f9c662c8fe" -> null
+      - tags_all               = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+    }
+
+  # module.security.aws_vpc_security_group_ingress_rule.quic["0.0.0.0/0"] will be destroyed
+  - resource "aws_vpc_security_group_ingress_rule" "quic" {
+      - arn                    = "arn:aws:ec2:us-east-1:********5826:security-group-rule/sgr-01bb512f57c614c38" -> null
+      - cidr_ipv4              = "0.0.0.0/0" -> null
+      - description            = "HTTP/3 (QUIC) to Caddy" -> null
+      - from_port              = 443 -> null
+      - id                     = "sgr-01bb512f57c614c38" -> null
+      - ip_protocol            = "udp" -> null
+      - region                 = "us-east-1" -> null
+      - security_group_id      = "sg-0a9e0eeeb1bca5538" -> null
+      - security_group_rule_id = "sgr-01bb512f57c614c38" -> null
+      - tags_all               = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - to_port                = 443 -> null
+    }
+
+  # module.security.aws_vpc_security_group_ingress_rule.web["0.0.0.0/0-443"] will be destroyed
+  - resource "aws_vpc_security_group_ingress_rule" "web" {
+      - arn                    = "arn:aws:ec2:us-east-1:********5826:security-group-rule/sgr-02a4ef3c113cb41da" -> null
+      - cidr_ipv4              = "0.0.0.0/0" -> null
+      - description            = "HTTPS: Mission Control and the API" -> null
+      - from_port              = 443 -> null
+      - id                     = "sgr-02a4ef3c113cb41da" -> null
+      - ip_protocol            = "tcp" -> null
+      - region                 = "us-east-1" -> null
+      - security_group_id      = "sg-0a9e0eeeb1bca5538" -> null
+      - security_group_rule_id = "sgr-02a4ef3c113cb41da" -> null
+      - tags_all               = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - to_port                = 443 -> null
+    }
+
+  # module.security.aws_vpc_security_group_ingress_rule.web["0.0.0.0/0-80"] will be destroyed
+  - resource "aws_vpc_security_group_ingress_rule" "web" {
+      - arn                    = "arn:aws:ec2:us-east-1:********5826:security-group-rule/sgr-0f20601075842349b" -> null
+      - cidr_ipv4              = "0.0.0.0/0" -> null
+      - description            = "HTTP: ACME challenge and redirect to HTTPS" -> null
+      - from_port              = 80 -> null
+      - id                     = "sgr-0f20601075842349b" -> null
+      - ip_protocol            = "tcp" -> null
+      - region                 = "us-east-1" -> null
+      - security_group_id      = "sg-0a9e0eeeb1bca5538" -> null
+      - security_group_rule_id = "sgr-0f20601075842349b" -> null
+      - tags_all               = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - to_port                = 80 -> null
+    }
+
+  # module.storage.aws_ebs_volume.data will be destroyed
+  - resource "aws_ebs_volume" "data" {
+      - arn                        = "arn:aws:ec2:us-east-1:********5826:volume/vol-033e095dc975ea113" -> null
+      - availability_zone          = "us-east-1a" -> null
+      - create_time                = "2026-12-04T14:07:45Z" -> null
+      - encrypted                  = true -> null
+      - final_snapshot             = false -> null
+      - id                         = "vol-033e095dc975ea113" -> null
+      - iops                       = 3000 -> null
+      - kms_key_id                 = "arn:aws:kms:us-east-1:********5826:key/2bc034c3-f7cb-4f5c-947e-66b598faa5d1" -> null
+      - multi_attach_enabled       = false -> null
+      - region                     = "us-east-1" -> null
+      - size                       = 30 -> null
+      - tags                       = {
+          - "Name"     = "bos-dev-data"
+          - "Purpose"  = "docker-data"
+          - "Snapshot" = "bos-dev"
+        } -> null
+      - tags_all                   = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-data"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Purpose"     = "docker-data"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+          - "Snapshot"    = "bos-dev"
+        } -> null
+      - throughput                 = 125 -> null
+      - type                       = "gp3" -> null
+      - volume_initialization_rate = 0 -> null
+        # (2 unchanged attributes hidden)
+    }
+
+Plan: 0 to add, 0 to change, 69 to destroy.
+
+Changes to Outputs:
+  - alerts_topic_arn        = "arn:aws:sns:us-east-1:********5826:bos-dev-alerts" -> null
+  - app_document            = "bos-dev-app" -> null
+  - artifacts_bucket        = "bos-dev-artifacts-********5826" -> null
+  - data_volume_id          = "vol-033e095dc975ea113" -> null
+  - image_build_project     = "bos-dev-images" -> null
+  - image_repository_prefix = "bos-dev" -> null
+  - images                  = [
+      - "memory",
+      - "brain",
+      - "salesops",
+      - "mission-control",
+    ] -> null
+  - mission_control_url     = "https://x-x-x-x.sslip.io/mc/" -> null
+  - parameter_names         = [
+      - "/bos-dev/BOSM_SESSION_SECRET",
+      - "/bos-dev/BRAIN_DB_PASSWORD",
+      - "/bos-dev/BRAIN_MODEL",
+      - "/bos-dev/BRAIN_SERVER_TOKEN",
+      - "/bos-dev/CONNECTOR_TOKEN",
+      - "/bos-dev/GOOGLE_OAUTH_CLIENT_ID",
+      - "/bos-dev/GOOGLE_OAUTH_CLIENT_SECRET",
+      - "/bos-dev/MEMORY_DB_PASSWORD",
+      - "/bos-dev/MEMORY_OPS_TOKEN",
+      - "/bos-dev/MEMORY_TOKEN",
+      - "/bos-dev/PERSON_TOKEN_ENCRYPTION_KEY",
+      - "/bos-dev/POSTGRES_PASSWORD",
+      - "/bos-dev/SALESOPS_DB_PASSWORD",
+      - "/bos-dev/SALESOPS_SESSION_SECRET",
+    ] -> null
+  - server_hostname         = "x-x-x-x.sslip.io" -> null
+  - ssm_prefix              = "/bos-dev" -> null

@@ -1,0 +1,2044 @@
+
+Terraform used the selected providers to generate the following execution
+plan. Resource actions are indicated with the following symbols:
+  - destroy
+
+Terraform will perform the following actions:
+
+  # module.app.aws_ssm_document.app will be destroyed
+  - resource "aws_ssm_document" "app" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:document/bos-dev-app" -> null
+      - content          = jsonencode(
+            {
+              - description   = "BOS bos-dev: preflight checks, or hand off to the BOS deploy script"
+              - mainSteps     = [
+                  - {
+                      - action = "aws:runShellScript"
+                      - inputs = {
+                          - runCommand     = [
+                              - "bash <<'BOSSCRIPT'",
+                              - "set -uo pipefail",
+                              - "export PATH=\"$PATH:/snap/bin\"   # the AWS CLI is a snap (modules/compute user data)",
+                              - "ACTION='{{ action }}'",
+                              - "PREFIX='/bos-dev'",
+                              - "OTHER='/bos-staging'",
+                              - "REGION='us-east-1'",
+                              - "MIN_PARAMS=14",
+                              - "EXPECT_DATA=1",
+                              - "ROOT=/opt/salesops-v15",
+                              - "fail=0",
+                              - "ok() { echo \"ok    $*\"; }",
+                              - "bad() { echo \"FAIL  $*\"; fail=1; }",
+                              - "",
+                              - "echo \"== BOS host preflight: $(hostname) $(date -u +%FT%TZ)\"",
+                              - "[ -f /var/lib/bos-bootstrap.done ] && ok \"first boot finished\" || bad \"first boot not finished (see /var/log/bos-bootstrap.log)\"",
+                              - "if [ -f $ROOT/local/server.env ]; then",
+                              - "  ok \"server.env present: $(tr '\\n' ' ' < $ROOT/local/server.env)\"",
+                              - "  grep -q \"^BOS_SSM_PREFIX=$PREFIX$\" $ROOT/local/server.env && ok \"server.env names this environment's prefix\" || bad \"server.env prefix is not $PREFIX\"",
+                              - "else",
+                              - "  bad \"no $ROOT/local/server.env: env-from-ssm.py would fall back to production values\"",
+                              - "fi",
+                              - "[ -f $ROOT/local/docker-compose.sandbox.yml ] && ok \"sandbox overlay present (Gmail reader and worker off)\" || bad \"no sandbox overlay\"",
+                              - "docker compose version >/dev/null 2>&1 && ok \"$(docker --version)\" || bad \"docker compose missing\"",
+                              - "if [ \"$EXPECT_DATA\" = 1 ]; then",
+                              - "  mountpoint -q /var/lib/docker && ok \"data volume mounted at /var/lib/docker ($(df -h --output=size,avail /var/lib/docker | tail -1 | xargs))\" || bad \"/var/lib/docker is not the data volume\"",
+                              - "fi",
+                              - "free_gb=$(df -BG --output=avail /var/lib/docker 2>/dev/null | tail -1 | tr -dc 0-9)",
+                              - "[ \"${free_gb:-0}\" -ge 5 ] && ok \"$free_gb GB free for images and Postgres\" || bad \"under 5 GB free: the BOS deploy refuses to build\"",
+                              - "# Count names, not length(Parameters): the CLI pages results (10 per page) and applies --query per page.",
+                              - "n=$(aws ssm get-parameters-by-path --region \"$REGION\" --path \"$PREFIX\" --recursive --query 'Parameters[].Name' --output text 2>/dev/null | wc -w)",
+                              - "[ \"${n:-0}\" -ge \"$MIN_PARAMS\" ] && ok \"reads its own $n parameters under $PREFIX (names only, no values)\" || bad \"cannot read $MIN_PARAMS parameters under $PREFIX (got ${n:-error})\"",
+                              - "if [ -n \"$OTHER\" ]; then",
+                              - "  if err=$(aws ssm get-parameters-by-path --region \"$REGION\" --path \"$OTHER\" --max-items 1 2>&1 >/dev/null); then",
+                              - "    bad \"CAN read $OTHER: the host role is not scoped to its own environment\"",
+                              - "  elif echo \"$err\" | grep -q AccessDenied; then",
+                              - "    ok \"cannot read $OTHER (AccessDenied, as intended)\"",
+                              - "  else",
+                              - "    bad \"could not test $OTHER: $(echo \"$err\" | head -1)\"",
+                              - "  fi",
+                              - "fi",
+                              - "",
+                              - "if [ \"$ACTION\" = deploy ] && [ $fail = 0 ]; then",
+                              - "  echo \"== Deploy\"",
+                              - "  missing=\"\"",
+                              - "  for repo in bos-v1.5 BOS-SalesOps bos-memory-v1.5 bos-brain-v1.5; do",
+                              - "    [ -d \"$ROOT/$repo/.git\" ] || [ -f \"/home/bos/.ssh/deploy_$repo\" ] || missing=\"$missing $repo\"",
+                              - "  done",
+                              - "  if [ -n \"$missing\" ]; then",
+                              - "    echo \"STOP  the BOS service repos are not available on this host:$missing\"",
+                              - "    echo \"      salesops-v15-deploy.sh clones them with per-server GitHub deploy keys that only the BOS team can grant.\"",
+                              - "    echo \"      The host is ready (preflight passed); nothing was changed.\"",
+                              - "    exit 3",
+                              - "  fi",
+                              - "  DEPLOY=/usr/local/bin/salesops-v15-deploy",
+                              - "  [ -x \"$DEPLOY\" ] || DEPLOY=$ROOT/bos-v1.5/deploy/aws/salesops-v15-deploy.sh",
+                              - "  sudo -iu bos \"$DEPLOY\" --skip-email",
+                              - "  exit $?",
+                              - "fi",
+                              - "[ $fail = 0 ] && echo \"preflight: host ready\" || { echo \"preflight: NOT ready\"; exit 1; }",
+                              - "BOSSCRIPT",
+                            ]
+                          - timeoutSeconds = "3600"
+                        }
+                      - name   = "bos"
+                    },
+                ]
+              - parameters    = {
+                  - action = {
+                      - allowedValues = [
+                          - "preflight",
+                          - "deploy",
+                        ]
+                      - default       = "preflight"
+                      - description   = "preflight (read-only) or deploy"
+                      - type          = "String"
+                    }
+                }
+              - schemaVersion = "2.2"
+            }
+        ) -> null
+      - created_date     = "2026-12-03T17:41:52Z" -> null
+      - default_version  = "2" -> null
+      - description      = "BOS bos-dev: preflight checks, or hand off to the BOS deploy script" -> null
+      - document_format  = "JSON" -> null
+      - document_type    = "Command" -> null
+      - document_version = "2" -> null
+      - hash             = "f1325b7e91c041cf1ded4cc93b38bcd560863f0e0ea92dc4aae180352f6b2cde" -> null
+      - hash_type        = "Sha256" -> null
+      - id               = "bos-dev-app" -> null
+      - latest_version   = "2" -> null
+      - name             = "bos-dev-app" -> null
+      - owner            = "********5826" -> null
+      - parameter        = [
+          - {
+              - default_value = "preflight"
+              - description   = "preflight (read-only) or deploy"
+              - name          = "action"
+              - type          = "String"
+            },
+        ] -> null
+      - permissions      = {} -> null
+      - platform_types   = [
+          - "Linux",
+          - "MacOS",
+        ] -> null
+      - region           = "us-east-1" -> null
+      - schema_version   = "2.2" -> null
+      - status           = "Active" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - target_type      = "/AWS::EC2::Instance" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.backup.aws_dlm_lifecycle_policy.this will be destroyed
+  - resource "aws_dlm_lifecycle_policy" "this" {
+      - arn                = "arn:aws:dlm:us-east-1:********5826:policy/policy-0ce55c06513dbe162" -> null
+      - description        = "bos-dev root disk snapshots" -> null
+      - execution_role_arn = "arn:aws:iam::********5826:role/bos-dev-dlm" -> null
+      - id                 = "policy-0ce55c06513dbe162" -> null
+      - region             = "us-east-1" -> null
+      - state              = "ENABLED" -> null
+      - tags               = {
+          - "Name" = "bos-dev-snapshots"
+        } -> null
+      - tags_all           = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-snapshots"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+
+      - policy_details {
+          - copy_tags          = false -> null
+          - create_interval    = 0 -> null
+          - extend_deletion    = false -> null
+          - policy_language    = "STANDARD" -> null
+          - policy_type        = "EBS_SNAPSHOT_MANAGEMENT" -> null
+          - resource_locations = [
+              - "CLOUD",
+            ] -> null
+          - resource_types     = [
+              - "VOLUME",
+            ] -> null
+          - retain_interval    = 0 -> null
+          - target_tags        = {
+              - "Snapshot" = "bos-dev"
+            } -> null
+            # (1 unchanged attribute hidden)
+
+          - schedule {
+              - copy_tags     = true -> null
+              - name          = "daily" -> null
+              - tags_to_add   = {
+                  - "Purpose"        = "daily"
+                  - "SnapshotPolicy" = "bos-dev"
+                } -> null
+              - variable_tags = {} -> null
+
+              - create_rule {
+                  - interval        = 24 -> null
+                  - interval_unit   = "HOURS" -> null
+                  - location        = "CLOUD" -> null
+                  - times           = [
+                      - "21:30",
+                    ] -> null
+                    # (1 unchanged attribute hidden)
+                }
+
+              - retain_rule {
+                  - count         = 7 -> null
+                  - interval      = 0 -> null
+                    # (1 unchanged attribute hidden)
+                }
+            }
+        }
+    }
+
+  # module.backup.aws_iam_role.dlm will be destroyed
+  - resource "aws_iam_role" "dlm" {
+      - arn                   = "arn:aws:iam::********5826:role/bos-dev-dlm" -> null
+      - assume_role_policy    = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "sts:AssumeRole"
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - Service = "dlm.amazonaws.com"
+                        }
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - create_date           = "2026-12-03T17:22:51Z" -> null
+      - force_detach_policies = false -> null
+      - id                    = "bos-dev-dlm" -> null
+      - managed_policy_arns   = [
+          - "arn:aws:iam::aws:policy/service-role/AWSDataLifecycleManagerServiceRole",
+        ] -> null
+      - max_session_duration  = 3600 -> null
+      - name                  = "bos-dev-dlm" -> null
+      - path                  = "/" -> null
+      - tags                  = {} -> null
+      - tags_all              = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - unique_id             = "AROA5BM4AIZBHIHAKLOCS" -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.backup.aws_iam_role_policy_attachment.dlm will be destroyed
+  - resource "aws_iam_role_policy_attachment" "dlm" {
+      - id         = "bos-dev-dlm/arn:aws:iam::aws:policy/service-role/AWSDataLifecycleManagerServiceRole" -> null
+      - policy_arn = "arn:aws:iam::aws:policy/service-role/AWSDataLifecycleManagerServiceRole" -> null
+      - role       = "bos-dev-dlm" -> null
+    }
+
+  # module.compute.aws_eip.this will be destroyed
+  - resource "aws_eip" "this" {
+      - allocation_id            = "eipalloc-06e5b5a5de5861ea3" -> null
+      - arn                      = "arn:aws:ec2:us-east-1:********5826:elastic-ip/eipalloc-06e5b5a5de5861ea3" -> null
+      - association_id           = "eipassoc-0322d2af6832f8ef0" -> null
+      - domain                   = "vpc" -> null
+      - id                       = "eipalloc-06e5b5a5de5861ea3" -> null
+      - instance                 = "i-00e947ebe58ad470e" -> null
+      - network_border_group     = "us-east-1" -> null
+      - network_interface        = "eni-0a264eaa855af3683" -> null
+      - private_dns              = "ip-10-40-0-167.ec2.internal" -> null
+      - private_ip               = "10.40.0.167" -> null
+      - public_dns               = "ec2-54-160-200-234.compute-1.amazonaws.com" -> null
+      - public_ip                = "x.x.x.x" -> null
+      - public_ipv4_pool         = "amazon" -> null
+      - region                   = "us-east-1" -> null
+      - tags                     = {
+          - "Name" = "bos-dev-host"
+        } -> null
+      - tags_all                 = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-host"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+        # (5 unchanged attributes hidden)
+    }
+
+  # module.compute.aws_eip_association.this will be destroyed
+  - resource "aws_eip_association" "this" {
+      - allocation_id        = "eipalloc-06e5b5a5de5861ea3" -> null
+      - id                   = "eipassoc-0322d2af6832f8ef0" -> null
+      - instance_id          = "i-00e947ebe58ad470e" -> null
+      - network_interface_id = "eni-0a264eaa855af3683" -> null
+      - private_ip_address   = "10.40.0.167" -> null
+      - public_ip            = "x.x.x.x" -> null
+      - region               = "us-east-1" -> null
+    }
+
+  # module.compute.aws_iam_instance_profile.host will be destroyed
+  - resource "aws_iam_instance_profile" "host" {
+      - arn         = "arn:aws:iam::********5826:instance-profile/bos-dev-host" -> null
+      - create_date = "2026-12-03T17:22:52Z" -> null
+      - id          = "bos-dev-host" -> null
+      - name        = "bos-dev-host" -> null
+      - path        = "/" -> null
+      - role        = "bos-dev-host-role" -> null
+      - tags        = {} -> null
+      - tags_all    = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - unique_id   = "AIPA5BM4AIZBK6LBX5TZZ" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.compute.aws_iam_role.host will be destroyed
+  - resource "aws_iam_role" "host" {
+      - arn                   = "arn:aws:iam::********5826:role/bos-dev-host-role" -> null
+      - assume_role_policy    = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "sts:AssumeRole"
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - Service = "ec2.amazonaws.com"
+                        }
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - create_date           = "2026-12-03T17:22:51Z" -> null
+      - description           = "BOS bos-dev host: SSM sessions and its own parameters, nothing else" -> null
+      - force_detach_policies = false -> null
+      - id                    = "bos-dev-host-role" -> null
+      - managed_policy_arns   = [
+          - "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore",
+        ] -> null
+      - max_session_duration  = 3600 -> null
+      - name                  = "bos-dev-host-role" -> null
+      - path                  = "/" -> null
+      - tags                  = {} -> null
+      - tags_all              = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - unique_id             = "AROA5BM4AIZBLI5AIYTTI" -> null
+        # (2 unchanged attributes hidden)
+
+      - inline_policy {
+          - name   = "read-own-parameters" -> null
+          - policy = jsonencode(
+                {
+                  - Statement = [
+                      - {
+                          - Action   = [
+                              - "ssm:GetParametersByPath",
+                              - "ssm:GetParameters",
+                              - "ssm:GetParameter",
+                            ]
+                          - Effect   = "Allow"
+                          - Resource = [
+                              - "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/*",
+                              - "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev",
+                            ]
+                          - Sid      = "ReadThisEnvironmentsParametersOnly"
+                        },
+                      - {
+                          - Action    = "kms:Decrypt"
+                          - Condition = {
+                              - StringEquals = {
+                                  - "kms:ViaService" = "ssm.us-east-1.amazonaws.com"
+                                }
+                            }
+                          - Effect    = "Allow"
+                          - Resource  = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507"
+                          - Sid       = "DecryptThisEnvironmentsKeyThroughSsmOnly"
+                        },
+                    ]
+                  - Version   = "2012-10-17"
+                }
+            ) -> null
+        }
+    }
+
+  # module.compute.aws_iam_role_policy.parameters will be destroyed
+  - resource "aws_iam_role_policy" "parameters" {
+      - id          = "bos-dev-host-role:read-own-parameters" -> null
+      - name        = "read-own-parameters" -> null
+      - policy      = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action   = [
+                          - "ssm:GetParametersByPath",
+                          - "ssm:GetParameters",
+                          - "ssm:GetParameter",
+                        ]
+                      - Effect   = "Allow"
+                      - Resource = [
+                          - "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/*",
+                          - "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev",
+                        ]
+                      - Sid      = "ReadThisEnvironmentsParametersOnly"
+                    },
+                  - {
+                      - Action    = "kms:Decrypt"
+                      - Condition = {
+                          - StringEquals = {
+                              - "kms:ViaService" = "ssm.us-east-1.amazonaws.com"
+                            }
+                        }
+                      - Effect    = "Allow"
+                      - Resource  = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507"
+                      - Sid       = "DecryptThisEnvironmentsKeyThroughSsmOnly"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - role        = "bos-dev-host-role" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.compute.aws_iam_role_policy_attachment.ssm_core will be destroyed
+  - resource "aws_iam_role_policy_attachment" "ssm_core" {
+      - id         = "bos-dev-host-role/arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore" -> null
+      - policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore" -> null
+      - role       = "bos-dev-host-role" -> null
+    }
+
+  # module.compute.aws_instance.host will be destroyed
+  - resource "aws_instance" "host" {
+      - ami                                  = "ami-04766a25e3caffdc1" -> null
+      - arn                                  = "arn:aws:ec2:us-east-1:********5826:instance/i-00e947ebe58ad470e" -> null
+      - associate_public_ip_address          = true -> null
+      - availability_zone                    = "us-east-1a" -> null
+      - disable_api_stop                     = false -> null
+      - disable_api_termination              = false -> null
+      - ebs_optimized                        = true -> null
+      - force_destroy                        = false -> null
+      - get_password_data                    = false -> null
+      - hibernation                          = false -> null
+      - iam_instance_profile                 = "bos-dev-host" -> null
+      - id                                   = "i-00e947ebe58ad470e" -> null
+      - instance_initiated_shutdown_behavior = "stop" -> null
+      - instance_state                       = "running" -> null
+      - instance_type                        = "t4g.small" -> null
+      - ipv6_address_count                   = 0 -> null
+      - ipv6_addresses                       = [] -> null
+      - monitoring                           = true -> null
+      - placement_partition_number           = 0 -> null
+      - primary_network_interface_id         = "eni-0a264eaa855af3683" -> null
+      - private_dns                          = "ip-10-40-0-167.ec2.internal" -> null
+      - private_ip                           = "10.40.0.167" -> null
+      - public_dns                           = "ec2-54-160-200-234.compute-1.amazonaws.com" -> null
+      - public_ip                            = "x.x.x.x" -> null
+      - region                               = "us-east-1" -> null
+      - secondary_private_ips                = [] -> null
+      - security_groups                      = [] -> null
+      - source_dest_check                    = true -> null
+      - subnet_id                            = "subnet-0aa80356f726fcfbb" -> null
+      - tags                                 = {
+          - "Name"     = "bos-dev-host"
+          - "Snapshot" = "bos-dev"
+        } -> null
+      - tags_all                             = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-host"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+          - "Snapshot"    = "bos-dev"
+        } -> null
+      - tenancy                              = "default" -> null
+      - user_data                            = <<-EOT
+            #!/bin/bash
+            # First boot of a BOS host (Terraform module modules/compute). Puts the machine in the state
+            # deploy/aws/salesops-v15-deploy.sh expects, and nothing more. No secret is written here: secrets stay in SSM and
+            # env-from-ssm.py fetches them at deploy time with the host role.
+            set -euo pipefail
+            exec > >(tee -a /var/log/bos-bootstrap.log) 2>&1
+            echo "bos-bootstrap: start $(date -u +%FT%TZ)"
+            
+            # The data volume (modules/storage) holds /var/lib/docker: mount it BEFORE Docker is installed and starts. Terraform
+            # attaches it just after the instance starts, so wait for it. Found by its EBS serial, never by device name.
+            DATA_DEV=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol0bfc45f667d942732
+            for _ in $(seq 1 60); do [ -e "$DATA_DEV" ] && break; sleep 5; done
+            [ -e "$DATA_DEV" ] || { echo "bos-bootstrap: data volume never attached"; exit 1; }
+            blkid "$DATA_DEV" >/dev/null 2>&1 || mkfs.ext4 -q -L bos-data "$DATA_DEV"   # format once; a re-attached volume keeps its data
+            mkdir -p /var/lib/docker
+            DATA_UUID=$(blkid -s UUID -o value "$DATA_DEV")
+            grep -q "$DATA_UUID" /etc/fstab || echo "UUID=$DATA_UUID /var/lib/docker ext4 defaults,nofail 0 2" >>/etc/fstab
+            mountpoint -q /var/lib/docker || mount /var/lib/docker
+            
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -y
+            apt-get install -y docker.io docker-compose-v2 git python3 jq curl
+            snap install aws-cli --classic || true   # env-from-ssm.py shells out to `aws ssm get-parameters-by-path`
+            systemctl enable --now docker
+            # Session Manager: Ubuntu's AMI ships the agent as a snap; make sure it runs.
+            systemctl enable --now snap.amazon-ssm-agent.amazon-ssm-agent.service || true
+            
+            # Swap, as on today's dev server (2 GB of RAM plus 4 GB of swap): the v1 host once froze from memory pressure.
+            if [ ! -f /swapfile ]; then
+              fallocate -l 4G /swapfile
+              chmod 600 /swapfile
+              mkswap /swapfile
+              swapon /swapfile
+              echo '/swapfile none swap sw 0 0' >> /etc/fstab
+            fi
+            
+            # The bos user runs the stack (`sudo -iu bos salesops-v15-deploy`), with Docker access and no password.
+            id bos >/dev/null 2>&1 || useradd --create-home --shell /bin/bash bos
+            usermod -aG docker bos
+            
+            # The layout the deploy script uses: checkouts in /opt/salesops-v15/<repo>, host-only files in local/.
+            install -d -o bos -g bos -m 755 /opt/salesops-v15
+            install -d -o bos -g bos -m 700 /opt/salesops-v15/local /opt/salesops-v15/local/generated
+            
+            # Which server this is (docs/DEV-SERVER.md, "How it tells itself apart from prod").
+            cat > /opt/salesops-v15/local/server.env <<'SERVERENV'
+            BOS_ENV=dev
+            BOS_SSM_PREFIX=/bos-dev
+            SERVER_HOSTNAME=x-x-x-x.sslip.io
+            SERVERENV
+            chown bos:bos /opt/salesops-v15/local/server.env
+            chmod 600 /opt/salesops-v15/local/server.env
+            
+            # Sandbox overlay: keeps the Gmail reader and the worker off (BOOTCAMP.md). See compose/README.md.
+            cat > /opt/salesops-v15/local/docker-compose.sandbox.yml <<'OVERLAY'
+            # Sandbox overlay for a bootcamp BOS host, layered last:
+            #   COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml:../local/docker-compose.sandbox.yml
+            # docker-compose.server.yml turns the Gmail reader on (profiles: !reset []) and allows sends to real staff addresses.
+            # BOOTCAMP.md says: keep salesops-reader and salesops-worker off, and never send to those addresses.
+            services:
+              salesops-reader:
+                profiles: ["reader"]
+              salesops-worker:
+                profiles: ["worker"]
+              salesops-api:
+                environment:
+                  V15_SEND_ALLOWLIST: "[]"
+                  V15_SEND_ALLOWLIST_ENFORCED: "true"
+            
+            OVERLAY
+            chown bos:bos /opt/salesops-v15/local/docker-compose.sandbox.yml
+            
+            # uv, pinned: the deploy script runs `uv run`. Installed for bos only.
+            sudo -iu bos bash -c 'curl -LsSf https://astral.sh/uv/0.5.11/install.sh | sh'
+            
+            touch /var/lib/bos-bootstrap.done   # modules/app-deploy's preflight looks for this
+            echo "bos-bootstrap: done $(date -u +%FT%TZ)"
+        EOT -> null
+      - user_data_replace_on_change          = false -> null
+      - vpc_security_group_ids               = [
+          - "sg-0c02378d78715441f",
+        ] -> null
+        # (8 unchanged attributes hidden)
+
+      - capacity_reservation_specification {
+          - capacity_reservation_preference = "open" -> null
+        }
+
+      - cpu_options {
+          - core_count            = 2 -> null
+          - threads_per_core      = 1 -> null
+            # (2 unchanged attributes hidden)
+        }
+
+      - credit_specification {
+          - cpu_credits = "unlimited" -> null
+        }
+
+      - ebs_block_device {
+          - delete_on_termination = false -> null
+          - device_name           = "/dev/sdf" -> null
+          - encrypted             = true -> null
+          - iops                  = 3000 -> null
+          - kms_key_id            = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+          - tags                  = {
+              - "Environment" = "dev"
+              - "ManagedBy"   = "terraform"
+              - "Name"        = "bos-dev-data"
+              - "Owner"       = "riseup-devops-bootcamp"
+              - "Project"     = "bos-v1.5"
+              - "Purpose"     = "docker-data"
+              - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+              - "Snapshot"    = "bos-dev"
+            } -> null
+          - tags_all              = {
+              - "Environment" = "dev"
+              - "ManagedBy"   = "terraform"
+              - "Name"        = "bos-dev-data"
+              - "Owner"       = "riseup-devops-bootcamp"
+              - "Project"     = "bos-v1.5"
+              - "Purpose"     = "docker-data"
+              - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+              - "Snapshot"    = "bos-dev"
+            } -> null
+          - throughput            = 125 -> null
+          - volume_id             = "vol-0bfc45f667d942732" -> null
+          - volume_size           = 20 -> null
+          - volume_type           = "gp3" -> null
+            # (1 unchanged attribute hidden)
+        }
+
+      - enclave_options {
+          - enabled = false -> null
+        }
+
+      - maintenance_options {
+          - auto_recovery = "default" -> null
+        }
+
+      - metadata_options {
+          - http_endpoint               = "enabled" -> null
+          - http_protocol_ipv6          = "disabled" -> null
+          - http_put_response_hop_limit = 1 -> null
+          - http_tokens                 = "required" -> null
+          - instance_metadata_tags      = "disabled" -> null
+        }
+
+      - primary_network_interface {
+          - delete_on_termination = true -> null
+          - network_interface_id  = "eni-0a264eaa855af3683" -> null
+        }
+
+      - private_dns_name_options {
+          - enable_resource_name_dns_a_record    = false -> null
+          - enable_resource_name_dns_aaaa_record = false -> null
+          - hostname_type                        = "ip-name" -> null
+        }
+
+      - root_block_device {
+          - delete_on_termination = true -> null
+          - device_name           = "/dev/sda1" -> null
+          - encrypted             = true -> null
+          - iops                  = 3000 -> null
+          - kms_key_id            = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+          - tags                  = {
+              - "Name"     = "bos-dev-host-root"
+              - "Snapshot" = "bos-dev"
+            } -> null
+          - tags_all              = {
+              - "Environment" = "dev"
+              - "ManagedBy"   = "terraform"
+              - "Name"        = "bos-dev-host-root"
+              - "Owner"       = "riseup-devops-bootcamp"
+              - "Project"     = "bos-v1.5"
+              - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+              - "Snapshot"    = "bos-dev"
+            } -> null
+          - throughput            = 125 -> null
+          - volume_id             = "vol-0aa82d761bb35d193" -> null
+          - volume_size           = 20 -> null
+          - volume_type           = "gp3" -> null
+        }
+    }
+
+  # module.compute.aws_volume_attachment.data[0] will be destroyed
+  - resource "aws_volume_attachment" "data" {
+      - device_name                    = "/dev/sdf" -> null
+      - id                             = "vai-4045816564" -> null
+      - instance_id                    = "i-00e947ebe58ad470e" -> null
+      - region                         = "us-east-1" -> null
+      - stop_instance_before_detaching = true -> null
+      - volume_id                      = "vol-0bfc45f667d942732" -> null
+    }
+
+  # module.kms.aws_kms_alias.this will be destroyed
+  - resource "aws_kms_alias" "this" {
+      - arn            = "arn:aws:kms:us-east-1:********5826:alias/bos-dev" -> null
+      - id             = "alias/bos-dev" -> null
+      - name           = "alias/bos-dev" -> null
+      - region         = "us-east-1" -> null
+      - target_key_arn = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - target_key_id  = "a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.kms.aws_kms_key.this will be destroyed
+  - resource "aws_kms_key" "this" {
+      - arn                                = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - bypass_policy_lockout_safety_check = false -> null
+      - customer_master_key_spec           = "SYMMETRIC_DEFAULT" -> null
+      - deletion_window_in_days            = 7 -> null
+      - description                        = "BOS environment key: SSM SecureStrings, logs and alarm notifications." -> null
+      - enable_key_rotation                = true -> null
+      - id                                 = "a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - is_enabled                         = true -> null
+      - key_id                             = "a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - key_usage                          = "ENCRYPT_DECRYPT" -> null
+      - multi_region                       = false -> null
+      - policy                             = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "kms:*"
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - AWS = "arn:aws:iam::********5826:root"
+                        }
+                      - Resource  = "*"
+                      - Sid       = "AccountAdministersThroughIam"
+                    },
+                  - {
+                      - Action    = [
+                          - "kms:ReEncrypt*",
+                          - "kms:GenerateDataKey*",
+                          - "kms:Encrypt",
+                          - "kms:DescribeKey",
+                          - "kms:Decrypt",
+                        ]
+                      - Condition = {
+                          - StringEquals = {
+                              - "aws:SourceAccount" = "********5826"
+                            }
+                        }
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - Service = [
+                              - "sns.amazonaws.com",
+                              - "logs.us-east-1.amazonaws.com",
+                              - "cloudwatch.amazonaws.com",
+                              - "budgets.amazonaws.com",
+                            ]
+                        }
+                      - Resource  = "*"
+                      - Sid       = "AwsServicesForThisAccount"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - region                             = "us-east-1" -> null
+      - rotation_period_in_days            = 365 -> null
+      - tags                               = {
+          - "Name" = "bos-dev"
+        } -> null
+      - tags_all                           = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+        # (2 unchanged attributes hidden)
+    }
+
+  # module.monitoring.aws_budgets_budget.monthly[0] will be destroyed
+  - resource "aws_budgets_budget" "monthly" {
+      - account_id        = "********5826" -> null
+      - arn               = "arn:aws:budgets::********5826:budget/bos-dev-monthly" -> null
+      - budget_type       = "COST" -> null
+      - id                = "********5826:bos-dev-monthly" -> null
+      - limit_amount      = "25.0" -> null
+      - limit_unit        = "USD" -> null
+      - metrics           = [] -> null
+      - name              = "bos-dev-monthly" -> null
+      - tags              = {} -> null
+      - tags_all          = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - time_period_end   = "2087-06-15_00:00" -> null
+      - time_period_start = "2026-12-01_00:00" -> null
+      - time_unit         = "MONTHLY" -> null
+        # (2 unchanged attributes hidden)
+
+      - cost_filter {
+          - name   = "TagKeyValue" -> null
+          - values = [
+              - "user:Environment${var.environment}",
+            ] -> null
+        }
+
+      - cost_types {
+          - include_credit             = true -> null
+          - include_discount           = true -> null
+          - include_other_subscription = true -> null
+          - include_recurring          = true -> null
+          - include_refund             = true -> null
+          - include_subscription       = true -> null
+          - include_support            = true -> null
+          - include_tax                = true -> null
+          - include_upfront            = true -> null
+          - use_amortized              = false -> null
+          - use_blended                = false -> null
+        }
+
+      - notification {
+          - comparison_operator        = "GREATER_THAN" -> null
+          - notification_type          = "ACTUAL" -> null
+          - subscriber_email_addresses = [] -> null
+          - subscriber_sns_topic_arns  = [
+              - "arn:aws:sns:us-east-1:********5826:bos-dev-alerts",
+            ] -> null
+          - threshold                  = 80 -> null
+          - threshold_type             = "PERCENTAGE" -> null
+        }
+      - notification {
+          - comparison_operator        = "GREATER_THAN" -> null
+          - notification_type          = "FORECASTED" -> null
+          - subscriber_email_addresses = [] -> null
+          - subscriber_sns_topic_arns  = [
+              - "arn:aws:sns:us-east-1:********5826:bos-dev-alerts",
+            ] -> null
+          - threshold                  = 100 -> null
+          - threshold_type             = "PERCENTAGE" -> null
+        }
+    }
+
+  # module.monitoring.aws_cloudwatch_metric_alarm.cpu_credits[0] will be destroyed
+  - resource "aws_cloudwatch_metric_alarm" "cpu_credits" {
+      - actions_enabled                       = true -> null
+      - alarm_actions                         = [
+          - "arn:aws:sns:us-east-1:********5826:bos-dev-alerts",
+        ] -> null
+      - alarm_description                     = "The BOS host is running out of CPU credits and will be throttled to its baseline." -> null
+      - alarm_name                            = "bos-dev-host-cpu-credits-low" -> null
+      - arn                                   = "arn:aws:cloudwatch:us-east-1:********5826:alarm:bos-dev-host-cpu-credits-low" -> null
+      - comparison_operator                   = "LessThanThreshold" -> null
+      - datapoints_to_alarm                   = 0 -> null
+      - dimensions                            = {
+          - "InstanceId" = "i-00e947ebe58ad470e"
+        } -> null
+      - evaluation_interval                   = 0 -> null
+      - evaluation_periods                    = 3 -> null
+      - id                                    = "bos-dev-host-cpu-credits-low" -> null
+      - insufficient_data_actions             = [] -> null
+      - metric_name                           = "CPUCreditBalance" -> null
+      - namespace                             = "AWS/EC2" -> null
+      - ok_actions                            = [
+          - "arn:aws:sns:us-east-1:********5826:bos-dev-alerts",
+        ] -> null
+      - period                                = 300 -> null
+      - region                                = "us-east-1" -> null
+      - statistic                             = "Minimum" -> null
+      - tags                                  = {} -> null
+      - tags_all                              = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - threshold                             = 20 -> null
+      - treat_missing_data                    = "notBreaching" -> null
+        # (4 unchanged attributes hidden)
+    }
+
+  # module.monitoring.aws_cloudwatch_metric_alarm.instance_check will be destroyed
+  - resource "aws_cloudwatch_metric_alarm" "instance_check" {
+      - actions_enabled                       = true -> null
+      - alarm_actions                         = [
+          - "arn:aws:sns:us-east-1:********5826:bos-dev-alerts",
+        ] -> null
+      - alarm_description                     = "The BOS host failed its instance status check: the OS or the stack is not answering." -> null
+      - alarm_name                            = "bos-dev-host-status-check" -> null
+      - arn                                   = "arn:aws:cloudwatch:us-east-1:********5826:alarm:bos-dev-host-status-check" -> null
+      - comparison_operator                   = "GreaterThanOrEqualToThreshold" -> null
+      - datapoints_to_alarm                   = 0 -> null
+      - dimensions                            = {
+          - "InstanceId" = "i-00e947ebe58ad470e"
+        } -> null
+      - evaluation_interval                   = 0 -> null
+      - evaluation_periods                    = 3 -> null
+      - id                                    = "bos-dev-host-status-check" -> null
+      - insufficient_data_actions             = [] -> null
+      - metric_name                           = "StatusCheckFailed_Instance" -> null
+      - namespace                             = "AWS/EC2" -> null
+      - ok_actions                            = [
+          - "arn:aws:sns:us-east-1:********5826:bos-dev-alerts",
+        ] -> null
+      - period                                = 60 -> null
+      - region                                = "us-east-1" -> null
+      - statistic                             = "Maximum" -> null
+      - tags                                  = {} -> null
+      - tags_all                              = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - threshold                             = 1 -> null
+      - treat_missing_data                    = "breaching" -> null
+        # (4 unchanged attributes hidden)
+    }
+
+  # module.monitoring.aws_cloudwatch_metric_alarm.system_check will be destroyed
+  - resource "aws_cloudwatch_metric_alarm" "system_check" {
+      - actions_enabled                       = true -> null
+      - alarm_actions                         = [
+          - "arn:aws:sns:us-east-1:********5826:bos-dev-alerts",
+        ] -> null
+      - alarm_description                     = "AWS hardware or network under the BOS host failed." -> null
+      - alarm_name                            = "bos-dev-host-system-check" -> null
+      - arn                                   = "arn:aws:cloudwatch:us-east-1:********5826:alarm:bos-dev-host-system-check" -> null
+      - comparison_operator                   = "GreaterThanOrEqualToThreshold" -> null
+      - datapoints_to_alarm                   = 0 -> null
+      - dimensions                            = {
+          - "InstanceId" = "i-00e947ebe58ad470e"
+        } -> null
+      - evaluation_interval                   = 0 -> null
+      - evaluation_periods                    = 2 -> null
+      - id                                    = "bos-dev-host-system-check" -> null
+      - insufficient_data_actions             = [] -> null
+      - metric_name                           = "StatusCheckFailed_System" -> null
+      - namespace                             = "AWS/EC2" -> null
+      - ok_actions                            = [
+          - "arn:aws:sns:us-east-1:********5826:bos-dev-alerts",
+        ] -> null
+      - period                                = 60 -> null
+      - region                                = "us-east-1" -> null
+      - statistic                             = "Maximum" -> null
+      - tags                                  = {} -> null
+      - tags_all                              = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - threshold                             = 1 -> null
+      - treat_missing_data                    = "missing" -> null
+        # (4 unchanged attributes hidden)
+    }
+
+  # module.monitoring.aws_sns_topic.alerts will be destroyed
+  - resource "aws_sns_topic" "alerts" {
+      - application_success_feedback_sample_rate = 0 -> null
+      - arn                                      = "arn:aws:sns:us-east-1:********5826:bos-dev-alerts" -> null
+      - content_based_deduplication              = false -> null
+      - fifo_topic                               = false -> null
+      - firehose_success_feedback_sample_rate    = 0 -> null
+      - http_success_feedback_sample_rate        = 0 -> null
+      - id                                       = "arn:aws:sns:us-east-1:********5826:bos-dev-alerts" -> null
+      - kms_master_key_id                        = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - lambda_success_feedback_sample_rate      = 0 -> null
+      - maximum_message_size                     = 0 -> null
+      - name                                     = "bos-dev-alerts" -> null
+      - owner                                    = "********5826" -> null
+      - policy                                   = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "sns:Publish"
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - Service = [
+                              - "budgets.amazonaws.com",
+                              - "cloudwatch.amazonaws.com",
+                            ]
+                        }
+                      - Resource  = "arn:aws:sns:us-east-1:********5826:bos-dev-alerts"
+                      - Sid       = "CloudWatchAndBudgetsPublish"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - region                                   = "us-east-1" -> null
+      - signature_version                        = 0 -> null
+      - sqs_success_feedback_sample_rate         = 0 -> null
+      - tags                                     = {} -> null
+      - tags_all                                 = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+        # (17 unchanged attributes hidden)
+    }
+
+  # module.monitoring.aws_sns_topic_policy.alerts will be destroyed
+  - resource "aws_sns_topic_policy" "alerts" {
+      - arn    = "arn:aws:sns:us-east-1:********5826:bos-dev-alerts" -> null
+      - id     = "arn:aws:sns:us-east-1:********5826:bos-dev-alerts" -> null
+      - owner  = "********5826" -> null
+      - policy = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "sns:Publish"
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - Service = [
+                              - "cloudwatch.amazonaws.com",
+                              - "budgets.amazonaws.com",
+                            ]
+                        }
+                      - Resource  = "arn:aws:sns:us-east-1:********5826:bos-dev-alerts"
+                      - Sid       = "CloudWatchAndBudgetsPublish"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - region = "us-east-1" -> null
+    }
+
+  # module.network.aws_cloudwatch_log_group.flow[0] will be destroyed
+  - resource "aws_cloudwatch_log_group" "flow" {
+      - arn                         = "arn:aws:logs:us-east-1:********5826:log-group:/bos/bos-dev/vpc-flow" -> null
+      - deletion_protection_enabled = false -> null
+      - id                          = "/bos/bos-dev/vpc-flow" -> null
+      - kms_key_id                  = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - log_group_class             = "STANDARD" -> null
+      - name                        = "/bos/bos-dev/vpc-flow" -> null
+      - region                      = "us-east-1" -> null
+      - retention_in_days           = 14 -> null
+      - skip_destroy                = false -> null
+      - tags                        = {} -> null
+      - tags_all                    = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.network.aws_default_security_group.this will be destroyed
+  - resource "aws_default_security_group" "this" {
+      - arn                    = "arn:aws:ec2:us-east-1:********5826:security-group/sg-014c7ace5a466ab60" -> null
+      - description            = "default VPC security group" -> null
+      - egress                 = [] -> null
+      - id                     = "sg-014c7ace5a466ab60" -> null
+      - ingress                = [] -> null
+      - name                   = "default" -> null
+      - owner_id               = "********5826" -> null
+      - region                 = "us-east-1" -> null
+      - revoke_rules_on_delete = false -> null
+      - tags                   = {
+          - "Name" = "bos-dev-default-closed"
+        } -> null
+      - tags_all               = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-default-closed"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - vpc_id                 = "vpc-013feaeab7edc0f0e" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.network.aws_flow_log.this[0] will be destroyed
+  - resource "aws_flow_log" "this" {
+      - arn                        = "arn:aws:ec2:us-east-1:********5826:vpc-flow-log/fl-03c01a99156c85a06" -> null
+      - iam_role_arn               = "arn:aws:iam::********5826:role/bos-dev-vpc-flow" -> null
+      - id                         = "fl-03c01a99156c85a06" -> null
+      - log_destination            = "arn:aws:logs:us-east-1:********5826:log-group:/bos/bos-dev/vpc-flow" -> null
+      - log_destination_type       = "cloud-watch-logs" -> null
+      - log_format                 = "${version} ${account-id} ${interface-id} ${srcaddr} ${dstaddr} ${srcport} ${dstport} ${protocol} ${packets} ${bytes} ${start} ${end} ${action} ${log-status}" -> null
+      - max_aggregation_interval   = 600 -> null
+      - region                     = "us-east-1" -> null
+      - tags                       = {
+          - "Name" = "bos-dev-vpc-flow"
+        } -> null
+      - tags_all                   = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-vpc-flow"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - traffic_type               = "ALL" -> null
+      - vpc_id                     = "vpc-013feaeab7edc0f0e" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.network.aws_iam_role.flow[0] will be destroyed
+  - resource "aws_iam_role" "flow" {
+      - arn                   = "arn:aws:iam::********5826:role/bos-dev-vpc-flow" -> null
+      - assume_role_policy    = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "sts:AssumeRole"
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - Service = "vpc-flow-logs.amazonaws.com"
+                        }
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - create_date           = "2026-12-03T17:22:51Z" -> null
+      - force_detach_policies = false -> null
+      - id                    = "bos-dev-vpc-flow" -> null
+      - managed_policy_arns   = [] -> null
+      - max_session_duration  = 3600 -> null
+      - name                  = "bos-dev-vpc-flow" -> null
+      - path                  = "/" -> null
+      - tags                  = {} -> null
+      - tags_all              = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - unique_id             = "AROA5BM4AIZBMZTUU22U5" -> null
+        # (3 unchanged attributes hidden)
+
+      - inline_policy {
+          - name   = "write-flow-logs" -> null
+          - policy = jsonencode(
+                {
+                  - Statement = [
+                      - {
+                          - Action   = [
+                              - "logs:PutLogEvents",
+                              - "logs:DescribeLogStreams",
+                              - "logs:CreateLogStream",
+                            ]
+                          - Effect   = "Allow"
+                          - Resource = "arn:aws:logs:us-east-1:********5826:log-group:/bos/bos-dev/vpc-flow:*"
+                          - Sid      = "WriteOnlyThisLogGroup"
+                        },
+                    ]
+                  - Version   = "2012-10-17"
+                }
+            ) -> null
+        }
+    }
+
+  # module.network.aws_iam_role_policy.flow[0] will be destroyed
+  - resource "aws_iam_role_policy" "flow" {
+      - id          = "bos-dev-vpc-flow:write-flow-logs" -> null
+      - name        = "write-flow-logs" -> null
+      - policy      = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action   = [
+                          - "logs:PutLogEvents",
+                          - "logs:DescribeLogStreams",
+                          - "logs:CreateLogStream",
+                        ]
+                      - Effect   = "Allow"
+                      - Resource = "arn:aws:logs:us-east-1:********5826:log-group:/bos/bos-dev/vpc-flow:*"
+                      - Sid      = "WriteOnlyThisLogGroup"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - role        = "bos-dev-vpc-flow" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.network.aws_internet_gateway.this will be destroyed
+  - resource "aws_internet_gateway" "this" {
+      - arn      = "arn:aws:ec2:us-east-1:********5826:internet-gateway/igw-08a677234cb9b9230" -> null
+      - id       = "igw-08a677234cb9b9230" -> null
+      - owner_id = "********5826" -> null
+      - region   = "us-east-1" -> null
+      - tags     = {
+          - "Name" = "bos-dev"
+        } -> null
+      - tags_all = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - vpc_id   = "vpc-013feaeab7edc0f0e" -> null
+    }
+
+  # module.network.aws_route.internet will be destroyed
+  - resource "aws_route" "internet" {
+      - destination_cidr_block      = "0.0.0.0/0" -> null
+      - gateway_id                  = "igw-08a677234cb9b9230" -> null
+      - id                          = "r-rtb-02acb3d8a494e49f91080289494" -> null
+      - igw_firewall                = [] -> null
+      - origin                      = "CreateRoute" -> null
+      - region                      = "us-east-1" -> null
+      - route_table_id              = "rtb-02acb3d8a494e49f9" -> null
+      - state                       = "active" -> null
+        # (14 unchanged attributes hidden)
+    }
+
+  # module.network.aws_route_table.public will be destroyed
+  - resource "aws_route_table" "public" {
+      - arn              = "arn:aws:ec2:us-east-1:********5826:route-table/rtb-02acb3d8a494e49f9" -> null
+      - id               = "rtb-02acb3d8a494e49f9" -> null
+      - owner_id         = "********5826" -> null
+      - propagating_vgws = [] -> null
+      - region           = "us-east-1" -> null
+      - route            = [
+          - {
+              - cidr_block                 = "0.0.0.0/0"
+              - gateway_id                 = "igw-08a677234cb9b9230"
+                # (12 unchanged attributes hidden)
+            },
+        ] -> null
+      - tags             = {
+          - "Name" = "bos-dev-public"
+        } -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-public"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - vpc_id           = "vpc-013feaeab7edc0f0e" -> null
+    }
+
+  # module.network.aws_route_table_association.public["us-east-1a"] will be destroyed
+  - resource "aws_route_table_association" "public" {
+      - id             = "rtbassoc-05e73ce340803d52c" -> null
+      - region         = "us-east-1" -> null
+      - route_table_id = "rtb-02acb3d8a494e49f9" -> null
+      - subnet_id      = "subnet-0aa80356f726fcfbb" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.network.aws_subnet.public["us-east-1a"] will be destroyed
+  - resource "aws_subnet" "public" {
+      - arn                                            = "arn:aws:ec2:us-east-1:********5826:subnet/subnet-0aa80356f726fcfbb" -> null
+      - assign_ipv6_address_on_creation                = false -> null
+      - availability_zone                              = "us-east-1a" -> null
+      - availability_zone_id                           = "use1-az1" -> null
+      - cidr_block                                     = "10.40.0.0/24" -> null
+      - enable_dns64                                   = false -> null
+      - enable_lni_at_device_index                     = 0 -> null
+      - enable_resource_name_dns_a_record_on_launch    = false -> null
+      - enable_resource_name_dns_aaaa_record_on_launch = false -> null
+      - id                                             = "subnet-0aa80356f726fcfbb" -> null
+      - ipv6_native                                    = false -> null
+      - map_customer_owned_ip_on_launch                = false -> null
+      - map_public_ip_on_launch                        = false -> null
+      - owner_id                                       = "********5826" -> null
+      - private_dns_hostname_type_on_launch            = "ip-name" -> null
+      - region                                         = "us-east-1" -> null
+      - tags                                           = {
+          - "Name" = "bos-dev-public-us-east-1a"
+          - "Tier" = "public"
+        } -> null
+      - tags_all                                       = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-public-us-east-1a"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+          - "Tier"        = "public"
+        } -> null
+      - vpc_id                                         = "vpc-013feaeab7edc0f0e" -> null
+        # (5 unchanged attributes hidden)
+    }
+
+  # module.network.aws_vpc.this will be destroyed
+  - resource "aws_vpc" "this" {
+      - arn                                  = "arn:aws:ec2:us-east-1:********5826:vpc/vpc-013feaeab7edc0f0e" -> null
+      - assign_generated_ipv6_cidr_block     = false -> null
+      - cidr_block                           = "10.40.0.0/16" -> null
+      - default_network_acl_id               = "acl-07ba12bf6bf510c99" -> null
+      - default_route_table_id               = "rtb-0975ac1c2b7877fb0" -> null
+      - default_security_group_id            = "sg-014c7ace5a466ab60" -> null
+      - dhcp_options_id                      = "dopt-050f46eda9001e98b" -> null
+      - enable_dns_hostnames                 = true -> null
+      - enable_dns_support                   = true -> null
+      - enable_network_address_usage_metrics = false -> null
+      - id                                   = "vpc-013feaeab7edc0f0e" -> null
+      - instance_tenancy                     = "default" -> null
+      - ipv6_netmask_length                  = 0 -> null
+      - main_route_table_id                  = "rtb-0975ac1c2b7877fb0" -> null
+      - network_firewall_association         = [] -> null
+      - owner_id                             = "********5826" -> null
+      - region                               = "us-east-1" -> null
+      - tags                                 = {
+          - "Name" = "bos-dev"
+        } -> null
+      - tags_all                             = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+        # (4 unchanged attributes hidden)
+    }
+
+  # module.scheduler.aws_iam_role.scheduler will be destroyed
+  - resource "aws_iam_role" "scheduler" {
+      - arn                   = "arn:aws:iam::********5826:role/bos-dev-scheduler" -> null
+      - assume_role_policy    = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action    = "sts:AssumeRole"
+                      - Effect    = "Allow"
+                      - Principal = {
+                          - Service = "scheduler.amazonaws.com"
+                        }
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - create_date           = "2026-12-03T17:22:51Z" -> null
+      - force_detach_policies = false -> null
+      - id                    = "bos-dev-scheduler" -> null
+      - managed_policy_arns   = [] -> null
+      - max_session_duration  = 3600 -> null
+      - name                  = "bos-dev-scheduler" -> null
+      - path                  = "/" -> null
+      - tags                  = {} -> null
+      - tags_all              = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - unique_id             = "AROA5BM4AIZBN4L3WWY4A" -> null
+        # (3 unchanged attributes hidden)
+
+      - inline_policy {
+          - name   = "start-stop-host" -> null
+          - policy = jsonencode(
+                {
+                  - Statement = [
+                      - {
+                          - Action   = [
+                              - "ec2:StopInstances",
+                              - "ec2:StartInstances",
+                            ]
+                          - Effect   = "Allow"
+                          - Resource = "arn:aws:ec2:us-east-1:********5826:instance/i-00e947ebe58ad470e"
+                          - Sid      = "StartAndStopThisHostOnly"
+                        },
+                      - {
+                          - Action   = "kms:Decrypt"
+                          - Effect   = "Allow"
+                          - Resource = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507"
+                          - Sid      = "DecryptScheduleInput"
+                        },
+                    ]
+                  - Version   = "2012-10-17"
+                }
+            ) -> null
+        }
+    }
+
+  # module.scheduler.aws_iam_role_policy.start_stop will be destroyed
+  - resource "aws_iam_role_policy" "start_stop" {
+      - id          = "bos-dev-scheduler:start-stop-host" -> null
+      - name        = "start-stop-host" -> null
+      - policy      = jsonencode(
+            {
+              - Statement = [
+                  - {
+                      - Action   = [
+                          - "ec2:StopInstances",
+                          - "ec2:StartInstances",
+                        ]
+                      - Effect   = "Allow"
+                      - Resource = "arn:aws:ec2:us-east-1:********5826:instance/i-00e947ebe58ad470e"
+                      - Sid      = "StartAndStopThisHostOnly"
+                    },
+                  - {
+                      - Action   = "kms:Decrypt"
+                      - Effect   = "Allow"
+                      - Resource = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507"
+                      - Sid      = "DecryptScheduleInput"
+                    },
+                ]
+              - Version   = "2012-10-17"
+            }
+        ) -> null
+      - role        = "bos-dev-scheduler" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.scheduler.aws_scheduler_schedule.start will be destroyed
+  - resource "aws_scheduler_schedule" "start" {
+      - action_after_completion      = "NONE" -> null
+      - arn                          = "arn:aws:scheduler:us-east-1:********5826:schedule/default/bos-dev-start" -> null
+      - description                  = "Start the BOS host for the working day" -> null
+      - group_name                   = "default" -> null
+      - id                           = "default/bos-dev-start" -> null
+      - kms_key_arn                  = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - name                         = "bos-dev-start" -> null
+      - region                       = "us-east-1" -> null
+      - schedule_expression          = "cron(0 9 ? * MON-FRI *)" -> null
+      - schedule_expression_timezone = "Asia/Kolkata" -> null
+      - state                        = "ENABLED" -> null
+        # (3 unchanged attributes hidden)
+
+      - flexible_time_window {
+          - maximum_window_in_minutes = 0 -> null
+          - mode                      = "OFF" -> null
+        }
+
+      - target {
+          - arn      = "arn:aws:scheduler:::aws-sdk:ec2:startInstances" -> null
+          - input    = jsonencode(
+                {
+                  - InstanceIds = [
+                      - "i-00e947ebe58ad470e",
+                    ]
+                }
+            ) -> null
+          - role_arn = "arn:aws:iam::********5826:role/bos-dev-scheduler" -> null
+
+          - retry_policy {
+              - maximum_event_age_in_seconds = 86400 -> null
+              - maximum_retry_attempts       = 185 -> null
+            }
+        }
+    }
+
+  # module.scheduler.aws_scheduler_schedule.stop will be destroyed
+  - resource "aws_scheduler_schedule" "stop" {
+      - action_after_completion      = "NONE" -> null
+      - arn                          = "arn:aws:scheduler:us-east-1:********5826:schedule/default/bos-dev-stop" -> null
+      - description                  = "Stop the BOS host for the night" -> null
+      - group_name                   = "default" -> null
+      - id                           = "default/bos-dev-stop" -> null
+      - kms_key_arn                  = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - name                         = "bos-dev-stop" -> null
+      - region                       = "us-east-1" -> null
+      - schedule_expression          = "cron(0 21 ? * MON-FRI *)" -> null
+      - schedule_expression_timezone = "Asia/Kolkata" -> null
+      - state                        = "ENABLED" -> null
+        # (3 unchanged attributes hidden)
+
+      - flexible_time_window {
+          - maximum_window_in_minutes = 0 -> null
+          - mode                      = "OFF" -> null
+        }
+
+      - target {
+          - arn      = "arn:aws:scheduler:::aws-sdk:ec2:stopInstances" -> null
+          - input    = jsonencode(
+                {
+                  - InstanceIds = [
+                      - "i-00e947ebe58ad470e",
+                    ]
+                }
+            ) -> null
+          - role_arn = "arn:aws:iam::********5826:role/bos-dev-scheduler" -> null
+
+          - retry_policy {
+              - maximum_event_age_in_seconds = 86400 -> null
+              - maximum_retry_attempts       = 185 -> null
+            }
+        }
+    }
+
+  # module.secrets.aws_ssm_parameter.fernet["PERSON_TOKEN_ENCRYPTION_KEY"] will be destroyed
+  - resource "aws_ssm_parameter" "fernet" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/PERSON_TOKEN_ENCRYPTION_KEY" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/PERSON_TOKEN_ENCRYPTION_KEY" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - name             = "/bos-dev/PERSON_TOKEN_ENCRYPTION_KEY" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.generated["BOSM_SESSION_SECRET"] will be destroyed
+  - resource "aws_ssm_parameter" "generated" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/BOSM_SESSION_SECRET" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/BOSM_SESSION_SECRET" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - name             = "/bos-dev/BOSM_SESSION_SECRET" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.generated["BRAIN_DB_PASSWORD"] will be destroyed
+  - resource "aws_ssm_parameter" "generated" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/BRAIN_DB_PASSWORD" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/BRAIN_DB_PASSWORD" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - name             = "/bos-dev/BRAIN_DB_PASSWORD" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.generated["BRAIN_SERVER_TOKEN"] will be destroyed
+  - resource "aws_ssm_parameter" "generated" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/BRAIN_SERVER_TOKEN" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/BRAIN_SERVER_TOKEN" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - name             = "/bos-dev/BRAIN_SERVER_TOKEN" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.generated["CONNECTOR_TOKEN"] will be destroyed
+  - resource "aws_ssm_parameter" "generated" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/CONNECTOR_TOKEN" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/CONNECTOR_TOKEN" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - name             = "/bos-dev/CONNECTOR_TOKEN" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.generated["MEMORY_DB_PASSWORD"] will be destroyed
+  - resource "aws_ssm_parameter" "generated" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/MEMORY_DB_PASSWORD" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/MEMORY_DB_PASSWORD" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - name             = "/bos-dev/MEMORY_DB_PASSWORD" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.generated["POSTGRES_PASSWORD"] will be destroyed
+  - resource "aws_ssm_parameter" "generated" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/POSTGRES_PASSWORD" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/POSTGRES_PASSWORD" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - name             = "/bos-dev/POSTGRES_PASSWORD" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.generated["SALESOPS_DB_PASSWORD"] will be destroyed
+  - resource "aws_ssm_parameter" "generated" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/SALESOPS_DB_PASSWORD" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/SALESOPS_DB_PASSWORD" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - name             = "/bos-dev/SALESOPS_DB_PASSWORD" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.generated["SALESOPS_SESSION_SECRET"] will be destroyed
+  - resource "aws_ssm_parameter" "generated" {
+      - arn              = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/SALESOPS_SESSION_SECRET" -> null
+      - data_type        = "text" -> null
+      - has_value_wo     = true -> null
+      - id               = "/bos-dev/SALESOPS_SESSION_SECRET" -> null
+      - key_id           = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - name             = "/bos-dev/SALESOPS_SESSION_SECRET" -> null
+      - region           = "us-east-1" -> null
+      - tags             = {} -> null
+      - tags_all         = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier             = "Standard" -> null
+      - type             = "SecureString" -> null
+      - value_wo         = (write-only attribute) -> null
+      - value_wo_version = 1 -> null
+      - version          = 1 -> null
+        # (3 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.placeholder["GOOGLE_OAUTH_CLIENT_ID"] will be destroyed
+  - resource "aws_ssm_parameter" "placeholder" {
+      - arn             = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/GOOGLE_OAUTH_CLIENT_ID" -> null
+      - data_type       = "text" -> null
+      - has_value_wo    = false -> null
+      - id              = "/bos-dev/GOOGLE_OAUTH_CLIENT_ID" -> null
+      - key_id          = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - name            = "/bos-dev/GOOGLE_OAUTH_CLIENT_ID" -> null
+      - region          = "us-east-1" -> null
+      - tags            = {} -> null
+      - tags_all        = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier            = "Standard" -> null
+      - type            = "SecureString" -> null
+      - value           = (sensitive value) -> null
+      - value_wo        = (write-only attribute) -> null
+      - version         = 1 -> null
+        # (2 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.placeholder["GOOGLE_OAUTH_CLIENT_SECRET"] will be destroyed
+  - resource "aws_ssm_parameter" "placeholder" {
+      - arn             = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/GOOGLE_OAUTH_CLIENT_SECRET" -> null
+      - data_type       = "text" -> null
+      - has_value_wo    = false -> null
+      - id              = "/bos-dev/GOOGLE_OAUTH_CLIENT_SECRET" -> null
+      - key_id          = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - name            = "/bos-dev/GOOGLE_OAUTH_CLIENT_SECRET" -> null
+      - region          = "us-east-1" -> null
+      - tags            = {} -> null
+      - tags_all        = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier            = "Standard" -> null
+      - type            = "SecureString" -> null
+      - value           = (sensitive value) -> null
+      - value_wo        = (write-only attribute) -> null
+      - version         = 1 -> null
+        # (2 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.placeholder["MEMORY_OPS_TOKEN"] will be destroyed
+  - resource "aws_ssm_parameter" "placeholder" {
+      - arn             = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/MEMORY_OPS_TOKEN" -> null
+      - data_type       = "text" -> null
+      - has_value_wo    = false -> null
+      - id              = "/bos-dev/MEMORY_OPS_TOKEN" -> null
+      - key_id          = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - name            = "/bos-dev/MEMORY_OPS_TOKEN" -> null
+      - region          = "us-east-1" -> null
+      - tags            = {} -> null
+      - tags_all        = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier            = "Standard" -> null
+      - type            = "SecureString" -> null
+      - value           = (sensitive value) -> null
+      - value_wo        = (write-only attribute) -> null
+      - version         = 1 -> null
+        # (2 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.placeholder["MEMORY_TOKEN"] will be destroyed
+  - resource "aws_ssm_parameter" "placeholder" {
+      - arn             = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/MEMORY_TOKEN" -> null
+      - data_type       = "text" -> null
+      - has_value_wo    = false -> null
+      - id              = "/bos-dev/MEMORY_TOKEN" -> null
+      - key_id          = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - name            = "/bos-dev/MEMORY_TOKEN" -> null
+      - region          = "us-east-1" -> null
+      - tags            = {} -> null
+      - tags_all        = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier            = "Standard" -> null
+      - type            = "SecureString" -> null
+      - value           = (sensitive value) -> null
+      - value_wo        = (write-only attribute) -> null
+      - version         = 1 -> null
+        # (2 unchanged attributes hidden)
+    }
+
+  # module.secrets.aws_ssm_parameter.setting["BRAIN_MODEL"] will be destroyed
+  - resource "aws_ssm_parameter" "setting" {
+      - arn             = "arn:aws:ssm:us-east-1:********5826:parameter/bos-dev/BRAIN_MODEL" -> null
+      - data_type       = "text" -> null
+      - has_value_wo    = false -> null
+      - id              = "/bos-dev/BRAIN_MODEL" -> null
+      - key_id          = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - name            = "/bos-dev/BRAIN_MODEL" -> null
+      - region          = "us-east-1" -> null
+      - tags            = {} -> null
+      - tags_all        = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - tier            = "Standard" -> null
+      - type            = "SecureString" -> null
+      - value           = (sensitive value) -> null
+      - value_wo        = (write-only attribute) -> null
+      - version         = 1 -> null
+        # (2 unchanged attributes hidden)
+    }
+
+  # module.security.aws_security_group.host will be destroyed
+  - resource "aws_security_group" "host" {
+      - arn                    = "arn:aws:ec2:us-east-1:********5826:security-group/sg-0c02378d78715441f" -> null
+      - description            = "BOS host: HTTP and HTTPS in (Caddy), all out" -> null
+      - egress                 = [
+          - {
+              - cidr_blocks      = [
+                  - "0.0.0.0/0",
+                ]
+              - description      = "Packages, images, GitHub, SSM and AWS APIs"
+              - from_port        = 0
+              - ipv6_cidr_blocks = []
+              - prefix_list_ids  = []
+              - protocol         = "-1"
+              - security_groups  = []
+              - self             = false
+              - to_port          = 0
+            },
+        ] -> null
+      - id                     = "sg-0c02378d78715441f" -> null
+      - ingress                = [
+          - {
+              - cidr_blocks      = [
+                  - "0.0.0.0/0",
+                ]
+              - description      = "HTTP/3 (QUIC) to Caddy"
+              - from_port        = 443
+              - ipv6_cidr_blocks = []
+              - prefix_list_ids  = []
+              - protocol         = "udp"
+              - security_groups  = []
+              - self             = false
+              - to_port          = 443
+            },
+          - {
+              - cidr_blocks      = [
+                  - "0.0.0.0/0",
+                ]
+              - description      = "HTTP: ACME challenge and redirect to HTTPS"
+              - from_port        = 80
+              - ipv6_cidr_blocks = []
+              - prefix_list_ids  = []
+              - protocol         = "tcp"
+              - security_groups  = []
+              - self             = false
+              - to_port          = 80
+            },
+          - {
+              - cidr_blocks      = [
+                  - "0.0.0.0/0",
+                ]
+              - description      = "HTTPS: Mission Control and the API"
+              - from_port        = 443
+              - ipv6_cidr_blocks = []
+              - prefix_list_ids  = []
+              - protocol         = "tcp"
+              - security_groups  = []
+              - self             = false
+              - to_port          = 443
+            },
+        ] -> null
+      - name                   = "bos-dev-host" -> null
+      - owner_id               = "********5826" -> null
+      - region                 = "us-east-1" -> null
+      - revoke_rules_on_delete = false -> null
+      - tags                   = {
+          - "Name" = "bos-dev-host"
+        } -> null
+      - tags_all               = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-host"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - vpc_id                 = "vpc-013feaeab7edc0f0e" -> null
+        # (1 unchanged attribute hidden)
+    }
+
+  # module.security.aws_vpc_security_group_egress_rule.all will be destroyed
+  - resource "aws_vpc_security_group_egress_rule" "all" {
+      - arn                    = "arn:aws:ec2:us-east-1:********5826:security-group-rule/sgr-0b241f308732b1740" -> null
+      - cidr_ipv4              = "0.0.0.0/0" -> null
+      - description            = "Packages, images, GitHub, SSM and AWS APIs" -> null
+      - id                     = "sgr-0b241f308732b1740" -> null
+      - ip_protocol            = "-1" -> null
+      - region                 = "us-east-1" -> null
+      - security_group_id      = "sg-0c02378d78715441f" -> null
+      - security_group_rule_id = "sgr-0b241f308732b1740" -> null
+      - tags_all               = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+    }
+
+  # module.security.aws_vpc_security_group_ingress_rule.quic["0.0.0.0/0"] will be destroyed
+  - resource "aws_vpc_security_group_ingress_rule" "quic" {
+      - arn                    = "arn:aws:ec2:us-east-1:********5826:security-group-rule/sgr-0272d96653acb59d7" -> null
+      - cidr_ipv4              = "0.0.0.0/0" -> null
+      - description            = "HTTP/3 (QUIC) to Caddy" -> null
+      - from_port              = 443 -> null
+      - id                     = "sgr-0272d96653acb59d7" -> null
+      - ip_protocol            = "udp" -> null
+      - region                 = "us-east-1" -> null
+      - security_group_id      = "sg-0c02378d78715441f" -> null
+      - security_group_rule_id = "sgr-0272d96653acb59d7" -> null
+      - tags_all               = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - to_port                = 443 -> null
+    }
+
+  # module.security.aws_vpc_security_group_ingress_rule.web["0.0.0.0/0-443"] will be destroyed
+  - resource "aws_vpc_security_group_ingress_rule" "web" {
+      - arn                    = "arn:aws:ec2:us-east-1:********5826:security-group-rule/sgr-0fe7e50e2b20b349a" -> null
+      - cidr_ipv4              = "0.0.0.0/0" -> null
+      - description            = "HTTPS: Mission Control and the API" -> null
+      - from_port              = 443 -> null
+      - id                     = "sgr-0fe7e50e2b20b349a" -> null
+      - ip_protocol            = "tcp" -> null
+      - region                 = "us-east-1" -> null
+      - security_group_id      = "sg-0c02378d78715441f" -> null
+      - security_group_rule_id = "sgr-0fe7e50e2b20b349a" -> null
+      - tags_all               = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - to_port                = 443 -> null
+    }
+
+  # module.security.aws_vpc_security_group_ingress_rule.web["0.0.0.0/0-80"] will be destroyed
+  - resource "aws_vpc_security_group_ingress_rule" "web" {
+      - arn                    = "arn:aws:ec2:us-east-1:********5826:security-group-rule/sgr-08accb4451d8c382c" -> null
+      - cidr_ipv4              = "0.0.0.0/0" -> null
+      - description            = "HTTP: ACME challenge and redirect to HTTPS" -> null
+      - from_port              = 80 -> null
+      - id                     = "sgr-08accb4451d8c382c" -> null
+      - ip_protocol            = "tcp" -> null
+      - region                 = "us-east-1" -> null
+      - security_group_id      = "sg-0c02378d78715441f" -> null
+      - security_group_rule_id = "sgr-08accb4451d8c382c" -> null
+      - tags_all               = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+        } -> null
+      - to_port                = 80 -> null
+    }
+
+  # module.storage.aws_ebs_volume.data will be destroyed
+  - resource "aws_ebs_volume" "data" {
+      - arn                        = "arn:aws:ec2:us-east-1:********5826:volume/vol-0bfc45f667d942732" -> null
+      - availability_zone          = "us-east-1a" -> null
+      - create_time                = "2026-12-03T17:23:11Z" -> null
+      - encrypted                  = true -> null
+      - final_snapshot             = false -> null
+      - id                         = "vol-0bfc45f667d942732" -> null
+      - iops                       = 3000 -> null
+      - kms_key_id                 = "arn:aws:kms:us-east-1:********5826:key/a461402c-78b4-4e1a-87dd-0ed631188507" -> null
+      - multi_attach_enabled       = false -> null
+      - region                     = "us-east-1" -> null
+      - size                       = 20 -> null
+      - tags                       = {
+          - "Name"     = "bos-dev-data"
+          - "Purpose"  = "docker-data"
+          - "Snapshot" = "bos-dev"
+        } -> null
+      - tags_all                   = {
+          - "Environment" = "dev"
+          - "ManagedBy"   = "terraform"
+          - "Name"        = "bos-dev-data"
+          - "Owner"       = "riseup-devops-bootcamp"
+          - "Project"     = "bos-v1.5"
+          - "Purpose"     = "docker-data"
+          - "Repository"  = "devops-infra-bos-deploy/envs/dev"
+          - "Snapshot"    = "bos-dev"
+        } -> null
+      - throughput                 = 125 -> null
+      - type                       = "gp3" -> null
+      - volume_initialization_rate = 0 -> null
+        # (2 unchanged attributes hidden)
+    }
+
+Plan: 0 to add, 0 to change, 55 to destroy.
+
+Changes to Outputs:
+  - alerts_topic_arn    = "arn:aws:sns:us-east-1:********5826:bos-dev-alerts" -> null
+  - app_document        = "bos-dev-app" -> null
+  - data_volume_id      = "vol-0bfc45f667d942732" -> null
+  - instance_id         = "i-00e947ebe58ad470e" -> null
+  - mission_control_url = "https://x-x-x-x.sslip.io/mc/" -> null
+  - parameter_names     = [
+      - "/bos-dev/BOSM_SESSION_SECRET",
+      - "/bos-dev/BRAIN_DB_PASSWORD",
+      - "/bos-dev/BRAIN_MODEL",
+      - "/bos-dev/BRAIN_SERVER_TOKEN",
+      - "/bos-dev/CONNECTOR_TOKEN",
+      - "/bos-dev/GOOGLE_OAUTH_CLIENT_ID",
+      - "/bos-dev/GOOGLE_OAUTH_CLIENT_SECRET",
+      - "/bos-dev/MEMORY_DB_PASSWORD",
+      - "/bos-dev/MEMORY_OPS_TOKEN",
+      - "/bos-dev/MEMORY_TOKEN",
+      - "/bos-dev/PERSON_TOKEN_ENCRYPTION_KEY",
+      - "/bos-dev/POSTGRES_PASSWORD",
+      - "/bos-dev/SALESOPS_DB_PASSWORD",
+      - "/bos-dev/SALESOPS_SESSION_SECRET",
+    ] -> null
+  - server_hostname     = "x-x-x-x.sslip.io" -> null
+  - ssm_prefix          = "/bos-dev" -> null
+  - ssm_session_command = "aws ssm start-session --target i-00e947ebe58ad470e" -> null

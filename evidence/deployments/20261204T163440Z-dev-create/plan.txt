@@ -1,0 +1,65 @@
+
+Terraform used the selected providers to generate the following execution
+plan. Resource actions are indicated with the following symbols:
+  ~ update in-place
+
+Terraform will perform the following actions:
+
+  # module.app.aws_ssm_document.app will be updated in-place
+  ~ resource "aws_ssm_document" "app" {
+      ~ content          = jsonencode(
+          ~ {
+              ~ mainSteps     = [
+                  ~ {
+                      ~ inputs = {
+                          ~ runCommand     = [
+                                # (126 unchanged elements hidden)
+                                "# deploy does. jq, not docker's Go templates: SSM reads double braces in a document as its own parameters.",
+                              - "urls='addr() { docker inspect \"$(docker compose ps -q \"$1\")\" | jq -r \".[0].NetworkSettings.Networks[].IPAddress\" | head -1; }; export BOS_MEMORY_URL=http://$(addr memory):8000 BOS_BRAIN_URL=http://$(addr brain):8000 BOS_SALESOPS_URL=http://$(addr salesops-api):8090 BOS_MC_URL=https://$(grep -E ^SERVER_HOSTNAME= .env | cut -d= -f2)'",
+                              + "# Resolved here, as root, and handed to the bos user as plain values: `sudo -i` runs its command through a login",
+                              + "# shell that expands every $ first, so shell code with $1 in it arrived empty (http://:8000; first live run, D67).",
+                              + "addr() { docker inspect \"$(cd $ROOT/bos-v1.5 && docker compose ps -q \"$1\")\" | jq -r '.[0].NetworkSettings.Networks[].IPAddress' | head -1; }",
+                              + "MEM=$(addr memory); BRAIN=$(addr brain); SALES=$(addr salesops-api)",
+                              + "HOST=$(grep -E '^SERVER_HOSTNAME=' $ROOT/bos-v1.5/.env | cut -d= -f2)",
+                              + "for ip in \"$MEM\" \"$BRAIN\" \"$SALES\"; do # an address is all digits and dots, or the seed would fail obscurely",
+                              + "  [[ \"$ip\" =~ ^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$ ]] || { echo \"FAIL  no container address for memory, brain or salesops-api (got '$ip')\"; rollback_hint; exit 1; }",
+                              + "done",
+                              + "urls=\"export BOS_MEMORY_URL=http://$MEM:8000 BOS_BRAIN_URL=http://$BRAIN:8000 BOS_SALESOPS_URL=http://$SALES:8090 BOS_MC_URL=https://$HOST\"",
+                              + "echo \"services at memory $MEM, brain $BRAIN, salesops-api $SALES\"",
+                                "step \"seed the synthetic demo data\" as_bos \"$urls && scripts/seed.sh\"",
+                                # (17 unchanged elements hidden)
+                            ]
+                            # (1 unchanged attribute hidden)
+                        }
+                        name   = "bos"
+                        # (1 unchanged attribute hidden)
+                    },
+                ]
+                # (3 unchanged attributes hidden)
+            }
+        )
+      ~ default_version  = "1" -> (known after apply)
+      ~ document_version = "1" -> (known after apply)
+      ~ hash             = "467b1e77071d881b2f127503a42cf6df1aee3a68310e0ad3fc737b613427575c" -> (known after apply)
+        id               = "bos-dev-app"
+      ~ latest_version   = "1" -> (known after apply)
+        name             = "bos-dev-app"
+      ~ parameter        = [
+          - {
+              - default_value = "preflight"
+              - description   = "preflight or status (read-only), or deploy"
+              - name          = "action"
+              - type          = "String"
+            },
+          - {
+              - default_value = "none"
+              - description   = "Release id from scripts/release.py (deploy only)"
+              - name          = "release"
+              - type          = "String"
+            },
+        ] -> (known after apply)
+        tags             = {}
+        # (15 unchanged attributes hidden)
+    }
+
+Plan: 0 to add, 1 to change, 0 to destroy.

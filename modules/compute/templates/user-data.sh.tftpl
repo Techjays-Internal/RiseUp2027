@@ -1,0 +1,70 @@
+#!/bin/bash
+# First boot of a BOS host (Terraform module modules/compute). Puts the machine in the state
+# deploy/aws/salesops-v15-deploy.sh expects, and nothing more. No secret is written here: secrets stay in SSM and
+# env-from-ssm.py fetches them at deploy time with the host role.
+set -euo pipefail
+exec > >(tee -a /var/log/bos-bootstrap.log) 2>&1
+echo "bos-bootstrap: start $(date -u +%FT%TZ)"
+
+%{ if data_volume_serial != "" ~}
+# The data volume (modules/storage) holds /var/lib/docker: mount it BEFORE Docker is installed and starts. Terraform
+# attaches it just after the instance starts, so wait for it. Found by its EBS serial, never by device name.
+DATA_DEV=/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${data_volume_serial}
+for _ in $(seq 1 60); do [ -e "$DATA_DEV" ] && break; sleep 5; done
+[ -e "$DATA_DEV" ] || { echo "bos-bootstrap: data volume never attached"; exit 1; }
+blkid "$DATA_DEV" >/dev/null 2>&1 || mkfs.ext4 -q -L bos-data "$DATA_DEV"   # format once; a re-attached volume keeps its data
+mkdir -p /var/lib/docker
+DATA_UUID=$(blkid -s UUID -o value "$DATA_DEV")
+grep -q "$DATA_UUID" /etc/fstab || echo "UUID=$DATA_UUID /var/lib/docker ext4 defaults,nofail 0 2" >>/etc/fstab
+mountpoint -q /var/lib/docker || mount /var/lib/docker
+%{ endif ~}
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -y
+apt-get install -y docker.io docker-compose-v2 docker-buildx git python3 jq curl   # buildx: compose v2 builds need it
+snap install aws-cli --classic || true   # env-from-ssm.py shells out to `aws ssm get-parameters-by-path`
+systemctl enable --now docker
+# Session Manager: Ubuntu's AMI ships the agent as a snap; make sure it runs.
+systemctl enable --now snap.amazon-ssm-agent.amazon-ssm-agent.service || true
+
+%{ if swap_size_gb > 0 ~}
+# Swap, as on today's dev server (2 GB of RAM plus 4 GB of swap): the v1 host once froze from memory pressure.
+if [ ! -f /swapfile ]; then
+  fallocate -l ${swap_size_gb}G /swapfile
+  chmod 600 /swapfile
+  mkswap /swapfile
+  swapon /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+%{ endif ~}
+
+# The bos user runs the stack (`sudo -iu bos salesops-v15-deploy`), with Docker access and no password.
+id bos >/dev/null 2>&1 || useradd --create-home --shell /bin/bash bos
+usermod -aG docker bos
+
+# The layout the deploy script uses: checkouts in /opt/salesops-v15/<repo>, host-only files in local/.
+install -d -o bos -g bos -m 755 /opt/salesops-v15
+install -d -o bos -g bos -m 700 /opt/salesops-v15/local /opt/salesops-v15/local/generated
+
+# Which server this is (docs/DEV-SERVER.md, "How it tells itself apart from prod").
+cat > /opt/salesops-v15/local/server.env <<'SERVERENV'
+BOS_ENV=${bos_env}
+BOS_SSM_PREFIX=${ssm_prefix}
+SERVER_HOSTNAME=${server_hostname}
+SERVERENV
+chown bos:bos /opt/salesops-v15/local/server.env
+chmod 600 /opt/salesops-v15/local/server.env
+
+%{ if compose_overlay != "" ~}
+# Sandbox overlay: keeps the Gmail reader and the worker off (BOOTCAMP.md). See compose/README.md.
+cat > /opt/salesops-v15/local/docker-compose.sandbox.yml <<'OVERLAY'
+${compose_overlay}
+OVERLAY
+chown bos:bos /opt/salesops-v15/local/docker-compose.sandbox.yml
+%{ endif ~}
+
+# uv, pinned: the deploy script runs `uv run`. Installed for bos only.
+sudo -iu bos bash -c 'curl -LsSf https://astral.sh/uv/${uv_version}/install.sh | sh'
+
+touch /var/lib/bos-bootstrap.done   # modules/app-deploy's preflight looks for this
+echo "bos-bootstrap: done $(date -u +%FT%TZ)"

@@ -1,0 +1,154 @@
+
+Terraform used the selected providers to generate the following execution
+plan. Resource actions are indicated with the following symbols:
+  ~ update in-place
+
+Terraform will perform the following actions:
+
+  # module.app.aws_ssm_document.app will be updated in-place
+  ~ resource "aws_ssm_document" "app" {
+      ~ content          = jsonencode(
+          ~ {
+              ~ mainSteps     = [
+                  ~ {
+                      ~ inputs = {
+                          ~ runCommand     = [
+                              - "bash <<'BOSSCRIPT'",
+                              + "BOS_SH=$(mktemp /var/tmp/bos-app.XXXXXX)",
+                              + "cat >\"$BOS_SH\" <<'BOSSCRIPT'",
+                                "set -uo pipefail",
+                                # (152 unchanged elements hidden)
+                                "BOSSCRIPT",
+                              + "bash \"$BOS_SH\" </dev/null; BOS_RC=$?; rm -f \"$BOS_SH\"; exit $BOS_RC",
+                            ]
+                            # (1 unchanged attribute hidden)
+                        }
+                        name   = "bos"
+                        # (1 unchanged attribute hidden)
+                    },
+                ]
+                # (3 unchanged attributes hidden)
+            }
+        )
+      ~ default_version  = "2" -> (known after apply)
+      ~ document_version = "2" -> (known after apply)
+      ~ hash             = "d760ba4362587b3b7906e0de511e7a0c314860d975577cb4f347f28d7984ebda" -> (known after apply)
+        id               = "bos-dev-app"
+      ~ latest_version   = "2" -> (known after apply)
+        name             = "bos-dev-app"
+      ~ parameter        = [
+          - {
+              - default_value = "preflight"
+              - description   = "preflight or status (read-only), or deploy"
+              - name          = "action"
+              - type          = "String"
+            },
+          - {
+              - default_value = "none"
+              - description   = "Release id from scripts/release.py (deploy only)"
+              - name          = "release"
+              - type          = "String"
+            },
+        ] -> (known after apply)
+        tags             = {}
+        # (15 unchanged attributes hidden)
+    }
+
+  # module.image_build.aws_codebuild_project.images will be updated in-place
+  ~ resource "aws_codebuild_project" "images" {
+        id                     = "arn:aws:codebuild:us-east-1:********9190:project/bos-dev-images"
+        name                   = "bos-dev-images"
+        tags                   = {}
+        # (16 unchanged attributes hidden)
+
+      ~ source {
+          ~ buildspec           = <<-EOT
+                "phases":
+                  "build":
+                    "commands":
+                    - |-
+              -       bash -euo pipefail <<'BOSBUILD'
+              +       BOS_SH=$(mktemp)
+              +       cat >"$BOS_SH" <<'BOSBUILD'
+                      RELEASE="${RELEASE:-none}"
+                      BUCKET='bos-dev-artifacts-********9190'
+                      REGISTRY='********9190.dkr.ecr.us-east-1.amazonaws.com'
+                      PREFIX='bos-dev'
+                      IMAGES='memory brain salesops mission-control'
+                      REPOS='bos-v1.5 BOS-SalesOps bos-brain-v1.5 bos-memory-v1.5'
+                      [[ "$RELEASE" =~ ^r-[0-9]{8}-[0-9a-f]{8}$ ]] || { echo "STOP  RELEASE must look like r-YYYYMMDD-xxxxxxxx (scripts/app.sh sets it)"; exit 2; }
+                      echo "== BOS images for release $RELEASE"
+                
+                      missing=""
+                      for img in $IMAGES; do
+                        if aws ecr describe-images --repository-name "$PREFIX/$img" --image-ids imageTag="$RELEASE" >/dev/null 2>&1; then
+                          echo "ok    $img:$RELEASE already in the registry"
+                        else
+                          missing="$missing $img"
+                        fi
+                      done
+                      [ -n "$missing" ] || { echo "nothing to build"; exit 0; }
+                
+                      # Build tooling: the managed image ships Docker; add the compose and buildx plugins only if missing, pinned and
+                      # checked against the checksums their release publishes.
+                      plugin() { # plugin <name> <binary url> <checksum url> <name in the checksum file>
+                        local dir=$HOME/.docker/cli-plugins sum
+                        mkdir -p "$dir"
+                        curl -fsSL --retry 3 -o "$dir/docker-$1" "$2"
+                        sum=$(curl -fsSL --retry 3 "$3" | awk -v f="$4" '$2 == f || $2 == "*" f { print $1 }')
+                        [ -n "$sum" ] || { echo "no published checksum for $4"; return 1; }
+                        echo "$sum  $dir/docker-$1" | sha256sum --check --strict
+                        chmod +x "$dir/docker-$1"
+                      }
+                      if ! docker compose version >/dev/null 2>&1; then
+                        plugin compose "https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-aarch64" \
+                          "https://github.com/docker/compose/releases/download/v2.29.7/checksums.txt" "docker-compose-linux-aarch64"
+                      fi
+                      if ! docker buildx version >/dev/null 2>&1; then
+                        plugin buildx "https://github.com/docker/buildx/releases/download/v0.17.1/buildx-v0.17.1.linux-arm64" \
+                          "https://github.com/docker/buildx/releases/download/v0.17.1/checksums.txt" "buildx-v0.17.1.linux-arm64"
+                      fi
+                      docker compose version && docker buildx version
+                
+                      WORK=$(mktemp -d)
+                      aws s3 cp --only-show-errors --recursive "s3://$BUCKET/releases/$RELEASE/" "$WORK/release/"
+                      (cd "$WORK/release" && sha256sum --check --strict SHA256SUMS)
+                      for repo in $REPOS; do mkdir -p "$WORK/src/$repo" && tar -xzf "$WORK/release/$repo.tar.gz" -C "$WORK/src/$repo"; done
+                      cd "$WORK/src/bos-v1.5"
+                      # Build-time values only, exactly as env-from-ssm.py writes them on a sandbox (BOS_ENV=dev) host. The passwords
+                      # are placeholders that satisfy the compose file's required variables; no image contains them.
+                      cat >.env <<'BUILDENV'
+                      COMPOSE_PROJECT_NAME=bos-v15
+                      SALESOPS_DIR=../BOS-SalesOps
+                      MC_DIR=../BOS-SalesOps
+                      MEMORY_DIR=../bos-memory-v1.5
+                      BRAIN_DIR=../bos-brain-v1.5
+                      VITE_ANALYTICS_ENABLED=false
+                      VITE_GA4_MEASUREMENT_ID=
+                      POSTGRES_PASSWORD=build-only
+                      MEMORY_DB_PASSWORD=build-only
+                      SALESOPS_DB_PASSWORD=build-only
+                      BRAIN_DB_PASSWORD=build-only
+                      BUILDENV
+                
+                      # Base images come from Docker Hub; a shared build IP can hit its anonymous rate limit, so one retry.
+                      docker compose -f docker-compose.yml build || { echo "build failed; retrying once in 60 s"; sleep 60; docker compose -f docker-compose.yml build; }
+                
+                      aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+                      for img in $missing; do
+                        docker tag "bos-v15-$img:v1.5" "$REGISTRY/$PREFIX/$img:$RELEASE"
+                        docker push --quiet "$REGISTRY/$PREFIX/$img:$RELEASE"
+                        echo "pushed $PREFIX/$img:$RELEASE"
+                      done
+                      echo "images for $RELEASE are in the registry"
+                      BOSBUILD
+              +       bash -euo pipefail "$BOS_SH" </dev/null
+                "version": "0.2"
+            EOT
+            # (5 unchanged attributes hidden)
+        }
+
+        # (4 unchanged blocks hidden)
+    }
+
+Plan: 0 to add, 2 to change, 0 to destroy.

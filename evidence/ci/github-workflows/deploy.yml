@@ -1,0 +1,126 @@
+# Single-click BOS environment: run from Actions -> deploy -> Run workflow, pick the environment and the action.
+#
+#   plan job    read-only role (bos-tf-plan); plan, policy gates, publish the plan file and its SHA-256
+#   apply job   GitHub environment "bos-<env>": its required reviewer reads the plan summary and approves; only then
+#               does GitHub issue the OIDC token for the apply role (bos-<env>-tf-apply). The job applies exactly the
+#               plan file the plan job published, after checking its SHA-256.
+#
+# Teardown is the same workflow with action = destroy, through the same approval.
+# Setup (once): bootstrap/ creates the roles; README.md "GitHub OIDC (later)" lists the secrets and environments.
+# Off until there is a PRIVATE repository: a public one would publish internal BOS material.
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: BOS environment
+        type: choice
+        options: [dev, staging]
+      action:
+        description: apply (create or update) or destroy
+        type: choice
+        options: [apply, destroy]
+
+concurrency:
+  group: infra-${{ inputs.environment }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  TF_IN_AUTOMATION: "true"
+  CI: "true"
+  SANDBOX_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+  TF_VAR_aws_account_id: ${{ secrets.AWS_ACCOUNT_ID }}
+  TF_VAR_alarm_emails: ${{ secrets.ALARM_EMAILS }}
+  TF_VAR_permissions_boundary_arn: ${{ secrets.PERMISSIONS_BOUNDARY_ARN }}
+  TF_VAR_github_oidc_provider_arn: ${{ secrets.GITHUB_OIDC_PROVIDER_ARN }}
+  TF_VAR_github_repository: ${{ github.repository }}
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      sha256: ${{ steps.plan.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.15.8
+          terraform_wrapper: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "checkov==3.4.14"
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Backend settings
+        run: |
+          cat > envs/${{ inputs.environment }}/backend.hcl <<EOF
+          bucket       = "bos-tfstate-${{ secrets.AWS_ACCOUNT_ID }}"
+          key          = "envs/${{ inputs.environment }}/terraform.tfstate"
+          region       = "us-east-1"
+          use_lockfile = true
+          encrypt      = true
+          EOF
+      - name: Plan and gates
+        id: plan
+        run: |
+          bash scripts/deploy.sh ${{ inputs.environment }} ${{ inputs.action == 'destroy' && 'plan-destroy' || 'plan' }}
+          echo "sha256=$(cat .plans/${{ inputs.environment }}.sha256)" >> "$GITHUB_OUTPUT"
+      - name: Plan summary for the reviewer
+        run: |
+          {
+            echo "## ${{ inputs.action }} BOS ${{ inputs.environment }}"
+            python3 scripts/plan_summary.py .plans/${{ inputs.environment }}.json --markdown
+            python3 scripts/cost_estimate.py .plans/${{ inputs.environment }}.json --markdown
+            echo; echo "Plan SHA-256: \`$(cat .plans/${{ inputs.environment }}.sha256)\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plan-${{ inputs.environment }}
+          path: .plans/
+          retention-days: 3
+
+  apply:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: bos-${{ inputs.environment }} # required reviewers = the human approval gate
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.15.8
+          terraform_wrapper: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: plan-${{ inputs.environment }}
+          path: .plans/
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_APPLY_ROLE_ARN }} # environment secret, one per bos-<env>
+          aws-region: us-east-1
+      - name: Backend settings
+        run: |
+          cat > envs/${{ inputs.environment }}/backend.hcl <<EOF
+          bucket       = "bos-tfstate-${{ secrets.AWS_ACCOUNT_ID }}"
+          key          = "envs/${{ inputs.environment }}/terraform.tfstate"
+          region       = "us-east-1"
+          use_lockfile = true
+          encrypt      = true
+          EOF
+      - name: Apply exactly the approved plan
+        run: bash scripts/deploy.sh ${{ inputs.environment }} apply
+        env:
+          BOS_APPROVED_PLAN_SHA256: ${{ needs.plan.outputs.sha256 }}

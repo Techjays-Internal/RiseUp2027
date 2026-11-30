@@ -1,0 +1,57 @@
+# Infrastructure checks on every pull request and push. No cloud credentials: everything here also runs from a fresh
+# clone (scripts/check.sh, make validate). The checkov steps are gates: a failure blocks the merge.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.15.8
+          terraform_wrapper: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install checkov
+        run: pip install "checkov==3.4.14"
+
+      - name: Format
+        run: terraform fmt -check -recursive -diff modules envs bootstrap
+
+      - name: Guard (no BOS production identifiers, credentials or account IDs)
+        run: python3 policies/guard.py
+
+      - name: Policy gate (static, built-in + BOS checks)
+        run: >
+          checkov -d modules -d envs -d bootstrap --framework terraform
+          --external-checks-dir policies/checkov --compact --quiet
+
+      - name: Policy self-test (the gate catches a bad change)
+        run: bash policies/tests/run.sh
+
+      - name: Validate, test and offline-plan every root
+        run: bash scripts/check.sh
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-evidence
+          path: |
+            evidence/checks/
+            evidence/plans/
+            evidence/policy/
