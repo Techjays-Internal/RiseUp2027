@@ -1,0 +1,48 @@
+// Smoke tests in Jenkins (template). Claude copies this file into the repository (for example Jenkinsfile.smoke) when
+// you are ready, and sets SMOKE_DIR if the tests are not at the top folder. Your CI owner points a pipeline job at it.
+//
+// Secrets: the values live in Jenkins Credentials (Manage Jenkins → Credentials, as "Secret text"), never in this file.
+// withCredentials below names them by credential ID; Jenkins hides their values in the log.
+// If you cannot add credentials, ask the person who owns CI, and name them in your CI plan.
+// The test environment must be reachable from the Jenkins agent. If it needs a VPN, stay at CI level 1 (plan).
+pipeline {
+  agent { docker { image 'mcr.microsoft.com/playwright:v1.64.1-noble' } }   // Node and browsers for Playwright 1.64.1
+  options { timeout(time: 15, unit: 'MINUTES') }
+  environment {
+    SMOKE_DIR = '.'   // change to the smoke test folder, for example smoke-tests
+  }
+  stages {
+    stage('Smoke tests') {
+      // The branch with your smoke tests (agreed with your dev lead), or a run started by hand.
+      when { anyOf { branch 'qa/smoke-tests'; triggeredBy 'UserIdCause' } }
+      steps {
+        dir("${env.SMOKE_DIR}") {
+          sh 'node --version'
+          sh 'npm ci'                    // needs package-lock.json committed next to package.json
+          sh 'npm run check-secrets'
+          // Non-blocking at first: a red run marks the build unstable and does not stop anyone's work.
+          catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+            withCredentials([
+              string(credentialsId: 'BASE_URL', variable: 'BASE_URL'),
+              string(credentialsId: 'TEST_USER', variable: 'TEST_USER'),
+              string(credentialsId: 'TEST_PASSWORD', variable: 'TEST_PASSWORD'),
+              // Add only the ones your project uses:
+              // string(credentialsId: 'TEST_TOTP_SECRET', variable: 'TEST_TOTP_SECRET'),
+              // string(credentialsId: 'CAPTCHA_TEST_KEY', variable: 'CAPTCHA_TEST_KEY'),
+              // A second role (*.role2.spec.ts):
+              // string(credentialsId: 'TEST_USER_2', variable: 'TEST_USER_2'),
+              // string(credentialsId: 'TEST_PASSWORD_2', variable: 'TEST_PASSWORD_2'),
+              // string(credentialsId: 'TEST_TOTP_SECRET_2', variable: 'TEST_TOTP_SECRET_2'),
+            ]) {
+              sh 'npx playwright test'
+            }
+          }
+        }
+      }
+    }
+  }
+  post {
+    // Only the JSON result is kept. Traces and the HTML report can hold session data, so they are never archived.
+    always { archiveArtifacts artifacts: "${env.SMOKE_DIR}/last-run/results.json", allowEmptyArchive: true }
+  }
+}

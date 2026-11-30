@@ -1,0 +1,60 @@
+# Smoke tests for the Conduit practice app in GitHub Actions. CI level 1 (plan): written on 3 Dec 2026.
+# GitHub Actions is a starting template only. DevOps has NOT confirmed the CI tool yet (asked DevOps on 30 Nov).
+# See ci/CI-PLAN.md for the open questions. Copy this file to .github/workflows/smoke.yml only when DevOps confirms.
+#
+# Secrets: the values live in the CI tool's secret store, never in this file. This file only names them.
+# Where the secrets are kept and who adds them: not known yet, asked DevOps on 30 Nov.
+# The test environment must be reachable from the CI runner. VPN access: not known yet, asked DevOps on 30 Nov.
+name: Smoke tests
+
+on:
+  workflow_dispatch: {}          # run it by hand from the Actions tab
+  push:
+    branches: [qa/smoke-tests]   # the branch with the smoke tests
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Non-blocking at first: a red run does not stop anyone's work while the team gets to know the tests.
+    continue-on-error: true
+    defaults:
+      run:
+        # The folder of the smoke tests inside the repository: not known yet, asked DevOps on 30 Nov.
+        # Change "." to that folder (for example smoke-tests) when it is known.
+        working-directory: .
+    env:
+      # Needed by every test run (member account):
+      BASE_URL: ${{ secrets.BASE_URL }}
+      TEST_USER: ${{ secrets.TEST_USER }}
+      TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
+      # Needed for the moderator test (tests/ui/moderation.role2.spec.ts):
+      TEST_USER_2: ${{ secrets.TEST_USER_2 }}
+      TEST_PASSWORD_2: ${{ secrets.TEST_PASSWORD_2 }}
+      # Only if the CI test environment turns on two-step login or the captcha
+      # (on the laptop test environment both are off on 3 Dec 2026):
+      # TEST_TOTP_SECRET: ${{ secrets.TEST_TOTP_SECRET }}
+      # TEST_TOTP_SECRET_2: ${{ secrets.TEST_TOTP_SECRET_2 }}
+      # CAPTCHA_TEST_KEY: ${{ secrets.CAPTCHA_TEST_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install
+        run: npm ci   # needs package-lock.json committed next to package.json
+      - name: Check for secrets in the files
+        run: npm run check-secrets
+      - name: Install the browser
+        run: npx playwright install --with-deps chromium
+      - name: Run the smoke tests
+        run: npx playwright test
+      # Only the JSON result is kept. Traces and the HTML report can hold session data, so they are never uploaded.
+      # Where the team wants to see the results: not known yet, asked DevOps on 30 Nov.
+      - name: Keep the result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-results
+          path: last-run/results.json   # put the smoke test folder in front when it is known
+          retention-days: 7

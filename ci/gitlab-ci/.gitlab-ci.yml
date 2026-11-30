@@ -1,0 +1,31 @@
+# Smoke tests in GitLab CI (template). Claude copies this file to the repository's top folder as .gitlab-ci.yml (or adds
+# the job to the existing one) when you are ready, and sets SMOKE_DIR if the tests are not at the top folder.
+#
+# Secrets: the values live in Settings → CI/CD → Variables, marked "Masked" and "Protected", never in this file.
+# This file only names them. If you cannot add variables, ask the person who owns CI, and name them in your CI plan.
+# The test environment must be reachable from the GitLab runner. If it needs a VPN, stay at CI level 1 (plan).
+smoke-tests:
+  image: mcr.microsoft.com/playwright:v1.64.1-noble   # Node and the Playwright browsers, matching @playwright/test 1.64.1
+  variables:
+    SMOKE_DIR: "."              # change to the smoke test folder, for example smoke-tests
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "qa/smoke-tests"'   # the branch with your smoke tests (agreed with your dev lead)
+    - when: manual                                  # or run it by hand from the pipeline page
+  # Non-blocking at first: a red run does not stop anyone's work while the team gets to know the tests.
+  allow_failure: true
+  timeout: 15m
+  # The values come from the CI/CD variables, by name: BASE_URL, TEST_USER, TEST_PASSWORD, and only if you use them
+  # TEST_TOTP_SECRET, CAPTCHA_TEST_KEY and, for a second role (*.role2.spec.ts), TEST_USER_2, TEST_PASSWORD_2,
+  # TEST_TOTP_SECRET_2. GitLab passes each variable to the job as an environment variable with that name.
+  script:
+    - cd "$SMOKE_DIR"
+    - node --version           # must be 22.13 or later
+    - npm ci                   # needs package-lock.json committed next to package.json
+    - npm run check-secrets
+    - npx playwright test
+  # Only the JSON result is kept. Traces and the HTML report can hold session data, so they are never uploaded.
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - "$SMOKE_DIR/last-run/results.json"
