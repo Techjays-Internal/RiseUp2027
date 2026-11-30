@@ -1,0 +1,99 @@
+# Demo script: Gear Torque Auto
+
+About five minutes. Type the lines in code blocks as they are. The AI's wording changes between runs, so its questions and the exact total may differ slightly.
+
+## Before you start
+
+1. Start SubAPI (`npm start` in the `subAPI` folder) and the app (`npm run ui` in this folder).
+2. Open http://127.0.0.1:4173 and click **Reset demo** so the job board is empty.
+3. Run the whole script once beforehand and leave that job in the list. If a step stalls during the demo, open the finished job and show it from there.
+
+## Opening (say this, 30 seconds)
+
+> This is an app for the technician in a car repair shop. A customer walks in with a problem. The technician types what the customer says, and three AI agents help get from the complaint to a priced estimate: one at the counter, one for diagnosis, one for the estimate. The AI advises, the technician decides, and prices are calculated by code, not by the AI. All the data is made up.
+
+## The walkthrough
+
+The story: Vignesh Kumar's Baleno has a weak heater and a temperature needle that barely moves. The cause is a thermostat stuck open.
+
+### 1. Concern
+
+Click **+ New job** and type:
+
+```
+Heater is not warm and the temperature needle hardly moves. Mileage has dropped. Phone 90000 00134
+```
+
+Say: "The counter agent finds the customer by phone number, searches the shop's symptom list, and gives me the questions worth asking."
+
+Then type the answers:
+
+```
+Engine light is on, steady. No loss of pickup, no jerking, no black smoke. Mileage dropped about 2 to 3 km per litre over the last month. No petrol smell and no leak under the car. Temperature needle stays near the bottom even after a long drive, no steam.
+```
+
+Say: "It makes the safety call, here 'safe', and opens the job. The safety rules come from the data, not from the model's opinion."
+
+### 2. Scan and assessment
+
+Click **Connect the OBD scanner**.
+
+Say: "The scanner is simulated. The diagnosis agent reads the fault code, the live readings, this car's history, known issues for the model and similar past jobs. It ranks the likely causes and tells me which checks would separate them. This is a suggestion, not a verdict."
+
+Point at: fault code P0128, the low coolant temperature reading, the thermostat ranked first, and the "Similar past jobs" panel.
+
+### 3. Review
+
+Type what you found at the car:
+
+```
+Warm-up test: top hose gets warm within two minutes of a cold start, engine settles at 68 C. Thermostat removed: stuck open. Coolant full, no leaks. Radiator fan works. Temperature sensor matches an external thermometer.
+```
+
+Say: "What I find at the car is the truth, even if it contradicts the AI. The app will not save findings until I have reviewed. Red means failed, green means checked and fine."
+
+### 4. Estimate
+
+Click the **Estimate** step, then **Build estimate and plan the job**. (To get back to the list of all jobs at any time, click **← All jobs**.)
+
+Say: "The estimate agent prices only the confirmed findings, using services from the shop's catalog. Code does the arithmetic and the GST. It checks parts stock and assigns a technician with the right skill who is free."
+
+Point at: thermostat replacement plus coolant flush, about ₹5,500 with GST, the parts status, and the technician with the reason.
+
+### 5. Decision and close
+
+Click **Approve all**. (One click approves both work lines here: the thermostat cannot be changed without the coolant flush, so they move together. The scan fee is always billed.)
+
+Go to the **Close** step, enter `58400` as the odometer, type `Thermostat replaced` as the note, and click **Close the job**.
+
+Say: "Closing writes the visit to the car's history, takes the parts out of stock, and saves the job as a past case. Next time a similar complaint comes in, the diagnosis agent can find it." Point at the "learned here" count in the top corner going up by one.
+
+## Closing (say this, 30 seconds)
+
+> Week 1 was about frameworks. I wrote the agent loop by hand first, then built it as a LangGraph graph with three agent nodes, where every tool call goes through a custom MCP server. I test it with 13 scripted scenarios where a simulated technician runs a job end to end and code checks the saved result. In the last two full runs all 13 passed. Earlier in the week the failures were mostly gateway timeouts, not wrong answers.
+
+## Questions you may get
+
+| Question | Short answer |
+| --- | --- |
+| Why agents and not one LLM call? | The work is several steps with lookups in between, and the next step depends on what the last one found. The diagnosis agent makes six to eight tool calls before it answers. |
+| Why three agents? | Each has one job and only the tools for it. The counter agent cannot create an estimate; the estimate agent cannot change findings. |
+| How do the agents talk to each other? | They don't. They share one job record in the database, and the app decides which agent runs from the job's status. |
+| Is it RAG? | Yes. The agents search symptoms, known issues, services and past cases by meaning and by keywords, and answer from what they find. Fault codes, scans and customers are exact lookups. |
+| How do you stop wrong prices? | The model never does arithmetic. The estimate tool calculates the lines and GST, and only catalog services can be quoted. |
+| What if the AI is wrong? | The technician reviews before anything is confirmed, and their findings override the AI's ranking. |
+| What if the model says it did something it didn't? | After each agent finishes, the app checks the job record. If something is missing it tells the agent and makes it try again, up to twice. |
+| Is the data real? | No. Customers, cars, scans, known issues and past cases are all made up. The car models are real. Nobody who repairs cars has checked the data. |
+| Is the scanner real? | No. It reads stored sample scans for 18 cars. A car added in the app gets a baseline scan marked as not a measurement. |
+| What did the framework give you? | LangGraph gives the loop as a graph: three agent nodes, a tools node and the edges between them, with a step limit. The hand-written loop is still in the repo for comparison. |
+| Why MCP for the tools? | The shop's tools run in their own server process. The agents reach them only through MCP, and any other MCP client could use the same server. |
+| Did you try other frameworks? | Yes. The same task was run on a hand-written loop, the Vercel AI SDK and LangGraph on day two, and the app ran on the AI SDK until Friday. Results were the same on all three; the model and tools decide the outcome. |
+| Where is the human in the loop? | After the assessment the graph stops at a review node (a LangGraph interrupt) and is saved. My results resume it. I can restart the app in between and the job picks up where it stopped. |
+| What is not done? | Repeated runs for real pass rates, a check on what the agent says (only the saved job is checked), cost, and handling gateway stalls in the app. |
+
+## If something goes wrong
+
+- **A step seems frozen:** the gateway sometimes stalls for a minute or more. Wait; do not click again. Fill the time by explaining what the agent is doing.
+- **The AI asks an extra question:** answer that nothing else is wrong with the car.
+- **The odometer is rejected:** it must be at least the last reading on file (58,000 km for this car).
+- **Something breaks:** open the job you finished beforehand and continue from there.
