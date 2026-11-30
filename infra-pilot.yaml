@@ -1,0 +1,123 @@
+# infra-pilot configuration. Every environment-specific choice lives here; no code changes needed.
+
+llm:
+  # claude-code       : Claude Code CLI on the existing subscription (no API key)
+  # anthropic         : Anthropic API (set api_key_env)
+  # openai-compatible : any OpenAI-compatible endpoint, e.g. Gemini, Ollama, vLLM (set base_url, model, api_key_env)
+  # Default: the local SubAPI gateway (~/Work/subAPI, ADR-0021). It runs the Claude Code / Codex CLIs on
+  # the existing subscriptions, so still no API key. Check it with `subapi status`.
+  # To switch to Codex, set model: codex (effort is then ignored by the gateway).
+  provider: openai-compatible
+  base_url: http://127.0.0.1:8787/v1
+  model: claude-opus-5-5   # SubAPI also accepts: claude, claude/sonnet, codex
+  effort: medium         # low | medium | high | xhigh | max (sent as reasoning_effort)
+  timeout: 6m          # per AI call; a timed-out call is retried once (SubAPI's SUBAPI_TIMEOUT_MS must be longer)
+  # Fallback without the gateway: call the CLI directly
+  # provider: claude-code
+  # model: ""          # empty = claude-opus-5-5
+  # Gemini example: base_url: https://generativelanguage.googleapis.com/v1beta/openai, api_key_env: GEMINI_API_KEY
+
+iac:
+  binary: terraform    # or: tofu
+  timeout: 20m         # hard limit for any single Terraform command
+
+targets:
+  aws:
+    emulator: true                       # local Floci; false = real AWS credentials from the environment
+    endpoint: http://localhost:4566
+    region: us-east-1
+    account_id: "000000000000"
+    state_bucket: infra-pilot-state
+  gcp:
+    emulator: true
+    endpoint: http://localhost:4588
+    project: infra-pilot-local
+    region: us-central1
+    state_bucket: infra-pilot-state-gcp   # GCS backend (verified with locking on floci-gcp)
+    # container_endpoint: GKE API in floci-gcp "host mode"; default http://container.localhost:4588/v1/
+
+gates:
+  checkov: true
+  trivy: true
+  tflint: true
+  gitleaks: true
+  conftest: true
+  infracost: optional  # runs only when INFRACOST_API_KEY is set
+  trivy_block_severities: [CRITICAL, HIGH]
+
+# Risk-acceptance register. A finding listed here is reported but does not block the apply.
+# Every entry needs a reason and the environments it applies to.
+accepted_risks:
+  - ids: [CKV_AWS_149, CKV_AWS_158, CKV_AWS_191, CKV_AWS_354, AWS-0017, AWS-0039, AWS-0078, AWS-0098]
+    environments: [dev, test, prod]
+    reason: >-
+      Customer-managed key checks report a false positive on a first deployment because the key ARN is
+      unknown at plan time. Policy IP-003 enforces that every module receives the key instead
+      (eks-cluster always sets encryption_config for secrets with its required kms_key_arn).
+      AWS-0039 accepted by Neville on 2026-12-03.
+  - ids: [AWS-0178]
+    environments: [dev, test, prod]
+    reason: False positive. The network module creates VPC flow logs (aws_flow_log), which Trivy does not link in plan scans.
+  - ids: [CKV_AWS_157, CKV_AWS_293, AWS-0177]
+    environments: [dev, test]
+    reason: Multi-AZ and deletion protection are production controls; development databases are disposable.
+  - ids: [CKV_AWS_336]
+    environments: [dev, test]
+    reason: Most off-the-shelf images write to their root filesystem; read-only roots are enabled per service in production.
+  - ids: [AWS-0104]
+    environments: [dev, test]
+    reason: >-
+      Outbound HTTPS (443) to the internet is needed to pull images and call external APIs.
+      Production should use VPC endpoints and an egress proxy.
+  - ids: [CKV_AWS_30, CKV_AWS_31, AWS-0051]
+    environments: [dev, test]
+    reason: >-
+      In-transit encryption is disabled only for caches whose clients cannot use TLS (redis://).
+      The cache module enables TLS by default.
+
+# Self-remediation: when gates block, the agent may revise its own Terraform (main.tf only) this many
+# times before stopping. It can never change this file, the policies, the modules or accepted risks,
+# and it never applies anything: every remediated plan still needs human approval. 0 disables it.
+remediation:
+  max_attempts: 2
+
+# Where generated Terraform may come from (in order of preference):
+#   Tier 1: internal module library (modules/)
+#   Tier 2: public registry modules from these namespaces, always pinned to an exact version;
+#           the agent reads the live interface of that version from the Terraform Registry
+#   Tier 3: raw provider resources in custom.tf, named custom_*, grounded in the live provider schema
+# All tiers pass the same gates; Tier 3 resources are flagged in the review for extra scrutiny.
+sources:
+  registry_allowlist: [terraform-aws-modules/, terraform-google-modules/]
+  custom_resources: true
+
+# Experience memory: the agent records what happened in each run (repairs, remediations, diagnoses,
+# outcomes, and engineers' corrections to deploy.yaml), distils them into lessons, and feeds verified
+# lessons back into its prompts. Lessons are guidance only; they never override the guard, policies,
+# gates or the human approval.
+memory:
+  url: ""              # "" = file://.infra-pilot/memory (local); postgres://... = shared/hosted
+                       # (or set INFRA_PILOT_MEMORY_URL to keep credentials out of this file)
+  distill: true        # one AI call per run, only when the run produced new events
+  model: ""            # optional cheaper model for distillation, e.g. claude-haiku-5-5
+  promote_after: 2     # successful runs needed before a candidate lesson is used
+  max_prompt_chars: 4000
+
+# Approval: who says "yes" to a plan.
+#   terminal : the engineer types yes in an interactive terminal (default; local use)
+#   pr       : the agent opens a pull request in a deployments repository on GitHub; approving the
+#              PR (an authorised reviewer, on the exact commit) triggers the apply, then the agent
+#              comments the result and merges the PR when the deployment is healthy.
+approval:
+  mode: terminal
+  github:
+    repo: ""                     # <owner>/<name> of the deployments repository
+    base_branch: main
+    workdir: .infra-pilot/gitops # the agent's clone of the deployments repository
+    approvers: []                # GitHub logins and/or org/team slugs
+    required_approvals: 1
+    allow_comment_approval: false # solo sandbox only: an "/approve" comment from an approver counts
+    exclude_apps: [cs-academy-v2] # internal repositories: never pushed to GitHub
+    token_env: ""                # optional bot token variable (used as GH_TOKEN)
+  poll_interval: 30s
+  wait_timeout: 24h

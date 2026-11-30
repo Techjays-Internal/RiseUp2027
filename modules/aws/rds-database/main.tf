@@ -1,0 +1,65 @@
+locals {
+  port   = var.engine == "postgres" ? 5432 : 3306
+  scheme = var.engine == "postgres" ? "postgresql" : "mysql"
+  log_exports = {
+    postgres = ["postgresql", "upgrade"]
+    mysql    = ["error", "general", "slowquery"]
+    mariadb  = ["error", "general", "slowquery"]
+  }
+}
+
+resource "random_password" "master" {
+  length  = 32
+  special = false
+}
+
+resource "aws_db_subnet_group" "this" {
+  name       = "${var.name}-db"
+  subnet_ids = var.subnet_ids
+  tags       = var.tags
+}
+
+resource "aws_db_instance" "this" {
+  identifier                          = var.name
+  engine                              = var.engine
+  engine_version                      = var.engine_version
+  instance_class                      = var.instance_class
+  allocated_storage                   = var.allocated_storage
+  db_name                             = var.db_name
+  username                            = var.username
+  password                            = random_password.master.result
+  db_subnet_group_name                = aws_db_subnet_group.this.name
+  vpc_security_group_ids              = var.security_group_ids
+  publicly_accessible                 = false
+  storage_encrypted                   = true
+  kms_key_id                          = var.kms_key_arn
+  iam_database_authentication_enabled = var.engine != "mariadb"
+  backup_retention_period             = var.backup_retention_days
+  multi_az                            = var.multi_az
+  deletion_protection                 = var.deletion_protection
+  skip_final_snapshot                 = !var.deletion_protection
+  auto_minor_version_upgrade          = true
+  copy_tags_to_snapshot               = true
+  enabled_cloudwatch_logs_exports     = local.log_exports[var.engine]
+  performance_insights_enabled        = true
+  performance_insights_kms_key_id     = var.kms_key_arn
+  monitoring_interval                 = var.monitoring_interval
+  monitoring_role_arn                 = var.monitoring_interval > 0 ? aws_iam_role.monitoring[0].arn : null
+  tags                                = var.tags
+}
+
+resource "aws_iam_role" "monitoring" {
+  count = var.monitoring_interval > 0 ? 1 : 0
+  name  = "${var.name}-rds-monitoring"
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Action = "sts:AssumeRole", Principal = { Service = "monitoring.rds.amazonaws.com" } }]
+  })
+  tags = var.tags
+}
+
+resource "aws_iam_role_policy_attachment" "monitoring" {
+  count      = var.monitoring_interval > 0 ? 1 : 0
+  role       = aws_iam_role.monitoring[0].name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole"
+}

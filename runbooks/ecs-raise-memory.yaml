@@ -1,0 +1,29 @@
+# Give an ECS service more memory, within a cap.
+id: ecs-raise-memory
+title: Raise ECS task memory (at most 2x, at most 4096 MiB)
+description: >-
+  Registers a new task definition revision with more task memory (container hard limits keep
+  their share) and rolls the service to it. Use when tasks are OOM-killed (exit code 137,
+  "OutOfMemoryError") with the current, intended configuration. The new value must be above the
+  current one, at most twice it, at most 4096 MiB and valid for the task CPU on Fargate. Make
+  the change permanent in deploy.yaml, or the next deploy restores the old value.
+clouds: [aws]
+runtimes: [serverless-container]
+environments: [dev, staging, prod]
+risk: approval
+params:
+  - name: service
+    type: service
+    required: true
+    description: The ECS service whose tasks need more memory.
+  - name: memory_mib
+    type: int
+    required: true
+    min: 512
+    max: 4096
+    description: New task memory in MiB (Fargate sizes, e.g. 1024, 2048, 3072, 4096).
+steps:
+  - action: ecs.raise_memory
+    with: {memory_mib: $memory_mib, max_factor: "2", cap_mib: "4096"}
+  - action: ecs.wait_stable
+    with: {timeout_seconds: "420"}

@@ -1,0 +1,78 @@
+# deploy.yaml: deployment specification drafted by infra-pilot and reviewed by an engineer.
+# Edit freely, then run `infra-pilot generate` to regenerate Terraform from it.
+apiVersion: infra-pilot/v1
+app: example-voting-app
+environment: dev
+target:
+    cloud: aws
+    runtime: serverless-container
+    region: us-east-1
+services:
+    - name: vote
+      build:
+        context: vote
+        dockerfile: vote/Dockerfile
+      port: 80
+      public: true
+      health_path: /
+      cpu: 256
+      memory: 512
+      replicas: 1
+    - name: result
+      build:
+        context: result
+        dockerfile: result/Dockerfile
+      port: 80
+      public: true
+      health_path: /
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      env:
+        - name: POSTGRES_USER
+          value: postgres
+      secret_env:
+        - name: POSTGRES_PASSWORD
+          value: datastore:db.password
+    - name: worker
+      build:
+        context: worker
+        dockerfile: worker/Dockerfile
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      env:
+        - name: POSTGRES_USER
+          value: postgres
+      secret_env:
+        - name: POSTGRES_PASSWORD
+          value: datastore:db.password
+datastores:
+    - name: db
+      engine: postgres
+      version: "16"
+      mode: container
+      image: postgres:16-alpine
+      database: postgres
+      username: postgres
+    - name: redis
+      engine: redis
+      version: "7"
+      mode: container
+      image: redis:7-alpine
+notes:
+    - 'Excluded ''seed'' (seed-data/Dockerfile): it is a one-off load and seed job that posts votes to ''vote''. It is not a runtime service.'
+    - 'Excluded ''sut'' (result/tests/Dockerfile): it is the end-to-end test container from result/docker-compose.test.yml.'
+    - The app has two separate web UIs, so both 'vote' (port 80) and 'result' (port 80) are public behind the single ALB. Their health paths aren't known, so both use '/'. The engineer must confirm how the ALB routes to each UI (separate listener rules, ports or path prefixes). Path-based routing may break the UIs' absolute asset and socket paths.
+    - For 'result', port 9229 (the Node.js debugger) is not exposed. Only port 80 is used.
+    - '''worker'' has no listening port, so it is deployed as a worker with port 0 and is not public.'
+    - 'Sizing: ''vote'' (Python) uses 256/512. ''result'' (Node.js) and ''worker'' are given 512/1024 because they are heavier runtimes. The worker''s language isn''t stated in the profile; the 512/1024 size assumes a .NET/JVM-class runtime and can be reduced if it is lighter.'
+    - 'Datastore ''db'': compose uses postgres:15-alpine. The target facts list RDS PostgreSQL 16, so a managed PostgreSQL 16 (db.t4g.micro) is used. Check that the 15 to 16 major-version change is acceptable.'
+    - Datastore 'db' username is 'postgres', taken from the compose POSTGRES_USER. The database name 'postgres' is assumed because compose sets no POSTGRES_DB and the postgres image defaults it to the user name. POSTGRES_PASSWORD comes from the managed datastore password (datastore:db.password).
+    - 'Datastore ''redis'': compose uses redis:alpine with no version, so a managed ElastiCache Redis 7 (cache.t4g.micro) is assumed.'
+    - 'REVIEW REQUIRED: the profile shows no environment variables for the database or Redis hostnames in vote, result or worker. The services probably connect to the compose names ''db'' and ''redis'' directly. Those bare names won''t resolve to RDS or ElastiCache endpoints. Check the code. If the hostnames are hard-coded, either add host env vars (datastore:db.host / datastore:redis.host) through a code change, or switch both datastores to container mode as services named ''db'' and ''redis'', with matching DNS aliases.'
+    - 'REVIEW REQUIRED: the profile doesn''t show how ''vote'' authenticates to Redis. ElastiCache is assumed to run without AUTH or in-transit TLS inside the private VPC. If TLS or AUTH is enabled, the clients need changes.'
+    - Check whether 'worker' and 'result' expect TLS to PostgreSQL. RDS PostgreSQL 16 enforces SSL by default (rds.force_ssl=1), so either the clients must use SSL or the parameter must be relaxed for dev.
+    - No generated secrets are needed. The only secret is the Postgres password, which comes from the managed datastore.
+    - No queues, buckets or other resources were found in the profile. Redis is used as the vote buffer between 'vote' and 'worker' and is modelled as a datastore, not a queue resource.
+    - No reverse proxy or ingress exists in the repository, so no files are mounted.

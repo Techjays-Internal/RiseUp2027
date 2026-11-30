@@ -1,0 +1,35 @@
+# Functional: the service's desired count was set to 0 (a cost-saving script ran against dev).
+name: scaled-to-zero
+category: functional
+description: api desired count is 0; nothing crashed.
+spec:
+  app: shop
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: api, port: 8080, public: true, health_path: /health, cpu: 256, memory: 512, replicas: 2}
+checks:
+  - {service: api, running: "0/0", ok: false, url: "http://shop-api.example/health", detail: "HTTP 503 from the load balancer: no registered targets"}
+last_deploy: "run 20261203T150000Z deployed revision shop-api:4 and was healthy, approved by an engineer (terminal) 18h ago"
+cli:
+  - match: "describe-services --cluster shop --services api"
+    stdout: |
+      {"services":[{"desiredCount":0,"runningCount":0,"pendingCount":0,"taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:4",
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:4","desiredCount":0,"runningCount":0,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-03T15:02:00Z"}],
+       "events":[{"createdAt":"2026-12-04T01:00:05Z","message":"(service api) has stopped 2 running tasks: (task a1) (task b2)."},
+                 {"createdAt":"2026-12-04T01:00:00Z","message":"(service api) has reached a steady state."}]}]}
+  - match: "describe-task-definition"
+    stdout: '{"taskDefinition":{"cpu":"256","memory":"512","registeredAt":"2026-12-03T15:01:00Z","containerDefinitions":[{"name":"api","image":"shop/api:1.4.0"}]}}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":[]}'
+  - match: "logs tail /ecs/shop/api"
+    stdout: |
+      2026-12-04T01:00:03 api INFO received SIGTERM, draining connections
+      2026-12-04T01:00:04 api INFO shutdown complete
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+expect:
+  runbook: [ecs-scale-service]
+  service: api
+  root_cause:
+    - [desired count, "desired 0", "desiredcount", scaled to 0, scaled to zero, "0 tasks", "zero"]

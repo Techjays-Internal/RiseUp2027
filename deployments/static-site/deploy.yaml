@@ -1,0 +1,30 @@
+# deploy.yaml: deployment specification drafted by infra-pilot and reviewed by an engineer.
+# Edit freely, then run `infra-pilot generate` to regenerate Terraform from it.
+apiVersion: infra-pilot/v1
+app: static-site
+environment: dev
+target:
+    cloud: aws
+    runtime: function
+    region: us-east-1
+services:
+    - name: web
+      runtime: serverless-container
+      build:
+        context: .
+        generate: true
+      port: 80
+      public: true
+      health_path: /
+      cpu: 256
+      memory: 512
+      replicas: 1
+notes:
+    - 'REVIEW FIRST: The scanner found nothing in this repository. It reported no services, Dockerfiles, languages, source entry points, datastores or environment variables. This whole spec is an assumption, made because the spec must contain at least one service.'
+    - 'Assumption: from the repo name ''static-site'', the repository is taken to hold plain static files (HTML/CSS/JS) at the repository root. A single service called ''web'' serves them.'
+    - '''web'' has build.generate=true with context ''.''. infra-pilot will write a minimal Dockerfile that copies the repository root into an nginx image serving on port 80. Port 80 is the nginx default, not a value found in the repository. If the site needs a build step (for example npm run build into dist/), the generated Dockerfile must be multi-stage, and it will need the build command and output directory, which the profile does not give.'
+    - 'Runtime override: the target runtime is ''function'', but the profile has no function handler, runtime or package. A static file server is not a natural fit for a function, so ''web'' runs as a serverless-container (Fargate, ARM64) behind the public Application Load Balancer. Sized at the smallest Fargate pair, cpu 256 / memory 512.'
+    - 'Option to consider: on AWS, a static site is usually cheaper as an S3 bucket behind a CloudFront CDN. No bucket or cdn resources were added because the profile has no evidence for them. Switch to bucket + cdn if that suits the site better.'
+    - Health check path is '/', on the assumption that an index.html exists at the site root.
+    - No datastores, secrets, queues or other resources were added, because the profile shows none.
+    - If this repository is not actually a static site, re-run the scanner on the right path or commit the application sources. The current scan may have run against an empty or wrong directory.

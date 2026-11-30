@@ -1,0 +1,437 @@
+// Package config loads infra-pilot.yaml.
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// FileName is the configuration file looked up from the working directory upwards.
+const FileName = "infra-pilot.yaml"
+
+type Config struct {
+	Root          string         `yaml:"-"` // directory containing the config file (project root)
+	LLM           LLM            `yaml:"llm"`
+	IaC           IaC            `yaml:"iac"`
+	Targets       Targets        `yaml:"targets"`
+	Gates         Gates          `yaml:"gates"`
+	AcceptedRisks []AcceptedRisk `yaml:"accepted_risks"`
+	Remediation   Remediation    `yaml:"remediation"`
+	Sources       Sources        `yaml:"sources"`
+	Memory        Memory         `yaml:"memory"`
+	Approval      Approval       `yaml:"approval"`
+	Runbooks      Runbooks       `yaml:"runbooks"`
+}
+
+// Memory configures the agent's experience memory (what it learns across runs).
+type Memory struct {
+	// URL selects the backend: "" or file://<path> (default <root>/.infra-pilot/memory), or
+	// postgres://... for a shared, hosted memory. The environment variable INFRA_PILOT_MEMORY_URL
+	// overrides it (keeps database credentials out of this file).
+	URL string `yaml:"url"`
+	// Distill turns a run's events into candidate lessons with one AI call (default true).
+	Distill *bool `yaml:"distill"`
+	// Model optionally uses a cheaper model for distillation (empty = llm.model).
+	Model string `yaml:"model"`
+	// PromoteAfter is how many successful runs must reinforce a candidate lesson before it is used (default 2).
+	PromoteAfter int `yaml:"promote_after"`
+	// MaxPromptChars caps the lessons block added to prompts (default 4000).
+	MaxPromptChars int `yaml:"max_prompt_chars"`
+	// Disabled turns memory off entirely.
+	Disabled bool `yaml:"disabled"`
+}
+
+// MemoryURL returns the effective memory backend URL.
+func (c *Config) MemoryURL() string {
+	if u := os.Getenv("INFRA_PILOT_MEMORY_URL"); u != "" {
+		return u
+	}
+	if c.Memory.URL == "" {
+		return "file://" + filepath.Join(c.Root, ".infra-pilot", "memory")
+	}
+	if rest, ok := strings.CutPrefix(c.Memory.URL, "file://"); ok && !filepath.IsAbs(rest) {
+		return "file://" + filepath.Join(c.Root, rest)
+	}
+	return c.Memory.URL
+}
+
+// MemoryDistill reports whether distillation is enabled.
+func (c *Config) MemoryDistill() bool { return c.Memory.Distill == nil || *c.Memory.Distill }
+
+// Remediation bounds the agent's self-remediation.
+type Remediation struct {
+	// MaxAttempts is how many times the agent may revise its Terraform when gates block.
+	// nil = default (2); 0 disables remediation.
+	MaxAttempts *int `yaml:"max_attempts"`
+}
+
+// MaxRemediations returns the effective attempt limit.
+func (c *Config) MaxRemediations() int {
+	if c.Remediation.MaxAttempts == nil {
+		return 2
+	}
+	if *c.Remediation.MaxAttempts < 0 {
+		return 0
+	}
+	return *c.Remediation.MaxAttempts
+}
+
+type LLM struct {
+	Provider  string        `yaml:"provider"`
+	Model     string        `yaml:"model"`
+	Effort    string        `yaml:"effort"`
+	Timeout   time.Duration `yaml:"timeout"`
+	BaseURL   string        `yaml:"base_url"`
+	APIKeyEnv string        `yaml:"api_key_env"`
+}
+
+type IaC struct {
+	Binary  string        `yaml:"binary"`
+	Timeout time.Duration `yaml:"timeout"`
+}
+
+type Targets struct {
+	AWS AWSTarget `yaml:"aws"`
+	GCP GCPTarget `yaml:"gcp"`
+}
+
+type AWSTarget struct {
+	Emulator    bool   `yaml:"emulator"`
+	Endpoint    string `yaml:"endpoint"`
+	Region      string `yaml:"region"`
+	AccountID   string `yaml:"account_id"`
+	StateBucket string `yaml:"state_bucket"`
+	// Profile is the AWS CLI profile for a real account (e.g. from `aws login --profile infra-pilot`).
+	Profile string `yaml:"profile"`
+	// Disabled hides this cloud from target selection (no account configured).
+	Disabled bool `yaml:"disabled"`
+}
+
+type GCPTarget struct {
+	Emulator    bool   `yaml:"emulator"`
+	Endpoint    string `yaml:"endpoint"`
+	Project     string `yaml:"project"`
+	Region      string `yaml:"region"`
+	StateBucket string `yaml:"state_bucket"`
+	// ContainerEndpoint is the GKE API endpoint. floci-gcp serves GKE in "host mode" on a
+	// container.* hostname (default derived from Endpoint: http://container.localhost:<port>/v1/).
+	ContainerEndpoint string `yaml:"container_endpoint"`
+	// Disabled hides this cloud from target selection (no project configured).
+	Disabled bool `yaml:"disabled"`
+}
+
+type Gates struct {
+	Checkov              bool     `yaml:"checkov"`
+	Trivy                bool     `yaml:"trivy"`
+	TFLint               bool     `yaml:"tflint"`
+	Gitleaks             bool     `yaml:"gitleaks"`
+	Conftest             bool     `yaml:"conftest"`
+	Infracost            string   `yaml:"infracost"`
+	TrivyBlockSeverities []string `yaml:"trivy_block_severities"`
+}
+
+type AcceptedRisk struct {
+	IDs          []string `yaml:"ids"`
+	Environments []string `yaml:"environments"`
+	Reason       string   `yaml:"reason"`
+}
+
+// Accepted returns the reason a finding is accepted in env, or "" if it is not.
+func (c *Config) Accepted(id, env string) string {
+	for _, r := range c.AcceptedRisks {
+		if slices.Contains(r.IDs, id) && slices.Contains(r.Environments, env) {
+			return r.Reason
+		}
+	}
+	return ""
+}
+
+// Find locates infra-pilot.yaml from dir upwards.
+func Find(dir string) (string, error) {
+	d, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	for {
+		p := filepath.Join(d, FileName)
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			return "", fmt.Errorf("%s not found in %s or any parent directory", FileName, dir)
+		}
+		d = parent
+	}
+}
+
+// Load reads and validates the configuration file at path.
+func Load(path string) (*Config, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	c := &Config{}
+	if err := yaml.Unmarshal(b, c); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	c.Root = filepath.Dir(path)
+	c.defaults()
+	return c, c.validate()
+}
+
+func (c *Config) defaults() {
+	c.approvalDefaults()
+	if c.Memory.PromoteAfter <= 0 {
+		c.Memory.PromoteAfter = 2
+	}
+	if c.Memory.MaxPromptChars <= 0 {
+		c.Memory.MaxPromptChars = 4000
+	}
+	if c.LLM.Provider == "" {
+		c.LLM.Provider = "claude-code"
+	}
+	if c.LLM.Effort == "" {
+		c.LLM.Effort = "high"
+	}
+	if c.LLM.Timeout == 0 {
+		c.LLM.Timeout = 15 * time.Minute
+	}
+	if c.IaC.Binary == "" {
+		c.IaC.Binary = "terraform"
+	}
+	if c.IaC.Timeout == 0 {
+		c.IaC.Timeout = 20 * time.Minute
+	}
+	if c.Approval.AutoFixRounds == 0 {
+		c.Approval.AutoFixRounds = 3
+	}
+	if c.Targets.AWS.Region == "" {
+		c.Targets.AWS.Region = "us-east-1"
+	}
+	if c.Targets.AWS.AccountID == "" {
+		c.Targets.AWS.AccountID = "000000000000"
+	}
+	if c.Targets.AWS.StateBucket == "" {
+		c.Targets.AWS.StateBucket = "infra-pilot-state"
+	}
+	if c.Targets.GCP.Endpoint == "" {
+		c.Targets.GCP.Endpoint = "http://localhost:4588"
+	}
+	if c.Targets.GCP.Project == "" {
+		c.Targets.GCP.Project = "infra-pilot-local"
+	}
+	if c.Targets.GCP.Region == "" {
+		c.Targets.GCP.Region = "us-central1"
+	}
+	if c.Targets.GCP.StateBucket == "" {
+		c.Targets.GCP.StateBucket = "infra-pilot-state-gcp"
+	}
+	if c.Targets.GCP.ContainerEndpoint == "" && c.Targets.GCP.Emulator {
+		c.Targets.GCP.ContainerEndpoint = strings.Replace(strings.TrimRight(c.Targets.GCP.Endpoint, "/"), "localhost", "container.localhost", 1) + "/v1/"
+	}
+	if len(c.Gates.TrivyBlockSeverities) == 0 {
+		c.Gates.TrivyBlockSeverities = []string{"CRITICAL", "HIGH"}
+	}
+}
+
+func (c *Config) validate() error {
+	switch c.LLM.Provider {
+	case "claude-code", "anthropic":
+	case "openai-compatible":
+		if c.LLM.BaseURL == "" || c.LLM.Model == "" {
+			return fmt.Errorf("llm: openai-compatible needs base_url and model")
+		}
+	default:
+		return fmt.Errorf("llm.provider %q: use claude-code, anthropic or openai-compatible", c.LLM.Provider)
+	}
+	for i, r := range c.AcceptedRisks {
+		if len(r.IDs) == 0 || len(r.Environments) == 0 || r.Reason == "" {
+			return fmt.Errorf("accepted_risks[%d]: ids, environments and reason are all required", i)
+		}
+	}
+	return c.validateApproval()
+}
+
+// Approval selects how a plan is approved.
+type Approval struct {
+	// Mode: "terminal" (type yes in an interactive terminal) or "pr" (approve a GitHub pull request).
+	Mode         string        `yaml:"mode"`
+	GitHub       GitHub        `yaml:"github"`
+	PollInterval time.Duration `yaml:"poll_interval"`
+	WaitTimeout  time.Duration `yaml:"wait_timeout"`
+	// DelegatedRealCloudApps lists apps whose real-cloud plans may be approved by delegation
+	// (INFRA_PILOT_DELEGATED_APPROVAL). Empty by default: delegation covers local emulators only.
+	DelegatedRealCloudApps []string `yaml:"delegated_real_cloud_apps"`
+	// AutoFixRounds is how many self-healing rounds may follow an approved deploy whose end-to-end
+	// checks fail (default 3; -1 disables). Rounds that change more than wiring still ask.
+	AutoFixRounds int `yaml:"auto_fix_rounds"`
+}
+
+// GitHub configures pull-request approval through a deployments repository.
+type GitHub struct {
+	// Repo is the deployments repository, "<owner>/<name>". The agent pushes branches and opens PRs there.
+	Repo string `yaml:"repo"`
+	// BaseBranch is the branch PRs target (default main).
+	BaseBranch string `yaml:"base_branch"`
+	// Workdir holds the agent's clone of Repo (relative to the project root).
+	Workdir string `yaml:"workdir"`
+	// Approvers are GitHub logins or "org/team" slugs whose approval counts.
+	Approvers []string `yaml:"approvers"`
+	// RequiredApprovals is how many distinct authorised approvals are needed (default 1).
+	RequiredApprovals int `yaml:"required_approvals"`
+	// AllowCommentApproval lets an "/approve" comment from an approver count (solo sandboxes only,
+	// where the PR author cannot approve their own PR). Recorded as method "comment".
+	AllowCommentApproval bool `yaml:"allow_comment_approval"`
+	// ExcludeApps are never pushed to GitHub (e.g. internal repositories used for local tests).
+	ExcludeApps []string `yaml:"exclude_apps"`
+	// TokenEnv optionally names an environment variable holding a bot token for gh (GH_TOKEN).
+	TokenEnv string `yaml:"token_env"`
+}
+
+// PRMode reports whether approvals go through GitHub pull requests.
+func (c *Config) PRMode() bool { return c.Approval.Mode == "pr" }
+
+// GitOpsDir returns the absolute path of the deployments repository clone.
+func (c *Config) GitOpsDir() string {
+	if filepath.IsAbs(c.Approval.GitHub.Workdir) {
+		return c.Approval.GitHub.Workdir
+	}
+	return filepath.Join(c.Root, c.Approval.GitHub.Workdir)
+}
+
+// Excluded reports whether an app must never be pushed to GitHub.
+func (c *Config) Excluded(app string) bool {
+	return slices.Contains(c.Approval.GitHub.ExcludeApps, app)
+}
+
+func (c *Config) approvalDefaults() {
+	a := &c.Approval
+	if a.Mode == "" {
+		a.Mode = "terminal"
+	}
+	if a.GitHub.BaseBranch == "" {
+		a.GitHub.BaseBranch = "main"
+	}
+	if a.GitHub.Workdir == "" {
+		a.GitHub.Workdir = filepath.Join(".infra-pilot", "gitops")
+	}
+	if a.GitHub.RequiredApprovals <= 0 {
+		a.GitHub.RequiredApprovals = 1
+	}
+	if a.PollInterval <= 0 {
+		a.PollInterval = 30 * time.Second
+	}
+	if a.WaitTimeout <= 0 {
+		a.WaitTimeout = 24 * time.Hour
+	}
+}
+
+func (c *Config) validateApproval() error {
+	a := c.Approval
+	switch a.Mode {
+	case "terminal":
+		return nil
+	case "pr":
+	default:
+		return fmt.Errorf("approval.mode %q: use terminal or pr", a.Mode)
+	}
+	owner, name, ok := strings.Cut(a.GitHub.Repo, "/")
+	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+		return fmt.Errorf("approval.github.repo must be <owner>/<name> when approval.mode is pr")
+	}
+	if len(a.GitHub.Approvers) == 0 {
+		return fmt.Errorf("approval.github.approvers must list at least one GitHub login or org/team")
+	}
+	if a.GitHub.RequiredApprovals > len(a.GitHub.Approvers) && !hasTeam(a.GitHub.Approvers) {
+		return fmt.Errorf("approval.github.required_approvals (%d) exceeds the number of approvers", a.GitHub.RequiredApprovals)
+	}
+	return nil
+}
+
+func hasTeam(approvers []string) bool {
+	for _, a := range approvers {
+		if strings.Contains(a, "/") {
+			return true
+		}
+	}
+	return false
+}
+
+// Runbooks configures runbook-based remediation (`infra-pilot triage`).
+type Runbooks struct {
+	// Dir holds the catalogue (default <root>/runbooks).
+	Dir string `yaml:"dir"`
+	// AutoApproveSafeInDev lets triage run a runbook with risk "safe" in the dev environment
+	// without asking (default false). Every other runbook, and every other environment, needs a
+	// human or delegated approval.
+	AutoApproveSafeInDev bool `yaml:"auto_approve_safe_in_dev"`
+	// InvestigateSteps bounds the read-only investigation loop that triage runs before it asks
+	// for a root cause (default 10; a negative value switches the loop off).
+	InvestigateSteps int `yaml:"investigate_steps"`
+}
+
+// Steps returns the step limit of the triage investigation loop (0 = off).
+func (r Runbooks) Steps() int {
+	switch {
+	case r.InvestigateSteps < 0:
+		return 0
+	case r.InvestigateSteps == 0:
+		return 10
+	}
+	return r.InvestigateSteps
+}
+
+// RunbooksDir returns the absolute path of the runbook catalogue.
+func (c *Config) RunbooksDir() string {
+	switch {
+	case c.Runbooks.Dir == "":
+		return filepath.Join(c.Root, "runbooks")
+	case filepath.IsAbs(c.Runbooks.Dir):
+		return c.Runbooks.Dir
+	}
+	return filepath.Join(c.Root, c.Runbooks.Dir)
+}
+
+// Sources controls where generated Terraform may come from, beyond the internal module library.
+//
+//	Tier 1: internal module library (always allowed)
+//	Tier 2: public registry modules whose source starts with an allowlisted prefix, pinned to an exact version
+//	Tier 3: raw provider resources in custom.tf, named custom_*, for types in the provider schema
+type Sources struct {
+	RegistryAllowlist []string `yaml:"registry_allowlist"`
+	// CustomResources enables Tier 3. nil = default (true).
+	CustomResources *bool `yaml:"custom_resources"`
+}
+
+// DefaultRegistryAllowlist is used when sources.registry_allowlist is not set.
+var DefaultRegistryAllowlist = []string{"terraform-aws-modules/", "terraform-google-modules/"}
+
+// RegistryAllowlist returns the effective allowlist of registry source prefixes.
+func (c *Config) RegistryAllowlist() []string {
+	if len(c.Sources.RegistryAllowlist) == 0 {
+		return DefaultRegistryAllowlist
+	}
+	return c.Sources.RegistryAllowlist
+}
+
+// CustomResourcesAllowed reports whether Tier 3 (raw resources in custom.tf) is enabled.
+func (c *Config) CustomResourcesAllowed() bool {
+	return c.Sources.CustomResources == nil || *c.Sources.CustomResources
+}
+
+// RegistryAllowed reports whether a registry module source matches the allowlist.
+func (c *Config) RegistryAllowed(source string) bool {
+	for _, p := range c.RegistryAllowlist() {
+		if p != "" && strings.HasPrefix(source, p) {
+			return true
+		}
+	}
+	return false
+}
