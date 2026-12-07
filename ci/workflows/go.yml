@@ -1,0 +1,47 @@
+# Go checks for the infra-pilot CLI: runs on every push and pull request.
+#
+#   gofmt        gofmt -l must list no files
+#   vet          go vet ./...
+#   test         go test -race ./...
+#   staticcheck  pinned staticcheck over every package (includes the ST style checks)
+#
+# No cloud credentials, no model calls: the tests use fakes and fixtures only.
+name: go
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  STATICCHECK_VERSION: 2026.2.2
+
+jobs:
+  lint-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: gofmt -l (must be empty)
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt found unformatted files (run: gofmt -w .)"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test -race -count=1 ./...
+      - name: Install staticcheck ${{ env.STATICCHECK_VERSION }}
+        run: go install "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}"
+      - name: staticcheck
+        run: staticcheck ./...

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# infra-pilot launcher: run from any directory, never build by hand.
+# Rebuilds bin/infra-pilot automatically when Go sources, prompts or go.mod are newer than the binary,
+# and points the CLI at this project's infra-pilot.yaml unless --config is given.
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
+BIN="$ROOT/bin/infra-pilot"
+export PATH="$PATH:$HOME/.docker/bin:/opt/homebrew/bin:$HOME/.local/bin"
+export TF_PLUGIN_CACHE_DIR="${TF_PLUGIN_CACHE_DIR:-$HOME/.cache/infra-pilot/terraform-plugins}"
+mkdir -p "$TF_PLUGIN_CACHE_DIR"
+
+needs_build() {
+  [ ! -x "$BIN" ] && return 0
+  [ -n "$(find "$ROOT/cmd" "$ROOT/internal" "$ROOT/go.mod" "$ROOT/go.sum" \
+        \( -name '*.go' -o -name '*.md' -o -name '*.json' -o -name 'go.mod' -o -name 'go.sum' \) \
+        -newer "$BIN" -print -quit 2>/dev/null)" ]
+}
+
+if needs_build; then
+  echo "infra-pilot: code changed, rebuilding..." >&2
+  (cd "$ROOT" && make build >/dev/null) || { echo "infra-pilot: build failed; run 'make build' in $ROOT to see why" >&2; exit 1; }
+fi
+
+# run executes infra-pilot, then archives the run records (logs, metrics, issues) in the background
+# so every test run can be presented later (scripts/archive-runs.py; INFRA_PILOT_ARCHIVE=0 disables).
+run() {
+  set +e
+  "$BIN" "$@"
+  local rc=$?
+  if [ "${INFRA_PILOT_ARCHIVE:-1}" != "0" ] && command -v python3 >/dev/null; then
+    (python3 -I "$ROOT/scripts/archive-runs.py" --quiet >/dev/null 2>&1 &)
+  fi
+  exit "$rc"
+}
+
+# --aws: use the real AWS account settings (infra-pilot.aws.yaml) instead of the local emulators.
+CONFIG="$ROOT/infra-pilot.yaml"
+args=()
+for arg in "$@"; do
+  [ "$arg" = "--config" ] || [[ "$arg" == --config=* ]] && run "$@"
+  if [ "$arg" = "--aws" ]; then CONFIG="$ROOT/infra-pilot.aws.yaml"; else args+=("$arg"); fi
+done
+# --config goes first: after a bare --help, cobra would read the path as a command name.
+run --config "$CONFIG" "${args[@]}"

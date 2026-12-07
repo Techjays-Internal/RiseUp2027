@@ -1,0 +1,94 @@
+# deploy.yaml: deployment specification drafted by infra-pilot and reviewed by an engineer.
+# Edit freely, then run `infra-pilot generate` to regenerate Terraform from it.
+apiVersion: infra-pilot/v1
+app: aws-python-http-api-with-dynamodb
+environment: dev
+target:
+    cloud: aws
+    runtime: function
+    region: us-east-1
+services:
+    - name: create
+      function:
+        handler: todos/create.create
+        runtime: python3.15
+        trigger: http
+        package: .
+        path: /todos
+        method: POST
+      cpu: 256
+      memory: 256
+      replicas: 1
+      env:
+        - name: DYNAMODB_TABLE
+          value: resource:todos.name
+    - name: delete
+      function:
+        handler: todos/delete.delete
+        runtime: python3.15
+        trigger: http
+        package: .
+        path: /todos/{id}
+        method: DELETE
+      cpu: 256
+      memory: 256
+      replicas: 1
+      env:
+        - name: DYNAMODB_TABLE
+          value: resource:todos.name
+    - name: get
+      function:
+        handler: todos/get.get
+        runtime: python3.15
+        trigger: http
+        package: .
+        path: /todos/{id}
+        method: GET
+      cpu: 256
+      memory: 256
+      replicas: 1
+      env:
+        - name: DYNAMODB_TABLE
+          value: resource:todos.name
+    - name: list
+      function:
+        handler: todos/list.list
+        runtime: python3.15
+        trigger: http
+        package: .
+        path: /todos
+        method: GET
+      cpu: 256
+      memory: 256
+      replicas: 1
+      env:
+        - name: DYNAMODB_TABLE
+          value: resource:todos.name
+    - name: update
+      function:
+        handler: todos/update.update
+        runtime: python3.15
+        trigger: http
+        package: .
+        path: /todos/{id}
+        method: PUT
+      cpu: 256
+      memory: 256
+      replicas: 1
+      env:
+        - name: DYNAMODB_TABLE
+          value: resource:todos.name
+resources:
+    - name: todos
+      kind: table
+      hash_key: id
+notes:
+    - Five HTTP API functions (create, delete, get, list, update) come from serverless.yml. Each runs on the target runtime 'function' with the package at the repository root ('.'). The profile lists no container services.
+    - 'HTTP routes and methods are not in the profile. They are inferred from the handler names: POST /todos, GET /todos, GET /todos/{id}, PUT /todos/{id} and DELETE /todos/{id}. Check them against the httpApi events in serverless.yml.'
+    - The function runtime is python3.15, as the profile reports. Check that AWS Lambda supports python3.15 in us-east-1. If it doesn't, use the newest supported Python runtime (for example python3.13 or python3.14).
+    - The DynamoDB table (serverless.yml#TodosDynamoDbTable) is modelled as a 'table' resource named 'todos', not as a datastore entry. The partition key 'id' is an assumption, so check it against the table's KeySchema in serverless.yml.
+    - The profile shows no env var names. DYNAMODB_TABLE = resource:todos.name is an assumption about how the handlers find the table name. Check the provider.environment section of serverless.yml and the handler code, and rename the variable if needed. Each function also needs IAM permissions on the table (GetItem/PutItem/UpdateItem/DeleteItem/Scan).
+    - Function memory is set to 256 MB for dev (small CRUD handlers). cpu is 256 and replicas is 1, per the function conventions.
+    - 'No function is marked public: the HTTP API (API Gateway) is the public entry, and it is created from the http triggers.'
+    - The root package.json was not treated as a service (the scanner reports it as a library, likely Serverless Framework tooling). If the handlers have Python dependencies beyond boto3, they must be bundled into the package.
+    - No secrets or relational datastores are needed.

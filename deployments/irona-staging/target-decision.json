@@ -1,0 +1,27 @@
+{
+  "cloud": "aws",
+  "runtime": "serverless-container",
+  "reason": "The app (Next.js) runs on Vercel today (evidence: vercel.json). Rule 1 maps a managed web app to `serverless-container`, so it goes to ECS Fargate (ARM64) behind an ALB, with CloudFront for HTTPS. Supabase (supabase/) and Trigger.dev (trigger.config.ts) stay where they are and are not rebuilt; the app keeps reaching them through its env vars and secrets. No managed database or Redis is needed. Why not the other managed web hosts: App Runner is closed to new customers (AWS recommends ECS), Amplify Hosting needs a Git connection the agent doesn't have, and Lambda through OpenNext is risky for long streaming routes such as AI chat or MCP. A dev environment costs about $70 a month (approximate list prices), mostly the NAT gateway and ALB. A plain EC2 host would be cheaper at about $15 a month, but it would move the app off its current platform type, so it isn't chosen. Note that the start command uses port 3020 while the profile says 3000; the container port and health check must match.",
+  "estimates": [
+    {
+      "option": "aws:serverless-container (ECS Fargate + ALB + CloudFront)",
+      "monthly_usd": 70,
+      "assumptions": "1 Fargate ARM64 task, 0.5 vCPU / 1 GB always on (~$14.6 + ~$3.2), ALB ~$18 with light usage, 1 NAT gateway ~$33, CloudFront + ECR + Secrets Manager + CloudWatch ~$3; us-east-1 approximate list prices, data transfer minimal; Supabase/Trigger.dev billed separately as today"
+    },
+    {
+      "option": "aws:vm (single EC2 t4g.small running next start)",
+      "monthly_usd": 15,
+      "assumptions": "t4g.small ~$12 + 20 GB gp3 ~$1.6 + public IPv4 ~$3.6 (no ALB/NAT, no HTTPS without extra setup); approximate list prices; doesn't match the current managed-platform model"
+    },
+    {
+      "option": "aws:function (Lambda via OpenNext + API Gateway + CloudFront)",
+      "monthly_usd": 5,
+      "assumptions": "Low dev traffic within/near free tier; approximate list prices; rejected because of risk with long streaming routes and OpenNext packaging complexity"
+    }
+  ],
+  "alternatives": [
+    "aws:vm (EC2 t4g.small) – cheapest always-on host, but it's a plain machine with no managed rollout or HTTPS and doesn't match the Vercel-style managed runtime",
+    "aws:function (Lambda via OpenNext) – cheap at low traffic, but risky for long streaming responses",
+    "aws:kubernetes (EKS) – no manifests or Helm charts, and the cluster fee plus nodes cost more than this app needs"
+  ]
+}

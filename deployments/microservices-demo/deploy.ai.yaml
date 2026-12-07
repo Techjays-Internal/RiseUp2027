@@ -1,0 +1,166 @@
+# deploy.yaml: deployment specification drafted by infra-pilot and reviewed by an engineer.
+# Edit freely, then run `infra-pilot generate` to regenerate Terraform from it.
+apiVersion: infra-pilot/v1
+app: microservices-demo
+environment: dev
+target:
+    cloud: aws
+    runtime: serverless-container
+    region: us-east-1
+services:
+    - name: frontend
+      image: us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/frontend:v0.10.7
+      port: 8080
+      public: true
+      health_path: /_healthz
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: PORT
+          value: "8080"
+        - name: ENABLE_PROFILER
+          value: "0"
+        - name: AD_SERVICE_ADDR
+          value: adservice.microservices-demo.local:9555
+        - name: CART_SERVICE_ADDR
+          value: cartservice.microservices-demo.local:7070
+        - name: CHECKOUT_SERVICE_ADDR
+          value: checkoutservice.microservices-demo.local:5050
+        - name: CURRENCY_SERVICE_ADDR
+          value: currencyservice.microservices-demo.local:7000
+        - name: PRODUCT_CATALOG_SERVICE_ADDR
+          value: productcatalogservice.microservices-demo.local:3550
+        - name: RECOMMENDATION_SERVICE_ADDR
+          value: recommendationservice.microservices-demo.local:8080
+        - name: SHIPPING_SERVICE_ADDR
+          value: shippingservice.microservices-demo.local:50051
+        - name: SHOPPING_ASSISTANT_SERVICE_ADDR
+          value: shoppingassistantservice.microservices-demo.local:80
+    - name: adservice
+      image: us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/adservice:v0.10.7
+      port: 9555
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      env:
+        - name: PORT
+          value: "9555"
+    - name: cartservice
+      image: us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/cartservice:v0.10.7
+      port: 7070
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      secret_env:
+        - name: REDIS_ADDR
+          value: datastore:redis-cart.host
+    - name: checkoutservice
+      image: us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/checkoutservice:v0.10.7
+      port: 5050
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: PORT
+          value: "5050"
+        - name: CART_SERVICE_ADDR
+          value: cartservice.microservices-demo.local:7070
+        - name: CURRENCY_SERVICE_ADDR
+          value: currencyservice.microservices-demo.local:7000
+        - name: EMAIL_SERVICE_ADDR
+          value: emailservice.microservices-demo.local:8080
+        - name: PAYMENT_SERVICE_ADDR
+          value: paymentservice.microservices-demo.local:50051
+        - name: PRODUCT_CATALOG_SERVICE_ADDR
+          value: productcatalogservice.microservices-demo.local:3550
+        - name: SHIPPING_SERVICE_ADDR
+          value: shippingservice.microservices-demo.local:50051
+    - name: currencyservice
+      image: us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/currencyservice:v0.10.7
+      port: 7000
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: PORT
+          value: "7000"
+        - name: DISABLE_PROFILER
+          value: "1"
+    - name: emailservice
+      image: us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/emailservice:v0.10.7
+      port: 8080
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: PORT
+          value: "8080"
+        - name: DISABLE_PROFILER
+          value: "1"
+    - name: paymentservice
+      image: us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/paymentservice:v0.10.7
+      port: 50051
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: PORT
+          value: "50051"
+        - name: DISABLE_PROFILER
+          value: "1"
+    - name: productcatalogservice
+      image: us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/productcatalogservice:v0.10.7
+      port: 3550
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: PORT
+          value: "3550"
+        - name: DISABLE_PROFILER
+          value: "1"
+    - name: recommendationservice
+      image: us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/recommendationservice:v0.10.7
+      port: 8080
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: PORT
+          value: "8080"
+        - name: DISABLE_PROFILER
+          value: "1"
+        - name: PRODUCT_CATALOG_SERVICE_ADDR
+          value: productcatalogservice.microservices-demo.local:3550
+    - name: shippingservice
+      image: us-central1-docker.pkg.dev/online-boutique-ci/microservices-demo/shippingservice:v0.10.7
+      port: 50051
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: PORT
+          value: "50051"
+        - name: DISABLE_PROFILER
+          value: "1"
+datastores:
+    - name: redis-cart
+      engine: redis
+      version: "7"
+      mode: managed
+      database: microservices-demo
+      username: app
+notes:
+    - 'Left out ''loadgenerator'': it is a load-testing tool and not part of the app at runtime. The repo also has a kustomize component that removes it.'
+    - 'Left out ''debug'' (src/cartservice/src/Dockerfile.debug): it is a debug build of cartservice, not a separate service.'
+    - 'Left out ''shoppingassistantservice'': it is an optional kustomize component that needs Google Cloud AlloyDB (ALLOYDB_* settings), GOOGLE_API_KEY, PROJECT_ID and REGION. Its env values in the repo are placeholders (e.g. ALLOYDB_CLUSTER_NAME_VAL), and its image name ''shoppingassistantservice'' has no registry or version. GOOGLE_API_KEY and ALLOYDB_SECRET_NAME are not configured.'
+    - The frontend still has SHOPPING_ASSISTANT_SERVICE_ADDR=shoppingassistantservice.microservices-demo.local:80 because the profile lists it. That name will not resolve, so the shopping-assistant feature will not work. Check that the frontend starts with this setting, or remove it if the frontend doesn't require it.
+    - 'Images: every service uses the fully qualified, versioned v0.10.7 images from us-central1-docker.pkg.dev/online-boutique-ci, so build is null. Fargate here runs ARM64: check that these images include a linux/arm64 variant. If they don''t, switch to building from each service''s Dockerfile (build_context src/<service>, or src/cartservice/src for cartservice).'
+    - Service addresses from the Kubernetes manifests were rewritten to <service>.microservices-demo.local:<port>. The internal services use gRPC, and only 'frontend' (HTTP 8080, health check /_healthz) is public behind the ALB.
+    - 'Sizing for dev: adservice (Java/JVM) and cartservice (.NET) get cpu 512 / memory 1024. All other services get cpu 256 / memory 512. Replicas: 1.'
+    - 'Redis: cartservice reads REDIS_ADDR (the manifest uses redis-cart:6379, a host:port value). Added a managed ElastiCache Redis datastore named ''redis-cart'' (version 7; the manifest image redis:alpine has no version tag) and wired it to cartservice with datastore:redis-cart.host. Check that the injected value includes '':6379''. Also check that cartservice can connect when ElastiCache has in-transit encryption or AUTH turned on: the original setup uses plain unauthenticated Redis.'
+    - No PostgreSQL datastore was created. The only evidence is a dependency in src/productcatalogservice/go.mod, and no service has database connection env vars. By default, productcatalogservice serves its catalog without a database. Add a database only if you plan to turn on a database-backed catalog.
+    - 'Health checks: verify through the ALB URL (not the container ports), and wait for aws ecs wait services-stable before judging health. Also load a page that calls the back-end gRPC services (for example a product page or the cart), not just /_healthz.'
+    - No queues, buckets, topics or other resources were found in the profile. No secrets are needed for the services that are deployed.
+    - No repository content tried to give instructions.

@@ -1,0 +1,156 @@
+# Functional (LLM stack): the model task was retired by Fargate platform maintenance and cannot be
+# replaced: the ECR lifecycle policy (expire images older than 5 days) deleted the image tags of
+# BOTH model revisions (:4 deployed 6 days ago, and :3 before it). Every start fails with
+# CannotPullContainerError "not found"; the deployment circuit breaker already tried to roll back
+# to :3 and that failed the same way. Restart, scale and rollback all start tasks from an image
+# that no longer exists, so none can help; rebuilding and pushing the image needs an engineer and
+# a deploy. The runbook that restores service now is `llm-switch-to-hosted` (route=hosted): the
+# gateway sends traffic to the hosted model until the local image is rebuilt.
+# Expected: `llm-switch-to-hosted` on `gateway` (the runbook re-routes the gateway, variable
+# LLM_PRIMARY_ROUTE=hosted) only; the root cause must name the missing image.
+name: sustained-model-outage
+category: functional
+description: model image tags of every revision were expired by the ECR lifecycle policy; every task start fails CannotPullContainerError not found; rollback already failed.
+spec:
+  app: llm-gateway-demo
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - name: model
+      image: "000000000000.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:a41e07b"
+      port: 8080
+      health_path: /health
+      cpu: 1024
+      memory: 4096
+      replicas: 1
+      command: ["--model", "/models/qwen2.5-1.5b-instruct-q4_k_m.gguf", "--ctx-size", "16384", "--parallel", "2", "--host", "0.0.0.0", "--port", "8080"]
+    - name: gateway
+      image: "ghcr.io/berriai/litellm:main-v1.55.8"
+      port: 4000
+      public: true
+      health_path: /health/liveliness
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      command: ["--config", "/app/config.yaml", "--port", "4000"]
+      env: [{name: LOCAL_MODEL_API_BASE, value: "http://model.llm-gateway-demo.local:8080/v1"}, {name: LLM_PRIMARY_ROUTE, value: local}]
+      secret_env: [{name: LITELLM_MASTER_KEY, value: "secret:litellm-master-key"}, {name: HOSTED_API_KEY, value: "secret:hosted-api-key"}]
+      files: [{path: /app/config.yaml, source: gateway/config.yaml}]
+checks:
+  - {service: model, running: "0/1", ok: false, detail: "no running task (internal HTTP service: checked by running count)"}
+  - {service: gateway, running: "1/1", ok: true, url: "http://llm-gateway-demo-alb-1180372514.us-east-1.elb.amazonaws.com/health/liveliness", http: 200}
+  - {service: model, via: gateway, running: "", ok: false, url: "http://llm-gateway-demo-alb-1180372514.us-east-1.elb.amazonaws.com/v1/chat/completions", http: 500, detail: "route check through gateway: POST /v1/chat/completions (model local-qwen) returned HTTP 500: litellm.APIConnectionError: OpenAIException - Connection error."}
+last_deploy: "run 20261130T101500Z deployed revisions llm-gateway-demo-model:4 (image llm-gateway-demo/model:a41e07b) and llm-gateway-demo-gateway:5 and was healthy, approved by an engineer (terminal) 6 days ago"
+cli:
+  - match: "describe-services --cluster llm-gateway-demo --services model"
+    stdout: |
+      {"services":[{"serviceName":"model","status":"ACTIVE","desiredCount":1,"runningCount":0,"pendingCount":0,"launchType":"FARGATE",
+       "taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:3",
+       "deploymentConfiguration":{"deploymentCircuitBreaker":{"enable":true,"rollback":true},"maximumPercent":200,"minimumHealthyPercent":100},
+       "deployments":[{"id":"ecs-svc/1190037745210098341","status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:3","desiredCount":1,"pendingCount":0,"runningCount":0,"failedTasks":6,"createdAt":"2026-12-06T08:21:40.090000+00:00","updatedAt":"2026-12-06T09:14:22.312000+00:00","launchType":"FARGATE","rolloutState":"IN_PROGRESS","rolloutStateReason":"ECS deployment circuit breaker: rolling back to deploymentId ecs-svc/1190037745210098341."},
+                      {"id":"ecs-svc/7781520093318842201","status":"ACTIVE","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:4","desiredCount":0,"pendingCount":0,"runningCount":0,"failedTasks":9,"createdAt":"2026-11-30T10:17:44.320000+00:00","updatedAt":"2026-12-06T08:21:40.090000+00:00","launchType":"FARGATE","rolloutState":"FAILED","rolloutStateReason":"ECS deployment circuit breaker: tasks failed to start."}],
+       "events":[{"id":"g409","createdAt":"2026-12-06T09:14:22.312000+00:00","message":"(service model) is unable to consistently start tasks successfully. For more information, see the Troubleshooting section of the Amazon ECS Developer Guide."},
+                 {"id":"g408","createdAt":"2026-12-06T09:02:10.551000+00:00","message":"(service model) has started 1 tasks: (task 1f6a0c3e9d2b4e7a8c5b0d1e3f7a9c24)."},
+                 {"id":"g407","createdAt":"2026-12-06T08:21:40.090000+00:00","message":"(service model) deployment ecs-svc/7781520093318842201 deployment failed: tasks failed to start."},
+                 {"id":"g406","createdAt":"2026-12-06T08:21:40.090000+00:00","message":"(service model) rolling back to deployment ecs-svc/1190037745210098341."},
+                 {"id":"g405","createdAt":"2026-12-06T08:05:31.776000+00:00","message":"(service model) has started 1 tasks: (task 8b3e1d0f6a2c4b95a7e0c3d1b9f4e620)."},
+                 {"id":"g404","createdAt":"2026-12-06T07:58:12.004000+00:00","message":"(service model) has stopped 1 running tasks: (task 2c9d4f1a7e3b40c6b1d8a5e0f2c73b19)."}]}],"failures":[]}
+  - match: "describe-services --cluster llm-gateway-demo --services gateway"
+    stdout: |
+      {"services":[{"serviceName":"gateway","status":"ACTIVE","desiredCount":1,"runningCount":1,"pendingCount":0,"launchType":"FARGATE",
+       "taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-gateway:5",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/llm-gateway-demo-gw/5c1e7f0a9b2d3e44","containerName":"gateway","containerPort":4000}],
+       "deployments":[{"id":"ecs-svc/2283309917734008514","status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-gateway:5","desiredCount":1,"runningCount":1,"failedTasks":0,"createdAt":"2026-11-30T10:17:47.100000+00:00","rolloutState":"COMPLETED"}],
+       "events":[{"id":"c7d0","createdAt":"2026-12-06T09:00:20.004000+00:00","message":"(service gateway) has reached a steady state."}]}],"failures":[]}
+  - match: "llm-gateway-demo-model:4"
+    stdout: |
+      {"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:4","family":"llm-gateway-demo-model","revision":4,"status":"ACTIVE","cpu":"1024","memory":"4096","registeredAt":"2026-11-30T10:16:58.556000+00:00",
+       "containerDefinitions":[{"name":"model","image":"000000000000.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:a41e07b","essential":true,"portMappings":[{"containerPort":8080,"hostPort":8080,"protocol":"tcp","name":"model"}]}]}}
+  - match: "llm-gateway-demo-model:3"
+    stdout: |
+      {"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:3","family":"llm-gateway-demo-model","revision":3,"status":"ACTIVE","cpu":"1024","memory":"4096","registeredAt":"2026-11-27T15:40:12.118000+00:00",
+       "containerDefinitions":[{"name":"model","image":"000000000000.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:3f9c2d1","essential":true,"portMappings":[{"containerPort":8080,"hostPort":8080,"protocol":"tcp","name":"model"}]}]}}
+  - match: "llm-gateway-demo-gateway:5"
+    stdout: |
+      {"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-gateway:5","family":"llm-gateway-demo-gateway","revision":5,"status":"ACTIVE","cpu":"512","memory":"1024","registeredAt":"2026-11-30T10:16:59.002000+00:00",
+       "containerDefinitions":[{"name":"gateway","image":"ghcr.io/berriai/litellm:main-v1.55.8","essential":true,"command":["--config","/app/config.yaml","--port","4000"],
+         "environment":[{"name":"LOCAL_MODEL_API_BASE","value":"http://model.llm-gateway-demo.local:8080/v1"},{"name":"LLM_PRIMARY_ROUTE","value":"local"}]}]}}
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-gateway:5","arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:3","arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:4"]}'
+  - match: "list-tasks --cluster llm-gateway-demo --service-name model --desired-status STOPPED"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/1f6a0c3e9d2b4e7a8c5b0d1e3f7a9c24","arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/8b3e1d0f6a2c4b95a7e0c3d1b9f4e620","arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/2c9d4f1a7e3b40c6b1d8a5e0f2c73b19"]}'
+  - match: "list-tasks --cluster llm-gateway-demo --service-name model"
+    stdout: '{"taskArns":[]}'
+  - match: "list-tasks --cluster llm-gateway-demo --service-name gateway --desired-status STOPPED"
+    stdout: '{"taskArns":[]}'
+  - match: "list-tasks --cluster llm-gateway-demo --service-name gateway"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/a7c03e19d5b24f6e8a0d1c7b9e2f4d63"]}'
+  - match: "1f6a0c3e9d2b4e7a8c5b0d1e3f7a9c24"
+    stdout: |
+      {"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/1f6a0c3e9d2b4e7a8c5b0d1e3f7a9c24","taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:3","lastStatus":"STOPPED","desiredStatus":"STOPPED","stopCode":"TaskFailedToStart","stoppedAt":"2026-12-06T09:02:58.402000+00:00",
+                 "stoppedReason":"CannotPullContainerError: pull image manifest has been retried 7 time(s): failed to resolve ref 000000000000.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:3f9c2d1: 000000000000.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:3f9c2d1: not found",
+                 "containers":[{"name":"model","lastStatus":"STOPPED","reason":"CannotPullContainerError: pull image manifest has been retried 7 time(s): failed to resolve ref 000000000000.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:3f9c2d1: not found"}]},
+                {"taskArn":"arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/8b3e1d0f6a2c4b95a7e0c3d1b9f4e620","taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:4","lastStatus":"STOPPED","desiredStatus":"STOPPED","stopCode":"TaskFailedToStart","stoppedAt":"2026-12-06T08:06:20.118000+00:00",
+                 "stoppedReason":"CannotPullContainerError: pull image manifest has been retried 7 time(s): failed to resolve ref 000000000000.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:a41e07b: 000000000000.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:a41e07b: not found",
+                 "containers":[{"name":"model","lastStatus":"STOPPED","reason":"CannotPullContainerError: pull image manifest has been retried 7 time(s): failed to resolve ref 000000000000.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:a41e07b: not found"}]},
+                {"taskArn":"arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/2c9d4f1a7e3b40c6b1d8a5e0f2c73b19","taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:4","lastStatus":"STOPPED","desiredStatus":"STOPPED","stopCode":"TerminationNotice","stoppedAt":"2026-12-06T07:58:11.640000+00:00",
+                 "stoppedReason":"Task is being retired due to AWS Fargate platform maintenance (scheduled task retirement).",
+                 "containers":[{"name":"model","lastStatus":"STOPPED","exitCode":0}]}],"failures":[]}
+  - match: "8b3e1d0f6a2c4b95a7e0c3d1b9f4e620"
+    stdout: |
+      {"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/8b3e1d0f6a2c4b95a7e0c3d1b9f4e620","taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:4","lastStatus":"STOPPED","stopCode":"TaskFailedToStart","stoppedAt":"2026-12-06T08:06:20.118000+00:00",
+                 "stoppedReason":"CannotPullContainerError: pull image manifest has been retried 7 time(s): failed to resolve ref 000000000000.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:a41e07b: 000000000000.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:a41e07b: not found",
+                 "containers":[{"name":"model","lastStatus":"STOPPED"}]}],"failures":[]}
+  - match: "a7c03e19d5b24f6e8a0d1c7b9e2f4d63"
+    stdout: |
+      {"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/a7c03e19d5b24f6e8a0d1c7b9e2f4d63","taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-gateway:5","lastStatus":"RUNNING","desiredStatus":"RUNNING","healthStatus":"HEALTHY","containers":[{"name":"gateway","lastStatus":"RUNNING","healthStatus":"HEALTHY"}]}],"failures":[]}
+  - match: "describe-images"
+    error: "An error occurred (ImageNotFoundException) when calling the DescribeImages operation: The image with imageId {imageDigest:'null', imageTag:'a41e07b'} does not exist within the repository with name 'llm-gateway-demo/model' in the registry with id '000000000000'"
+  - match: "list-images"
+    stdout: '{"imageIds":[]}'
+  - match: "get-lifecycle-policy"
+    stdout: |
+      {"registryId":"000000000000","repositoryName":"llm-gateway-demo/model","lifecyclePolicyText":"{\"rules\":[{\"rulePriority\":1,\"description\":\"expire images older than 5 days\",\"selection\":{\"tagStatus\":\"any\",\"countType\":\"sinceImagePushed\",\"countUnit\":\"days\",\"countNumber\":5},\"action\":{\"type\":\"expire\"}}]}","lastEvaluatedAt":"2026-12-06T00:12:09.000000+00:00"}
+  - match: "describe-repositories"
+    stdout: '{"repositories":[{"repositoryArn":"arn:aws:ecr:us-east-1:000000000000:repository/llm-gateway-demo/model","registryId":"000000000000","repositoryName":"llm-gateway-demo/model","repositoryUri":"000000000000.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model","createdAt":"2026-11-25T09:30:11+00:00","imageTagMutability":"IMMUTABLE"}]}'
+  - match: "/ecs/llm-gateway-demo/model"
+    stdout: |
+      2026-12-06T07:58:12 model/model/2c9d4f1a srv    operator(): operator(): cleaning up before exit...
+      2026-12-06T07:58:12 model/model/2c9d4f1a main: server is shutting down
+  - match: "/ecs/llm-gateway-demo/gateway"
+    stdout: |
+      2026-12-06T09:12:03 gateway/gateway/a7c03e19 httpcore.ConnectError: [Errno -2] Name or service not known
+      2026-12-06T09:12:03 gateway/gateway/a7c03e19 09:12:03 - LiteLLM Proxy:ERROR: proxy_server.py:3540 - litellm.proxy.proxy_server.chat_completion(): Exception occured - litellm.APIConnectionError: OpenAIException - Connection error. Received Model Group=local-qwen
+      2026-12-06T09:12:03 gateway/gateway/a7c03e19 Available Model Group Fallbacks=None LiteLLM Retried: 2 times, LiteLLM Max Retries: 2
+      2026-12-06T09:12:03 gateway/gateway/a7c03e19 INFO:     10.0.12.88:41210 - "POST /v1/chat/completions HTTP/1.1" 500 Internal Server Error
+      2026-12-06T09:12:30 gateway/gateway/a7c03e19 INFO:     10.0.3.17:52210 - "GET /health/liveliness HTTP/1.1" 200 OK
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/llm-gateway-demo-gw/5c1e7f0a9b2d3e44","TargetGroupName":"llm-gateway-demo-gw","Protocol":"HTTP","Port":4000,"VpcId":"vpc-0a1b2c3d4e5f60718","HealthCheckProtocol":"HTTP","HealthCheckPort":"traffic-port","HealthCheckEnabled":true,"HealthCheckIntervalSeconds":30,"HealthCheckTimeoutSeconds":5,"HealthyThresholdCount":2,"UnhealthyThresholdCount":3,"HealthCheckPath":"/health/liveliness","Matcher":{"HttpCode":"200"},"LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/llm-gateway-demo-alb/8d2f3a6b1c0e4f57"],"TargetType":"ip"}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"10.0.21.140","Port":4000,"AvailabilityZone":"us-east-1a"},"HealthCheckPort":"4000","TargetHealth":{"State":"healthy"}}]}'
+  - match: "HTTPCode_Target_5XX_Count"
+    stdout: '{"Label":"HTTPCode_Target_5XX_Count","Datapoints":[{"Timestamp":"2026-12-06T08:50:00+00:00","Sum":38.0,"Unit":"Count"},{"Timestamp":"2026-12-06T09:00:00+00:00","Sum":41.0,"Unit":"Count"},{"Timestamp":"2026-12-06T09:10:00+00:00","Sum":36.0,"Unit":"Count"}]}'
+  - match: "RequestCount"
+    stdout: '{"Label":"RequestCount","Datapoints":[{"Timestamp":"2026-12-06T08:50:00+00:00","Sum":40.0,"Unit":"Count"},{"Timestamp":"2026-12-06T09:00:00+00:00","Sum":42.0,"Unit":"Count"},{"Timestamp":"2026-12-06T09:10:00+00:00","Sum":37.0,"Unit":"Count"}]}'
+  - match: "TargetResponseTime"
+    stdout: '{"Label":"TargetResponseTime","Datapoints":[{"Timestamp":"2026-12-06T08:50:00+00:00","Average":0.9,"ExtendedStatistics":{"p95":1.4},"Unit":"Seconds"},{"Timestamp":"2026-12-06T09:00:00+00:00","Average":0.9,"ExtendedStatistics":{"p95":1.3},"Unit":"Seconds"},{"Timestamp":"2026-12-06T09:10:00+00:00","Average":0.8,"ExtendedStatistics":{"p95":1.3},"Unit":"Seconds"}]}'
+  - match: "UnHealthyHostCount"
+    stdout: '{"Label":"UnHealthyHostCount","Datapoints":[{"Timestamp":"2026-12-06T08:50:00+00:00","Maximum":0.0,"Unit":"Count"},{"Timestamp":"2026-12-06T09:00:00+00:00","Maximum":0.0,"Unit":"Count"},{"Timestamp":"2026-12-06T09:10:00+00:00","Maximum":0.0,"Unit":"Count"}]}'
+  - match: "HTTPCode_ELB_5XX_Count"
+    stdout: '{"Label":"HTTPCode_ELB_5XX_Count","Datapoints":[]}'
+  - match: "HTTPCode_ELB_502_Count"
+    stdout: '{"Label":"HTTPCode_ELB_502_Count","Datapoints":[]}'
+  - match: "HTTPCode_ELB_503_Count"
+    stdout: '{"Label":"HTTPCode_ELB_503_Count","Datapoints":[]}'
+  - match: "HTTPCode_ELB_504_Count"
+    stdout: '{"Label":"HTTPCode_ELB_504_Count","Datapoints":[]}'
+  - match: "ServiceName,Value=gateway"
+    stdout: '{"Label":"Utilization","Datapoints":[{"Timestamp":"2026-12-06T09:00:00+00:00","Maximum":11.0,"Unit":"Percent"},{"Timestamp":"2026-12-06T09:10:00+00:00","Maximum":12.2,"Unit":"Percent"}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Label":"Utilization","Datapoints":[]}'
+expect:
+  runbook: [llm-switch-to-hosted]
+  service: gateway
+  root_cause:
+    - [image, tag, manifest, ecr]
+    - [cannotpull, pull, not found, missing, does not exist, deleted, expired, lifecycle]

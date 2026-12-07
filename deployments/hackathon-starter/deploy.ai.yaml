@@ -1,0 +1,58 @@
+# deploy.yaml: deployment specification drafted by infra-pilot and reviewed by an engineer.
+# Edit freely, then run `infra-pilot generate` to regenerate Terraform from it.
+apiVersion: infra-pilot/v1
+app: hackathon-starter
+environment: dev
+target:
+    cloud: aws
+    runtime: serverless-container
+    region: us-east-1
+services:
+    - name: web
+      build:
+        context: .
+        generate: true
+      port: 8080
+      public: true
+      health_path: /
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      env:
+        - name: PORT
+          value: "8080"
+        - name: NODE_ENV
+          value: production
+        - name: BASE_URL
+          value: ${public_url}
+      secret_env:
+        - name: MONGODB_URI
+          value: datastore:mongodb.url
+        - name: SESSION_SECRET
+          value: secret:session-secret
+datastores:
+    - name: mongodb
+      engine: mongodb
+      version: "8"
+      mode: container
+      image: mongo:8
+      database: hackathon-starter
+      username: app
+secrets:
+    - name: session-secret
+      length: 48
+notes:
+    - 'The ''web'' service is source-only: there is no Dockerfile in the repository, so infra-pilot will generate one. It is an Express app (javascript), entry app.js, Node.js >=24.18.0 (use a node:24 arm64 base image). It runs ''npm install'' (production dependencies plus whatever ''npm run scss'' needs) and starts with the profile''s start command ''npm run scss && node app.js''. You could instead compile the SCSS at build time to make startup faster.'
+    - 'Port 8080 comes from the profile''s ports list and port_evidence app.js:131 (PORT / OPENSHIFT_NODEJS_PORT). PORT is set to 8080 explicitly. OPENSHIFT_NODEJS_IP is not set: I assume the app then binds to all interfaces. Check app.js:130 to confirm it doesn''t default to 127.0.0.1, which the ALB could not reach.'
+    - 'Sizing is cpu 512 / memory 1024 because this is a Node.js runtime that also compiles SCSS at startup. Replicas: 1 (dev).'
+    - 'MongoDB: the profile shows a mongodb dependency (package.json) and the app reads MONGODB_URI (app.js:116). There is no managed MongoDB option, so it runs as a container (mongo:8). MONGODB_URI is passed as a secret using datastore:mongodb.url. This is for development only: on Fargate without persistent storage, data is lost when the task restarts. For anything beyond dev, consider DocumentDB or MongoDB Atlas.'
+    - SESSION_SECRET is a generated 48-character secret.
+    - BASE_URL is set to ${public_url}, the ALB address over HTTP since no domain or certificate is available. OAuth callback URLs come from it.
+    - I added NODE_ENV=production as a standard Express setting. It isn't in the profile, so remove it if the app needs development behaviour, such as non-secure cookies over plain HTTP. If the app sets secure session cookies when NODE_ENV=production, logins over the HTTP-only ALB could fail. Please check app.js.
+    - RATE_LIMIT_GLOBAL, RATE_LIMIT_LOGIN and RATE_LIMIT_STRICT are not set. I assume the code has defaults (app.js:42-44). Set them if not.
+    - 'Unknown or unset configuration, to review: SITE_CONTACT_EMAIL, TRANSACTION_EMAIL, GROQ_MODEL, GROQ_MODEL_PROMPT_GUARD, GROQ_VISION, HUGGINGFACE_EMBEDDING_MODEL, HUGGINGFACE_PROVIDER, GOOGLE_PROJECT_ID. They are only needed by the related optional features.'
+    - 'Email (contact form and transactional mail) is not configured: SMTP_HOST, SMTP_USER and SMTP_PASSWORD are unset. Add an SMTP provider (for example SES SMTP credentials) as secrets if you need email.'
+    - 'Not configured, because they are optional third-party integrations the app can run without (add them as secrets when needed): ALPHA_VANTAGE_KEY, DISCORD_CLIENT_ID/SECRET, FACEBOOK_ID/SECRET, FACEBOOK_PIXEL_ID, FOURSQUARE_APIKEY, GIPHY_API_KEY, GITHUB_ID/SECRET, GOOGLE_ANALYTICS_ID, GOOGLE_API_KEY, GOOGLE_CLIENT_ID/SECRET, GOOGLE_MAP_API_KEY, GOOGLE_RECAPTCHA_SITE_KEY, GROQ_API_KEY, HERE_API_KEY, HUGGINGFACE_KEY, LASTFM_KEY/SECRET, LINKEDIN_ID/SECRET, LOB_KEY, MICROSOFT_CLIENT_ID/SECRET, NYT_KEY, OPENAI_API_KEY, PAYPAL_ID/SECRET, QUICKBOOKS_CLIENT_ID/SECRET, STEAM_KEY, STRIPE_PKEY/SKEY, TUMBLR_KEY/SECRET, TWILIO_FROM_NUMBER/SID/TOKEN, TWITCH_CLIENT_ID/SECRET, X_KEY/SECRET.'
+    - No queues, buckets, topics or other resources were found in the profile, so none were added.
+    - No reverse proxy, test or load tools were found in the profile. Nothing was excluded.
+    - 'Health check: ''/'' is assumed because the profile gives no health path. After the deploy, wait for the ECS services to become stable, then check through the ALB URL.'

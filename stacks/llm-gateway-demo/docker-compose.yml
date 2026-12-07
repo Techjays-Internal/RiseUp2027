@@ -1,0 +1,65 @@
+name: llm-gateway-demo
+
+services:
+  # Private: OpenAI-compatible open-model server (CPU-only). Not published to the host.
+  model:
+    build:
+      context: ./model
+    image: llm-gateway-demo/model:local
+    expose:
+      - "8080"
+    environment:
+      # The model server's API key; the gateway sends the same value as LOCAL_API_KEY.
+      LLAMA_API_KEY: ${MODEL_API_KEY:?set MODEL_API_KEY (see .env.example)}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 1536M
+    restart: unless-stopped
+
+  # Public entry point: LiteLLM proxy on port 4000.
+  gateway:
+    build:
+      context: ./gateway
+    image: llm-gateway-demo/gateway:local
+    ports:
+      - "4000:4000"
+    environment:
+      LLM_PRIMARY_ROUTE: ${LLM_PRIMARY_ROUTE:-local}
+      LOCAL_API_BASE: http://model:8080/v1
+      HOSTED_API_BASE: ${HOSTED_API_BASE:-}
+      HOSTED_API_KEY: ${HOSTED_API_KEY:-}
+      HOSTED_MODEL: ${HOSTED_MODEL:-}
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-}
+      LOCAL_API_KEY: ${MODEL_API_KEY:?set MODEL_API_KEY (see .env.example)}
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./gateway/litellm-config.yaml:/app/config/litellm-config.yaml:ro
+    depends_on:
+      model:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4000/health/liveliness', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1024M
+    restart: unless-stopped

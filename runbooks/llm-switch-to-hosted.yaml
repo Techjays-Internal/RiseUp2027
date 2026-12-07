@@ -1,0 +1,32 @@
+# Route the LLM gateway to the hosted model (one allowlisted env var, new revision).
+id: llm-switch-to-hosted
+title: Switch LLM gateway route to the hosted model
+description: >-
+  Registers a new revision of the gateway's task definition with one routing variable set to
+  "hosted" (nothing else changes) and rolls the gateway to it, so requests go to the hosted model
+  instead of the local model server. Use when the local model server is down, OOM-killed or too
+  slow and cannot be healed quickly (as a mitigation while the model is fixed). Reverse with
+  llm-switch-to-local once the model server is healthy. The next infra-pilot deploy restores the
+  Terraform-defined route.
+clouds: [aws]
+runtimes: [serverless-container]
+environments: [dev, staging, prod]
+risk: approval
+params:
+  - name: service
+    type: service
+    required: true
+    pattern: gateway|llm-gateway|litellm|ai-gateway
+    description: The LLM gateway ECS service to re-route.
+  - name: variable
+    type: enum
+    required: true
+    allowed: [LLM_PRIMARY_ROUTE, LLM_FALLBACK_ROUTE]
+    description: >-
+      The gateway routing variable to set to hosted. LLM_PRIMARY_ROUTE sends all traffic to the
+      hosted model (the usual choice); LLM_FALLBACK_ROUTE only changes where failed requests go.
+steps:
+  - action: ecs.set_env
+    with: {name: $variable, value: hosted}
+  - action: ecs.wait_stable
+    with: {timeout_seconds: "300"}

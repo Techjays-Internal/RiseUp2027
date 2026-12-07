@@ -1,0 +1,46 @@
+# Week 2 LLMOps pipeline (llmops/): runs on every push and pull request.
+#
+#   ruff    lint over llmops/ (ruff pinned in llmops/requirements.txt)
+#   pytest  unit tests of the pipeline helpers (llmops/pipeline/tests)
+#
+# Offline only: no AWS credentials, no SageMaker calls, no model downloads.
+name: llmops
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: llmops/requirements.txt
+      - name: Install pinned dependencies
+        run: |
+          # CPU-only torch wheels: the same pinned version without the multi-GB CUDA libraries
+          # (the tests never load a model). The MLX lines are Apple Silicon only and are skipped here.
+          python -m pip install --disable-pip-version-check \
+            --extra-index-url https://download.pytorch.org/whl/cpu -r llmops/requirements.txt
+          ruff --version
+          pytest --version
+      - name: ruff check
+        run: ruff check llmops
+      - name: pytest
+        env:
+          # AWS calls in the tests go through botocore Stubber; make sure nothing can reach a real account.
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_ACCESS_KEY_ID: testing
+          AWS_SECRET_ACCESS_KEY: testing
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: pytest -q -p no:cacheprovider llmops/pipeline/tests

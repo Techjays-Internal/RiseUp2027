@@ -1,0 +1,195 @@
+# infra-pilot configuration. Every environment-specific choice lives here; no code changes needed.
+
+llm:
+  # claude-code       : Claude Code CLI on the existing subscription (no API key)
+  # anthropic         : Anthropic API (set api_key_env)
+  # openai-compatible : any OpenAI-compatible endpoint, e.g. Gemini, Ollama, vLLM (set base_url, model, api_key_env)
+  # Default: the Claude Code CLI directly (`claude -p`, non-interactive, on the existing subscription, no
+  # API key). One process per call with a hard per-call timeout; transient failures (timeouts, 429/5xx,
+  # overload, dropped connections) are retried: 3 attempts in all, waiting ~10s then ~30s (llm.retries).
+  provider: claude-code
+  model: ""            # empty = claude-opus-5-5 (Opus 5.5)
+  effort: medium       # low | medium | high | xhigh | max (passed as --effort)
+  timeout: 6m          # per AI call (one CLI run); a timed-out call is retried
+  # retries: 2         # retries after a transient failure (default 2 = 3 attempts; 0 disables)
+  # Alternative: the local SubAPI gateway (~/Work/subAPI, ADR-0021) runs the same CLIs behind an
+  # OpenAI-compatible API (also Codex: model: codex). It was the default until 2026-12-11; it returned
+  # HTTP 504 "CLI request timed out" repeatedly during 1-2 h eval runs, so the agent now calls the CLI
+  # itself. Check the gateway with `subapi status`; its SUBAPI_TIMEOUT_MS must exceed timeout.
+  # provider: openai-compatible
+  # base_url: http://127.0.0.1:8787/v1
+  # model: claude-opus-5-5   # SubAPI also accepts: claude, claude/sonnet, codex
+  # Gemini example: base_url: https://generativelanguage.googleapis.com/v1beta/openai, api_key_env: GEMINI_API_KEY
+
+iac:
+  binary: terraform    # or: tofu
+  timeout: 20m         # hard limit for any single Terraform command
+  parallelism: 30      # terraform -parallelism for plan/apply; plan retries at 8 if the AWS provider stops responding
+
+targets:
+  aws:
+    emulator: true                       # local Floci; false = real AWS credentials from the environment
+    endpoint: http://localhost:4566
+    region: us-east-1
+    account_id: "000000000000"
+    state_bucket: infra-pilot-state
+  gcp:
+    emulator: true
+    endpoint: http://localhost:4588
+    project: infra-pilot-local
+    region: us-central1
+    state_bucket: infra-pilot-state-gcp   # GCS backend (verified with locking on floci-gcp)
+    # container_endpoint: GKE API in floci-gcp "host mode"; default http://container.localhost:4588/v1/
+
+# Run history under .infra-pilot/runs/<deployment>/: how many finished runs to keep per deployment.
+# 0 keeps every run. Runs awaiting approval, the latest run and the run reused by change detection are never removed.
+runs:
+  keep: 0
+
+# Environment profiles: what differs between environments built from the SAME modules by the SAME
+# command (`infra-pilot deploy <repo> --env staging`). dev keeps deployments/<app>/; any other
+# environment deploys to deployments/<app>-<env>/ with its own state key and resource names.
+# The values are given to the AI and enforced by the main.tf guard and the plan gate "environment".
+# An entry here replaces the built-in entry of the same name. See docs/ENVIRONMENTS.md.
+environments:
+  dev:
+    description: Short-lived development environment; smallest sizes, one NAT gateway, disposable data (module defaults).
+  staging:
+    description: Production-shaped pre-production environment built from the same modules.
+    nat_gateway_per_az: true       # one NAT gateway per availability zone (dev: one shared)
+    min_replicas: 2                # every application service runs >= 2 tasks across zones (dev: 1)
+    db_multi_az: true              # RDS Multi-AZ standby (dev: single-AZ)
+    deletion_protection: true      # RDS and ALB deletion protection (destroy turns it off after approval)
+    backup_retention_days: 7       # RDS automated backups
+    log_retention_days: 365        # CloudWatch logs
+    min_cpu: 512                   # Fargate sizing floor (dev: 256 / 512)
+    min_memory: 1024
+    https_via_cdn: true            # public services behind CloudFront (HTTPS, *.cloudfront.net certificate)
+    autoscaling_min: 2             # real AWS: every application ECS service autoscales (Application Auto Scaling) ...
+    autoscaling_max: 4             # ... between at least 2 and at least 4 tasks (dev: fixed 1 task)
+    db_storage_autoscaling: true   # RDS storage autoscaling (max_allocated_storage > allocated_storage)
+
+gates:
+  checkov: true
+  trivy: true
+  tflint: true
+  gitleaks: true
+  conftest: true
+  infracost: optional  # runs only when INFRACOST_API_KEY is set
+  trivy_block_severities: [CRITICAL, HIGH]
+
+# Risk-acceptance register. A finding listed here is reported but does not block the apply.
+# Every entry needs ids, environments and a reason. Optional scopes narrow an entry further:
+#   apps      : only these deploy.yaml apps (a run of any other app still blocks)
+#   resources : only findings whose resource address matches one of these globs ("*" = any characters)
+#   owner     : the person accountable for the exception; approved: approval date (YYYY-MM-DD)
+#   expires   : last day the entry applies (YYYY-MM-DD, needs an owner); after it the finding blocks
+#               again and the gate report names the expired entry
+accepted_risks:
+  - ids: [CKV_AWS_378, CKV_AWS_103, CKV2_AWS_20, CKV2_AWS_28, CKV2_AWS_57, CKV2_AWS_5]
+    environments: [dev]
+    owner: Neville
+    approved: "2026-12-06"
+    expires: "2026-12-31"
+    reason: >-
+      Short-lived dev deployments. CKV_AWS_378, CKV_AWS_103,
+      CKV2_AWS_20: dev load balancers use plain HTTP (no domain or certificate in the sandbox).
+      CKV2_AWS_28: no WAF in dev. CKV2_AWS_57: generated secrets are not rotated in dev (destroyed the
+      same day). CKV2_AWS_5: false positive (module security groups are attached via module outputs).
+      Production requirement: HTTPS with TLS 1.2+ and redirect, WAF, secret rotation.
+  - ids: [CKV_AWS_144, CKV2_AWS_62, CKV2_AWS_47, CKV2_AWS_30, CKV2_GCP_13]
+    environments: [dev]
+    owner: Neville
+    approved: "2026-12-06"
+    expires: "2026-12-31"
+    reason: >-
+      Short-lived dev deployments (reported by CI's pip Checkov 3.4.11). CKV_AWS_144 and CKV2_AWS_62: dev buckets have no cross-region replication or event
+      notifications (no consumers, destroyed the same day). CKV2_AWS_47: there is no WAF in dev, so no
+      Log4j managed rule. CKV2_AWS_30 and CKV2_GCP_13: dev databases do not log every query or its
+      duration (cost and noise). Production requirement: replication and notifications where the data
+      needs them, a WAF with AWS managed rules, and database query and duration logging.
+  - ids: [CKV_AWS_149, CKV_AWS_158, CKV_AWS_191, CKV_AWS_354, AWS-0017, AWS-0039, AWS-0078, AWS-0098]
+    environments: [dev, test, staging, prod]
+    owner: Neville
+    expires: "2027-06-30"   # review date: re-justify or remove
+    approved: "2026-12-03"
+    reason: >-
+      False positive. Customer-managed key checks fail on a first deployment because the key ARN is
+      unknown at plan time. Policy IP-003 enforces that every module receives the key instead
+      (eks-cluster always sets encryption_config for secrets with its required kms_key_arn).
+  - ids: [AWS-0178]
+    environments: [dev, test, staging, prod]
+    owner: Neville
+    expires: "2027-06-30"   # review date: re-justify or remove
+    reason: False positive. The network module creates VPC flow logs (aws_flow_log), which Trivy does not link in plan scans.
+  - ids: [CKV_AWS_157, CKV_AWS_293, AWS-0177]
+    environments: [dev, test]
+    owner: Neville
+    expires: "2027-03-31"   # review date: re-justify or remove
+    reason: Multi-AZ and deletion protection are production controls; development databases are disposable.
+  - ids: [CKV_AWS_336]
+    environments: [dev, test]
+    owner: Neville
+    expires: "2027-03-31"   # review date: re-justify or remove
+    reason: Most off-the-shelf images write to their root filesystem; read-only roots are enabled per service in production.
+  - ids: [AWS-0104]
+    environments: [dev, test]
+    owner: Neville
+    expires: "2027-03-31"   # review date: re-justify or remove
+    reason: >-
+      Outbound HTTPS (443) to the internet is needed to pull images and call external APIs.
+      Production should use VPC endpoints and an egress proxy.
+  - ids: [CKV_AWS_30, CKV_AWS_31, AWS-0051]
+    environments: [dev, test]
+    owner: Neville
+    expires: "2027-03-31"   # review date: re-justify or remove
+    reason: >-
+      In-transit encryption is disabled only for caches whose clients cannot use TLS (redis://).
+      The cache module enables TLS by default.
+
+# Self-remediation: when gates block, the agent may revise its own Terraform (main.tf only) this many
+# times before stopping. It can never change this file, the policies, the modules or accepted risks,
+# and it never applies anything: every remediated plan still needs human approval. 0 disables it.
+remediation:
+  max_attempts: 2
+
+# Where generated Terraform may come from (in order of preference):
+#   Tier 1: internal module library (modules/)
+#   Tier 2: public registry modules from these namespaces, always pinned to an exact version;
+#           the agent reads the live interface of that version from the Terraform Registry
+#   Tier 3: raw provider resources in custom.tf, named custom_*, grounded in the live provider schema
+# All tiers pass the same gates; Tier 3 resources are flagged in the review for extra scrutiny.
+sources:
+  registry_allowlist: [terraform-aws-modules/, terraform-google-modules/]
+  custom_resources: true
+
+# Experience memory: the agent records what happened in each run (repairs, remediations, diagnoses,
+# outcomes, and engineers' corrections to deploy.yaml), distils them into lessons, and feeds verified
+# lessons back into its prompts. Lessons are guidance only; they never override the guard, policies,
+# gates or the human approval.
+memory:
+  url: ""              # "" = file://.infra-pilot/memory (local); postgres://... = shared/hosted
+                       # (or set INFRA_PILOT_MEMORY_URL to keep credentials out of this file)
+  distill: true        # one AI call per run, only when the run produced new events
+  model: ""            # optional cheaper model for distillation, e.g. claude-haiku-5-5
+  promote_after: 2     # successful runs needed before a candidate lesson is used
+  max_prompt_chars: 4000
+
+# Approval: who says "yes" to a plan.
+#   terminal : the engineer types yes in an interactive terminal (default; local use)
+#   pr       : the agent opens a pull request in a deployments repository on GitHub; approving the
+#              PR (an authorised reviewer, on the exact commit) triggers the apply, then the agent
+#              comments the result and merges the PR when the deployment is healthy.
+approval:
+  mode: terminal
+  github:
+    repo: ""                     # <owner>/<name> of the deployments repository
+    base_branch: main
+    workdir: .infra-pilot/gitops # the agent's clone of the deployments repository
+    approvers: []                # GitHub logins and/or org/team slugs
+    required_approvals: 1
+    allow_comment_approval: false # solo sandbox only: an "/approve" comment from an approver counts
+    exclude_apps: [cs-academy-v2] # internal repositories: never pushed to GitHub
+    token_env: ""                # optional bot token variable (used as GH_TOKEN)
+  poll_interval: 30s
+  wait_timeout: 24h

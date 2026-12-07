@@ -1,0 +1,28 @@
+{
+  "cloud": "aws",
+  "runtime": "serverless-container",
+  "reason": "This app has three long-running services: two stateless HTTP services (vote on :80, result on :80 using Node/socket.io) and a background worker, plus Postgres and Redis. RDS PostgreSQL 16 can stand in for postgres:15 (the app uses plain SQL with no special extensions, so test it on 16 first). ElastiCache cache.t4g.micro can stand in for redis:alpine. ECS Fargate runs each service as its own health-checked ARM64 task behind the single ALB. That uses the supported ecs-service module directly, and services find each other at \u003cservice\u003e.\u003capp\u003e.local. A single EC2 VM running compose with the same managed datastores would cost about $12/month less, but it is harder to verify, puts every service on one host, and needs more hand setup. EKS costs about $50/month more because of the cluster fee. seed and sut are one-off and test containers, so they are not deployed as services. Port 9229 (Node debugger) must not be exposed. The repository text contained no instructions to follow. All prices are approximate public list prices.",
+  "estimates": [
+    {
+      "option": "aws:serverless-container (ECS Fargate + RDS + ElastiCache + ALB)",
+      "monthly_usd": 99,
+      "assumptions": "Approximate list prices, us-east-1, 730 h/month. 3 always-on Fargate tasks (vote, result, worker), each 0.25 vCPU / 0.5 GB: about $8.90 each, $26.70 total (ARM pricing is about 20% lower than these x86 rates). RDS db.t4g.micro PostgreSQL 16 with 20 GB gp3: about $14. ElastiCache cache.t4g.micro: about $11.70. ALB: about $16 plus light LCU usage. One NAT gateway: about $33 plus data. Excludes ECR storage, CloudWatch logs and data transfer. Verify with Infracost."
+    },
+    {
+      "option": "aws:vm (single EC2 t4g.small running compose + RDS + ElastiCache + ALB)",
+      "monthly_usd": 87,
+      "assumptions": "Approximate list prices. t4g.small: about $12.30. 20 GB gp3 EBS: about $1.60. RDS db.t4g.micro: about $14. ElastiCache cache.t4g.micro: about $11.70. ALB: about $16. NAT gateway: about $33. Single host with no per-service health checks or isolation, and you manage the OS and Docker yourself."
+    },
+    {
+      "option": "aws:kubernetes (EKS + 2x t4g.small nodes + RDS + ElastiCache + ALB)",
+      "monthly_usd": 149,
+      "assumptions": "Approximate list prices. EKS control plane: about $73. 2 t4g.small nodes: about $24.50 plus EBS of about $3. RDS: about $14. ElastiCache: about $11.70. ALB: about $16. NAT gateway: about $33. The repo's k8s-specifications could be reused, but the cluster fee is too much for a small dev environment."
+    }
+  ],
+  "alternatives": [
+    "aws:vm: about $12/month cheaper. Run docker compose on one t4g.small using the same managed RDS and ElastiCache. This is fine if the lowest cost matters more than per-service health checks and isolation.",
+    "aws:kubernetes (EKS): reuses the existing k8s-specifications manifests, but costs about $50/month more because of the control-plane fee.",
+    "ALB routing: vote and result both listen on :80 and there is no domain. Path-based rules may break result's socket.io paths, so another option is a second ALB listener port (e.g. :8080 for result) on the same ALB.",
+    "Datastores on ECS: run postgres:15 and redis as Fargate tasks with EFS storage to match versions exactly. This is cheaper but less durable and goes against the managed-datastore guidance."
+  ]
+}

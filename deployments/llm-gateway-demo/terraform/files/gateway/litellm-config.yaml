@@ -1,0 +1,103 @@
+# LiteLLM proxy configuration (LiteLLM 1.112.2). Contains env var NAMES only (os.environ/NAME), never values.
+# Route selection: the entrypoint maps LLM_PRIMARY_ROUTE (local|hosted) to PRIMARY_*.
+#
+# Request limits (dev ceilings, sized so the benchmark at concurrency 16 still runs):
+#   rpm / tpm              requests and tokens per minute per deployment; enforced because
+#                          router_settings.optional_pre_call_checks lists enforce_model_rate_limits
+#                          (over the limit: HTTP 429).
+#   max_parallel_requests  requests in flight per deployment (more wait, then get HTTP 429).
+#   model_info.max_tokens_cap
+#                          output-token cap per model group, enforced by the max_tokens_cap hook
+#                          (litellm_params.max_tokens is only a default that clients can override).
+
+model_list:
+  # App-facing alias. Follows LLM_PRIMARY_ROUTE; falls back to finance-local on failure.
+  - model_name: finance
+    litellm_params:
+      model: os.environ/PRIMARY_MODEL
+      api_base: os.environ/PRIMARY_API_BASE
+      api_key: os.environ/PRIMARY_API_KEY
+      rpm: 300
+      max_parallel_requests: 16
+    model_info:
+      max_tokens_cap: 512
+
+  # Always the in-cluster open model (llama.cpp server, OpenAI-compatible). LOCAL_API_KEY is the
+  # model server's own API key (generated secret), so only the gateway can call it.
+  - model_name: finance-local
+    litellm_params:
+      model: os.environ/LOCAL_MODEL          # openai/qwen-finance-ft
+      api_base: os.environ/LOCAL_API_BASE    # http://model:8080/v1
+      api_key: os.environ/LOCAL_API_KEY
+      rpm: 300
+      max_parallel_requests: 16
+    model_info:
+      max_tokens_cap: 512
+
+  # Optional hosted OpenAI-compatible provider. Configure via HOSTED_* env vars.
+  - model_name: hosted
+    litellm_params:
+      model: os.environ/HOSTED_MODEL         # e.g. openai/<provider-model-id>
+      api_base: os.environ/HOSTED_API_BASE
+      api_key: os.environ/HOSTED_API_KEY
+      rpm: 120
+      max_parallel_requests: 8
+    model_info:
+      max_tokens_cap: 1024
+
+  # Week 2: hosted models on Amazon Bedrock, for the side-by-side comparison through the same gateway.
+  # Credentials come from the ECS task role (no keys); the role may invoke only these three models.
+  - model_name: nova-micro
+    litellm_params:
+      model: bedrock/converse/amazon.nova-micro-v1:0
+      aws_region_name: os.environ/AWS_REGION
+      rpm: 600
+      tpm: 400000
+      max_parallel_requests: 16
+    model_info:
+      max_tokens_cap: 1024
+  - model_name: nova-pro
+    litellm_params:
+      model: bedrock/converse/amazon.nova-pro-v1:0
+      aws_region_name: os.environ/AWS_REGION
+      rpm: 300
+      tpm: 200000
+      max_parallel_requests: 16
+    model_info:
+      max_tokens_cap: 1024
+  # Claude Haiku 4.5 (bedrock/converse/us.anthropic.claude-haiku-4-5-20251001-v1:0) is added once the
+  # account owner submits Anthropic's one-time use-case form in the Bedrock console.
+  - model_name: qwen3-32b
+    litellm_params:
+      model: bedrock/converse/qwen.qwen3-32b-v1:0
+      aws_region_name: os.environ/AWS_REGION
+      rpm: 300
+      tpm: 200000
+      max_parallel_requests: 16
+    model_info:
+      max_tokens_cap: 1024
+
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 1
+  timeout: 120
+  allowed_fails: 2
+  cooldown_time: 30
+  optional_pre_call_checks: ["enforce_model_rate_limits"]
+  fallbacks:
+    - finance: ["finance-local"]
+    - hosted: ["finance-local"]
+
+litellm_settings:
+  drop_params: true
+  request_timeout: 120
+  # Never write prompts or completions to logs or callbacks (they may hold user data).
+  turn_off_message_logging: true
+  # Output-token cap per model group (max_tokens_cap.py, on PYTHONPATH in the image).
+  callbacks: ["max_tokens_cap.max_tokens_cap"]
+
+general_settings:
+  # Required bearer key for clients (LiteLLM refuses to start if empty or weak). It is the proxy's
+  # ADMIN key, not a per-user key: dev and demo only. Production issues scoped virtual keys
+  # (needs a database) and keeps the master key for administration.
+  master_key: os.environ/LITELLM_MASTER_KEY

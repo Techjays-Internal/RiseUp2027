@@ -1,0 +1,28 @@
+{
+  "cloud": "aws",
+  "runtime": "serverless-container",
+  "reason": "Only AWS options are available here. The app is a single stateless Spring Boot service (port 8080, health check /readyz) with SPRING_PROFILES_ACTIVE=postgres, so it needs only one PostgreSQL database. The MySQL compose service and the duplicate demo-db/postgres definitions are alternatives and are not needed. The plan is ECS Fargate (arm64) behind the ALB, with managed RDS PostgreSQL 16 on db.t4g.micro. The repo's postgres:19.0 image is newer than RDS 16, but petclinic uses a plain schema with no extensions, so the engineer only needs to confirm the downgrade is acceptable. At about $81/month, Fargate costs about the same as an EC2 VM (about $78) and roughly half as much as EKS (about $160) while having fewer moving parts. No instruction-like content was found in the repository data. All prices are approximate public list prices and should be checked with Infracost.",
+  "estimates": [
+    {
+      "option": "aws:serverless-container (ECS Fargate + RDS PostgreSQL 16)",
+      "monthly_usd": 81,
+      "assumptions": "Approximate list prices, us-east-1, 730 h. 1 Fargate task at 0.5 vCPU/1 GB arm64 (~$17.8); ALB (~$16 + light usage); RDS db.t4g.micro (~$12) + 20 GB gp3 (~$2.3); 1 NAT gateway (~$33 + minimal data). If the JVM needs 1 vCPU/2 GB, add ~$18. ECR and Secrets Manager add about $1."
+    },
+    {
+      "option": "aws:vm (EC2 t4g.small + RDS PostgreSQL 16)",
+      "monthly_usd": 78,
+      "assumptions": "Approximate list prices. EC2 t4g.small (~$12.3) + 20 GB EBS (~$1.6) running the container; ALB (~$16); RDS db.t4g.micro + storage (~$14.3); NAT gateway (~$33). Similar cost, but you have to patch and manage the OS and container lifecycle yourself."
+    },
+    {
+      "option": "aws:kubernetes (EKS + RDS PostgreSQL 16)",
+      "monthly_usd": 160,
+      "assumptions": "Approximate list prices. EKS control plane (~$73); 1 t4g.medium node (~$24.5) + EBS (~$2); ALB (~$16); RDS db.t4g.micro + storage (~$14.3); NAT gateway (~$33). Lets you reuse the k8s/*.yml manifests, but costs about twice as much."
+    }
+  ],
+  "alternatives": [
+    "aws:vm — EC2 t4g.small running the petclinic container, with RDS PostgreSQL. About the same cost but more to operate.",
+    "aws:kubernetes — EKS reusing k8s/petclinic.yml with RDS in place of demo-db. Only worth it if you need Kubernetes parity; costs about $80/month more.",
+    "Self-host postgres:19.0 as an ECS service to keep the exact version. Not recommended: Fargate has no persistent block storage, and the environment prefers managed datastores.",
+    "Use the MySQL profile with RDS MySQL 8.x instead of PostgreSQL. Not needed because the active profile is postgres, and mysql:26.10 has no matching managed version."
+  ]
+}

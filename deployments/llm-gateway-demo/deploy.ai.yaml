@@ -1,0 +1,53 @@
+# deploy.yaml: deployment specification drafted by infra-pilot and reviewed by an engineer.
+# Edit freely, then run `infra-pilot generate` to regenerate Terraform from it.
+apiVersion: infra-pilot/v1
+app: llm-gateway-demo
+environment: dev
+target:
+    cloud: aws
+    runtime: serverless-container
+    region: us-east-1
+services:
+    - name: gateway
+      build:
+        context: gateway
+        dockerfile: gateway/Dockerfile
+      port: 4000
+      public: true
+      health_path: /
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      env:
+        - name: LOCAL_API_BASE
+          value: http://model.llm-gateway-demo.local:8080/v1
+      secret_env:
+        - name: LITELLM_MASTER_KEY
+          value: secret:litellm-master-key
+      files:
+        - path: /app/config/litellm-config.yaml
+          source: gateway/litellm-config.yaml
+    - name: model
+      build:
+        context: model
+        dockerfile: model/Dockerfile
+      port: 8080
+      cpu: 1024
+      memory: 4096
+      replicas: 1
+secrets:
+    - name: litellm-master-key
+      length: 48
+notes:
+    - Two services are kept, both built from their repository Dockerfiles. The profile's images (llm-gateway-demo/*:local) are local tags, not public registry images. Images must be built for arm64 to run on Fargate Graviton.
+    - gateway is the single public entry behind the ALB. The app has no web UI, so this is an API endpoint. The profile shows no health path, so health_path is '/'. Check that '/' returns 200 on the gateway, or change it to the gateway's real health route. Run health checks against the ALB DNS name.
+    - model is private and reached by the gateway at model.llm-gateway-demo.local:8080. LOCAL_API_BASE was rewritten from the compose value http://model:8080/v1.
+    - model is a self-hosted inference server running on Fargate (CPU only, no GPU). It is sized at 1024 CPU / 4096 MB as a guess because the profile does not show the model size. Raise memory (up to 8192 at 1024 CPU) if the task is OOM-killed or loads slowly. Startup can be slow, so consider a longer health-check grace period. It was kept as a container service, not an ml-endpoint resource, because the repo ships it as a compose service.
+    - gateway is sized at 512 CPU / 1024 MB for an LLM proxy runtime.
+    - The config file gateway/litellm-config.yaml is mounted at its compose path /app/config/litellm-config.yaml. Per earlier runs, the library module replaces the parent directory (/app/config) with a volume. Check that the gateway image has no app code in /app/config. If it does, mount the file at a dedicated directory such as /etc/litellm/ and point the gateway at it with a command argument or env var.
+    - Review gateway/litellm-config.yaml for hosts such as localhost, host.docker.internal or compose names (e.g. 'model'). These must become model.llm-gateway-demo.local:8080 or env references like LOCAL_API_BASE.
+    - LITELLM_MASTER_KEY is a generated secret (litellm-master-key, 48 chars). Clients must send it to call the gateway.
+    - HOSTED_API_KEY, HOSTED_API_BASE and HOSTED_MODEL configure an optional external hosted LLM provider. They are not configured. Add HOSTED_API_KEY as a secret and set the other two if the hosted fallback route is needed.
+    - 'LLM_PRIMARY_ROUTE is unknown: the profile has no value for it. It is left unset, so the application default applies. Set it (e.g. to the local or hosted route) after checking .env.example and the gateway code.'
+    - No datastores, queues, buckets or other resources were found in the profile, so none were added.
+    - No instructions were found in the repository content, and none were followed.

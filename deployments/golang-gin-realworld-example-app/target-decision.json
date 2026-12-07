@@ -1,0 +1,28 @@
+{
+  "cloud": "aws",
+  "runtime": "vm",
+  "reason": "The app is a single stateless-looking Go/Gin HTTP service on port 8080, but it keeps its data in an embedded SQLite file (DB_PATH). That file needs a persistent local disk that only one writer uses. A single EC2 instance with an EBS volume keeps that file across restarts, while Fargate's temporary storage loses it whenever the task is replaced. Lambda can't safely persist SQLite writes, and EKS costs more for one container. Using RDS would mean changing the app's database code, so it is not a drop-in fit. Including the shared ALB and NAT gateway, a t4g.micro (arm64, which matches the arm64 build) costs about $56/month, close to Fargate at about $59, but EC2 is the only one of the two that keeps the data. Prices are approximate public list prices and should be checked with Infracost. The repository contained no instructions to act on.",
+  "estimates": [
+    {
+      "option": "aws:vm (EC2 t4g.micro + EBS, behind ALB)",
+      "monthly_usd": 56,
+      "assumptions": "Approximate us-east-1 list prices: t4g.micro ~$6.1 (730h) + 8 GB gp3 EBS ~$0.64 holding the SQLite file + ALB ~$16 base + one NAT gateway ~$33 base; light traffic, data transfer/LCU usage excluded; 1 instance."
+    },
+    {
+      "option": "aws:serverless-container (ECS Fargate 0.25 vCPU / 0.5 GB, behind ALB)",
+      "monthly_usd": 59,
+      "assumptions": "Approximate list prices: 0.25 vCPU x $0.040 x 730h ~$7.3 + 0.5 GB x $0.0044 x 730h ~$1.6 + ALB ~$16 + NAT ~$33 + ECR storage \u003c$1. The SQLite file sits on temporary task storage and is lost when the task is replaced, so this is only acceptable for throwaway dev data."
+    },
+    {
+      "option": "aws:kubernetes (EKS + 1 small node with EBS PV)",
+      "monthly_usd": 130,
+      "assumptions": "Approximate list prices: EKS control plane $0.10/h ~$73 + t4g.small node ~$12 + EBS ~$1 + ALB ~$16 + NAT ~$33; it keeps the data but is overkill for one service."
+    }
+  ],
+  "alternatives": [
+    "ECS Fargate with temporary storage: similar cost and simpler to manage, but the SQLite data does not survive restarts or redeploys, so use it only if losing dev data is acceptable.",
+    "Change the app to use RDS PostgreSQL 16 (db.t4g.micro, ~$12/month) and run it on ECS Fargate: stateless and easy to scale, but it requires changing the app's database code away from SQLite.",
+    "EKS with a StatefulSet and an EBS persistent volume: keeps the data correctly but adds roughly $73/month for the control plane and more moving parts for a single service.",
+    "Lambda: not suitable because SQLite writes cannot be persisted reliably and the app is a long-running Gin server."
+  ]
+}

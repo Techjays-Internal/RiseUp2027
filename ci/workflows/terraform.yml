@@ -1,0 +1,143 @@
+# Terraform and policy checks: runs on every push and pull request.
+#
+#   fmt       terraform fmt -check over modules/, every deployments/*/terraform root and llmops/infra
+#   validate  terraform init -backend=false + validate on every module, module example,
+#             deployment root and llmops/infra (scripts/ci-validate.sh), with a shared provider cache
+#   test      terraform test on every module test file that uses mock providers (plan-only, offline);
+#             the other module tests apply against the local emulators and run with `make module-test`
+#   policy    conftest verify + conftest test, Checkov with the custom checks and the risk-register
+#             skips, and TFLint, invoked as the pipeline gates do (scripts/ci-policy.sh)
+#
+# No cloud credentials and no state backend: nothing here can plan or apply against a real account.
+# The same checks run locally with `make ci` (see ci/README.md). ci/workflows/ mirrors this file.
+name: terraform
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  TERRAFORM_VERSION: 1.17.2
+  TFLINT_VERSION: v0.66.0
+  CHECKOV_VERSION: 3.4.11
+  CONFTEST_VERSION: 0.71.1
+  # sha256 of conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz from the release's checksums.txt
+  CONFTEST_SHA256: c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: terraform fmt -check
+        run: |
+          targets="modules"
+          for d in deployments/*/terraform examples llmops/infra; do [ -d "$d" ] && targets="$targets $d"; done
+          terraform fmt -check -recursive -diff $targets
+
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.tf-plugin-cache
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Create the provider cache directory
+        run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: tf-plugins-${{ runner.os }}-${{ env.TERRAFORM_VERSION }}-${{ hashFiles('**/.terraform.lock.hcl', '**/versions.tf', 'deployments/*/terraform/providers.tf') }}
+          restore-keys: tf-plugins-${{ runner.os }}-${{ env.TERRAFORM_VERSION }}-
+      - name: init -backend=false + validate every root
+        env:
+          SKIP_FMT: "1"
+        run: scripts/ci-validate.sh
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.tf-plugin-cache
+      TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Create the provider cache directory
+        run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: tf-plugins-${{ runner.os }}-${{ env.TERRAFORM_VERSION }}-${{ hashFiles('**/.terraform.lock.hcl', '**/versions.tf', 'deployments/*/terraform/providers.tf') }}
+          restore-keys: tf-plugins-${{ runner.os }}-${{ env.TERRAFORM_VERSION }}-
+      - name: terraform test (mock-provider test files)
+        run: |
+          # Only files that declare mock_provider run here: they plan against mocks and need no
+          # emulator or cloud account. Fails if none are found, so a rename cannot silently skip them.
+          files="$(grep -l '^mock_provider' modules/*/*/tests/*.tftest.hcl || true)"
+          [ -n "$files" ] || { echo "::error::no mock-provider module tests found"; exit 1; }
+          fail=0
+          for f in $files; do
+            dir="${f%/tests/*}"
+            echo "::group::$f"
+            if (cd "$dir" && terraform init -backend=false -input=false -no-color >/dev/null \
+                  && terraform test -no-color -filter="tests/$(basename "$f")"); then
+              echo "ok       $f"
+            else
+              echo "::error::terraform test failed: $f"; fail=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$fail"
+
+  policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install Checkov ${{ env.CHECKOV_VERSION }}
+        run: pip install --disable-pip-version-check "checkov==${CHECKOV_VERSION}"
+      - name: Install Conftest ${{ env.CONFTEST_VERSION }}
+        run: |
+          curl -sSfL -o /tmp/conftest.tgz \
+            "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
+          echo "${CONFTEST_SHA256}  /tmp/conftest.tgz" | sha256sum -c -
+          tar -xzf /tmp/conftest.tgz -C /tmp conftest
+          sudo install /tmp/conftest /usr/local/bin/conftest
+          conftest --version
+      - uses: terraform-linters/setup-tflint@90f302c255ef959cbfb4bd10581afecdb7ece3e6 # v4.1.1
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+      - name: conftest, checkov and tflint, as the pipeline gates run them
+        env:
+          GITHUB_TOKEN: ${{ github.token }}   # TFLint downloads its pinned AWS ruleset from GitHub
+          ENVIRONMENT: dev                    # risk-register environment of the generated roots
+        run: scripts/ci-policy.sh

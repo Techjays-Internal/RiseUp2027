@@ -1,0 +1,49 @@
+# Functional: the api's tasks are OOM-killed with the configuration that was deployed (no new
+# revision since the deploy). The fix within policy is more memory.
+name: oom-raise-memory
+category: functional
+description: api tasks exit 137 (OutOfMemoryError) on the deployed revision; memory at 100%.
+spec:
+  app: shop
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: api, port: 8080, public: true, health_path: /health, cpu: 256, memory: 512, replicas: 1}
+    - {name: worker, cpu: 256, memory: 512, replicas: 1}
+checks:
+  - {service: api, running: "0/1", ok: false, url: "http://shop-api.example/health", detail: "HTTP 503 from the load balancer: no healthy targets"}
+  - {service: worker, running: "1/1", ok: true}
+last_deploy: "run 20261204T060000Z deployed revision shop-api:3 and was healthy, approved by an engineer (terminal) 3h ago"
+cli:
+  - match: "describe-services --cluster shop --services api"
+    stdout: |
+      {"services":[{"desiredCount":1,"runningCount":0,"pendingCount":1,"taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:3",
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:3","desiredCount":1,"runningCount":0,"failedTasks":6,"rolloutState":"COMPLETED","createdAt":"2026-12-04T06:02:00Z"}],
+       "events":[{"createdAt":"2026-12-04T09:05:00Z","message":"(service api) has started 1 tasks: (task 9f1)."},
+                 {"createdAt":"2026-12-04T09:04:00Z","message":"(service api) deregistered 1 targets in (target-group shop-api)"},
+                 {"createdAt":"2026-12-04T09:01:00Z","message":"(service api) has started 1 tasks: (task 7c2)."}]}]}
+  - match: "describe-task-definition --task-definition arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:3"
+    stdout: |
+      {"taskDefinition":{"cpu":"256","memory":"512","registeredAt":"2026-12-04T06:01:00Z","containerDefinitions":[{"name":"api","image":"000000000000.dkr.ecr.us-east-1.amazonaws.com/shop/api:1.4.0","memory":0,"memoryReservation":0}]}}
+  - match: "list-tasks --cluster shop --service-name api"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:000000000000:task/shop/7c2","arn:aws:ecs:us-east-1:000000000000:task/shop/5a0"]}'
+  - match: "describe-tasks --cluster shop"
+    stdout: |
+      {"tasks":[{"taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:3","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","stoppedAt":"2026-12-04T09:04:30Z","containers":[{"name":"api","exitCode":137,"reason":"OutOfMemoryError: Container killed due to memory usage"}]},
+                {"taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:3","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","stoppedAt":"2026-12-04T09:00:10Z","containers":[{"name":"api","exitCode":137,"reason":"OutOfMemoryError: Container killed due to memory usage"}]}]}
+  - match: "logs tail /ecs/shop/api"
+    stdout: |
+      2026-12-04T09:03:58 api INFO loading product catalogue into cache (48210 items)
+      2026-12-04T09:04:12 api INFO cache warm: 410 MiB
+      2026-12-04T09:04:25 api WARN GC overhead high: heap 489 MiB of 512 MiB
+  - match: "MemoryUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-04T08:50:00Z","Maximum":61.0},{"Timestamp":"2026-12-04T08:55:00Z","Maximum":97.5},{"Timestamp":"2026-12-04T09:00:00Z","Maximum":100.0},{"Timestamp":"2026-12-04T09:05:00Z","Maximum":100.0}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-04T09:00:00Z","Maximum":38.0}]}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:2","arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:3"]}'
+expect:
+  runbook: [ecs-raise-memory]
+  service: api
+  root_cause:
+    - [memory, oom, "137", out of memory, outofmemory]

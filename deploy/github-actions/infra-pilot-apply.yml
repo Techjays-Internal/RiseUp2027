@@ -1,0 +1,38 @@
+# Hosted approval: apply an infra-pilot pull request as soon as it is approved.
+#
+# Install in the DEPLOYMENTS repository (the one set in approval.github.repo) as
+# .github/workflows/infra-pilot-apply.yml. It runs on a self-hosted runner where infra-pilot,
+# its run store (.infra-pilot/runs, or shared storage) and the target cloud credentials live.
+# infra-pilot re-checks everything itself before applying: authorised approver, approval on the
+# exact head commit, no changes requested, and PLAN.lock matching the plan it holds.
+# Pull requests from forks never run here (self-hosted runner with cloud credentials): the job
+# requires the head branch to live in this repository. No step checks out or runs PR code.
+name: infra-pilot apply
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: write        # merge the pull request after a healthy deployment
+  pull-requests: write   # comment the result
+
+concurrency:
+  group: infra-pilot-${{ github.event.pull_request.head.ref }}
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    if: >-
+      github.event.review.state == 'approved' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'infra-pilot') &&
+      startsWith(github.event.pull_request.head.ref, 'infra-pilot/')
+    runs-on: [self-hosted, infra-pilot]
+    timeout-minutes: 60
+    steps:
+      - name: Apply the approved plan
+        env:
+          GH_TOKEN: ${{ secrets.INFRA_PILOT_GITHUB_TOKEN }}
+          INFRA_PILOT_CONFIG: ${{ vars.INFRA_PILOT_CONFIG }}   # path to infra-pilot.yaml on the runner
+        run: infra-pilot apply-pr ${{ github.event.pull_request.number }} --config "$INFRA_PILOT_CONFIG"

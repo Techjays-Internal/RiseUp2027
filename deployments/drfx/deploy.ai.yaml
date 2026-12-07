@@ -1,0 +1,30 @@
+# deploy.yaml: deployment specification drafted by infra-pilot and reviewed by an engineer.
+# Edit freely, then run `infra-pilot generate` to regenerate Terraform from it.
+apiVersion: infra-pilot/v1
+app: drfx
+environment: dev
+target:
+    cloud: aws
+    runtime: vm
+    region: us-east-1
+services:
+    - name: web
+      build:
+        context: .
+        generate: true
+      port: 8000
+      public: true
+      health_path: /
+      cpu: 256
+      memory: 512
+      replicas: 1
+notes:
+    - 'The ''web'' service is source-only: the repository has no Dockerfile. infra-pilot will generate one for Python >=3.12 / Django. Dependencies are installed from requirements.txt (pyproject.toml is also present).'
+    - 'Planned start command: gunicorn config.wsgi:application --bind 0.0.0.0:8000. Check that gunicorn is in requirements.txt; if it isn''t, it must be added or installed in the generated Dockerfile.'
+    - Port 8000 comes only from the Django framework default; no explicit port setting was found in the repository.
+    - 'Build assumption: the image runs ''python manage.py collectstatic --noinput'' if STATIC_ROOT is configured. Migrations (''python manage.py migrate'') are assumed to run at container start, because the SQLite file starts empty on every new instance.'
+    - 'Datastore: the app uses embedded SQLite (config/settings.py:79), so no datastore entry is created. The database file lives inside the container, and its data is lost whenever the container or VM is replaced or restarted. Moving to managed RDS PostgreSQL 16 needs an application change to DATABASES in settings.py, for example reading DATABASE_URL.'
+    - No environment variables were found (env_var_names is empty), so env and secret_env are empty. SECRET_KEY, DEBUG and ALLOWED_HOSTS appear to be set directly in settings.py. Check that ALLOWED_HOSTS accepts the load balancer hostname (${public_host}) and that no production secret is committed. Making them environment-configurable needs a code change.
+    - Health path is set to '/' because the profile shows no health endpoint. If '/' returns non-200 (for example a redirect or 404 for an API-only DRF project), change it to a known 200 endpoint.
+    - 'Sizing: VM runtime, smallest dev size (cpu 256, memory 512), 1 replica.'
+    - No queues, buckets or other resources were found in the profile, so none were added.

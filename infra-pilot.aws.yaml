@@ -1,0 +1,355 @@
+# infra-pilot settings for the REAL AWS account. Same as infra-pilot.yaml except targets.
+# infra-pilot configuration. Every environment-specific choice lives here; no code changes needed.
+
+llm:
+  # claude-code       : Claude Code CLI on the existing subscription (no API key)
+  # anthropic         : Anthropic API (set api_key_env)
+  # openai-compatible : any OpenAI-compatible endpoint, e.g. Gemini, Ollama, vLLM (set base_url, model, api_key_env)
+  # Default: the Claude Code CLI directly (`claude -p`, non-interactive, on the existing subscription, no
+  # API key). One process per call with a hard per-call timeout; transient failures (timeouts, 429/5xx,
+  # overload, dropped connections) are retried: 3 attempts in all, waiting ~10s then ~30s (llm.retries).
+  provider: claude-code
+  model: ""            # empty = claude-opus-5-5 (Opus 5.5)
+  effort: medium       # low | medium | high | xhigh | max (passed as --effort)
+  timeout: 6m          # per AI call (one CLI run); a timed-out call is retried
+  # retries: 2         # retries after a transient failure (default 2 = 3 attempts; 0 disables)
+  # Alternative: the local SubAPI gateway (~/Work/subAPI, ADR-0021) runs the same CLIs behind an
+  # OpenAI-compatible API (also Codex: model: codex). It was the default until 2026-12-11; it returned
+  # HTTP 504 "CLI request timed out" repeatedly during 1-2 h eval runs, so the agent now calls the CLI
+  # itself. Check the gateway with `subapi status`; its SUBAPI_TIMEOUT_MS must exceed timeout.
+  # provider: openai-compatible
+  # base_url: http://127.0.0.1:8787/v1
+  # model: claude-opus-5-5   # SubAPI also accepts: claude, claude/sonnet, codex
+  # Gemini example: base_url: https://generativelanguage.googleapis.com/v1beta/openai, api_key_env: GEMINI_API_KEY
+
+iac:
+  binary: terraform    # or: tofu
+  timeout: 45m         # real AWS: RDS and ElastiCache can take 10-20 minutes
+  parallelism: 30      # terraform -parallelism for plan/apply; plan retries at 8 if the AWS provider stops responding
+
+targets:
+  # Real AWS account (approved by Neville on 2026-12-03 for the live AWS tests). Used with: infra-pilot deploy <app> --aws
+  aws:
+    emulator: false
+    region: us-east-1
+    profile: infra-pilot                  # aws login --profile infra-pilot
+    # account_id and state_bucket are NOT committed: the account ID is read at run time with
+    # `aws sts get-caller-identity` (profile above), and the state bucket is INFRA_PILOT_STATE_BUCKET
+    # if set, else infra-pilot-state-<account-id>-<region code> (e.g. ...-use1). Set either here
+    # only for an installation that must pin them.
+    account_id: ""
+    state_bucket: ""
+  gcp:
+    disabled: true                        # no Google Cloud project: the AI must not choose GCP
+    emulator: false                       # keeps Docker emulators off
+    project: unused
+    region: us-central1
+    state_bucket: unused
+
+# Run history under .infra-pilot/runs/<deployment>/: how many finished runs to keep per deployment.
+# 0 keeps every run. Runs awaiting approval, the latest run and the run reused by change detection are never removed.
+runs:
+  keep: 0
+
+# Environment profiles: what differs between environments built from the SAME modules by the SAME
+# command (`infra-pilot deploy <repo> --env staging`). dev keeps deployments/<app>/; any other
+# environment deploys to deployments/<app>-<env>/ with its own state key and resource names.
+# The values are given to the AI and enforced by the main.tf guard and the plan gate "environment".
+# An entry here replaces the built-in entry of the same name. See docs/ENVIRONMENTS.md.
+environments:
+  dev:
+    description: Short-lived development environment; smallest sizes, one NAT gateway, disposable data (module defaults).
+  staging:
+    description: Production-shaped pre-production environment built from the same modules.
+    nat_gateway_per_az: true       # one NAT gateway per availability zone (dev: one shared)
+    min_replicas: 2                # every application service runs >= 2 tasks across zones (dev: 1)
+    db_multi_az: true              # RDS Multi-AZ standby (dev: single-AZ)
+    deletion_protection: true      # RDS and ALB deletion protection (destroy turns it off after approval)
+    backup_retention_days: 7       # RDS automated backups
+    log_retention_days: 365        # CloudWatch logs
+    min_cpu: 512                   # Fargate sizing floor (dev: 256 / 512)
+    min_memory: 1024
+    https_via_cdn: true            # public services behind CloudFront (HTTPS, *.cloudfront.net certificate)
+    autoscaling_min: 2             # real AWS: every application ECS service autoscales (Application Auto Scaling) ...
+    autoscaling_max: 4             # ... between at least 2 and at least 4 tasks (dev: fixed 1 task)
+    db_storage_autoscaling: true   # RDS storage autoscaling (max_allocated_storage > allocated_storage)
+
+gates:
+  checkov: true
+  trivy: true
+  tflint: true
+  gitleaks: true
+  conftest: true
+  infracost: optional  # runs only when INFRACOST_API_KEY is set
+  trivy_block_severities: [CRITICAL, HIGH]
+
+# Risk-acceptance register. A finding listed here is reported but does not block the apply.
+# Every entry needs ids, environments and a reason. Optional scopes narrow an entry further:
+#   apps      : only these deploy.yaml apps (a run of any other app still blocks)
+#   resources : only findings whose resource address matches one of these globs ("*" = any characters)
+#   owner     : the person accountable for the exception; approved: approval date (YYYY-MM-DD)
+#   expires   : last day the entry applies (YYYY-MM-DD, needs an owner); after it the finding blocks
+#               again and the gate report names the expired entry
+# Entries for development exceptions name an owner and expire; plan-time false positives do not expire.
+accepted_risks:
+  - ids: [CKV_AWS_378, CKV_AWS_103, CKV2_AWS_20, CKV2_AWS_28, CKV2_AWS_57, CKV2_AWS_5]
+    environments: [dev]
+    owner: Neville
+    approved: "2026-12-06"
+    expires: "2026-12-31"
+    reason: >-
+      Short-lived dev deployments. CKV_AWS_378, CKV_AWS_103, CKV2_AWS_20: dev load balancers use plain
+      HTTP (no domain or certificate in the sandbox). CKV2_AWS_28: no WAF in dev. CKV2_AWS_57: generated
+      secrets are not rotated in dev (destroyed the same day). CKV2_AWS_5: false positive (module security
+      groups are attached via module outputs). Production requirement: HTTPS with TLS 1.2+ and redirect,
+      WAF, secret rotation.
+  - ids: [CKV_AWS_144, CKV2_AWS_62, CKV2_AWS_47, CKV2_AWS_30, CKV2_GCP_13]
+    environments: [dev]
+    owner: Neville
+    approved: "2026-12-06"
+    expires: "2026-12-31"
+    reason: >-
+      Short-lived dev deployments (reported by CI's pip Checkov 3.4.11). CKV_AWS_144 and CKV2_AWS_62: dev
+      buckets have no cross-region replication or event notifications (no consumers, destroyed the same
+      day). CKV2_AWS_47: there is no WAF in dev, so no Log4j managed rule. CKV2_AWS_30 and CKV2_GCP_13: dev
+      databases do not log every query or its duration (cost and noise). Production requirement:
+      replication and notifications where the data needs them, a WAF with AWS managed rules, and database
+      query and duration logging.
+  - ids: [CKV_AWS_149, CKV_AWS_158, CKV_AWS_191, CKV_AWS_354, AWS-0017, AWS-0039, AWS-0078, AWS-0098]
+    environments: [dev, test, staging, prod]
+    owner: Neville
+    expires: "2027-06-30"   # review date: re-justify or remove
+    approved: "2026-12-03"
+    reason: >-
+      False positive. Customer-managed key checks fail on a first deployment because the key ARN is unknown
+      at plan time. Policy IP-003 enforces that every module receives the key instead (eks-cluster always
+      sets encryption_config for secrets with its required kms_key_arn).
+  - ids: [CKV_AWS_173, CKV_AWS_119, AWS-0067, CKV_AWS_116, CKV_AWS_27]
+    environments: [dev, test, staging, prod]
+    owner: Neville
+    expires: "2027-06-30"   # review date: re-justify or remove
+    approved: "2026-12-03"
+    reason: >-
+      False positives on a first deploy (approved with the Lambda and API Gateway test scope):
+      lambda-function always passes kms_key_arn for environment variables, dynamodb-table always uses the
+      app key, apigateway-http-api always sets the permission source_arn to the API's execution ARN, and
+      the DLQ ARN (CKV_AWS_116) and the SQS key (CKV_AWS_27) are always passed; all these values are unknown
+      at plan time.
+  - ids: [CKV_AWS_272, CKV_AWS_115]
+    environments: [dev]
+    owner: Neville
+    approved: "2026-12-03"
+    expires: "2026-12-31"
+    reason: >-
+      Lambda dev tests. CKV_AWS_272: code signing needs an AWS Signer profile and signed packages;
+      production must add code signing. CKV_AWS_115 (reserved concurrency): this account's Lambda limit is
+      10 in total and AWS requires 10 to stay unreserved, so no function can reserve any.
+  - ids: [CKV_AWS_174, CKV_AWS_310, CKV_AWS_374, CKV_AWS_68, AWS-0011, CKV_AWS_86]
+    environments: [dev]
+    owner: Neville
+    approved: "2026-12-03"
+    expires: "2026-12-31"
+    reason: >-
+      Short-lived dev CloudFront tests: the default *.cloudfront.net certificate cannot enforce a TLS 1.2
+      minimum (needs a custom ACM certificate), and WAF, access logs, origin failover and geo restriction
+      add cost or need decisions about real audiences. Production must add an ACM certificate
+      (TLSv1.2_2021), WAF, logging and failover.
+  - ids: [CKV_AWS_39, AWS-0040, AWS-0041]
+    environments: [dev]
+    apps: [voting-eks]
+    owner: Neville
+    approved: "2026-12-03"
+    expires: "2026-12-31"
+    reason: >-
+      EKS dev test only: Terraform and kubectl run from the engineer's laptop, so the cluster API endpoint
+      is public but restricted to that machine's IP (/32, generated by infra-pilot). Production should use
+      a private endpoint reached from inside the VPC (CI runner, VPN or bastion).
+  # Public HTTP load balancers in dev. Each app that may expose one has its own scoped entry, so one
+  # app's exception never lets another app's load balancer through.
+  - ids: [CKV_AWS_2, CKV_AWS_260, AWS-0053, CKV_AWS_91]
+    environments: [dev]
+    apps: [cs-academy-v2]
+    resources: ["*aws_lb.*", "*aws_lb_listener.*", "*aws_vpc_security_group_ingress_rule.*"]
+    owner: Neville
+    approved: "2026-12-03"
+    expires: "2026-12-31"
+    reason: >-
+      Internal-platform dev test only: no domain or certificate exists, so the public entry is an
+      internet-facing ALB on plain HTTP without access logs. The test uses dummy secrets and is destroyed
+      afterwards. Production needs HTTPS (ACM or CloudFront), access logs and an explicit exposure decision.
+  - ids: [CKV_AWS_2, AWS-0053, CKV_AWS_91]
+    environments: [dev]
+    apps: [llm-gateway-demo]
+    resources: ["*aws_lb.*", "*aws_lb_listener.*"]
+    owner: Neville
+    approved: "2026-12-08"
+    expires: "2026-12-31"
+    reason: >-
+      LLM gateway dev test (Week 2 and 3). The gateway is the single public entry: an internet-facing ALB on
+      plain HTTP without access logs (no domain or certificate in the sandbox). Compensating controls: the
+      listener accepts only the operator's CIDR (allowed_cidrs, never 0.0.0.0/0; CKV_AWS_260 is therefore
+      NOT accepted), every request needs the generated gateway master key, and the stack is destroyed
+      after the test. Production requirement: HTTPS listener (ACM certificate, TLS 1.2+) or CloudFront, a
+      WAF with AWS managed rules and rate limiting, and ALB access logs.
+  - ids: [AWS-0086, AWS-0087, AWS-0091, AWS-0093, AWS-0132]
+    environments: [dev, staging]
+    apps: [bos, irona, bos-staging, irona-staging]
+    resources: ["*aws_s3_bucket.*"]
+    owner: Neville
+    approved: "2026-12-11"
+    expires: "2027-03-31"
+    reason: >-
+      False positive (verified in code; approved by the owner on 11 Dec). Buckets from modules/aws/s3-bucket
+      always get a public access block with all four settings true (main.tf:19-25) and SSE-KMS with the given
+      customer-managed key (main.tf:45-46); Trivy's plan scan does not link the separate
+      aws_s3_bucket_public_access_block and encryption resources to the bucket. Superseded by the plan-verified
+      check in internal/gates once that ships; revisit if the module stops creating them.
+  - ids: [CKV_AWS_305]
+    environments: [dev, staging]   # dev: CI checks every committed root in dev mode (scripts/ci-policy.sh)
+    apps: [irona-staging]
+    resources: ["*aws_cloudfront_distribution.*"]
+    owner: Neville
+    approved: "2026-12-11"
+    expires: "2026-12-31"
+    reason: >-
+      Not applicable to this distribution: its only origin is the Next.js server behind the ALB, which serves
+      "/" itself; a default root object (e.g. index.html) would make CloudFront request a file the server does
+      not have. Staging is deployed publicly over HTTPS with dummy settings only and destroyed the same day
+      (engineer's decision, 11 Dec).
+  - ids: [CKV_AWS_2, AWS-0053, CKV_AWS_91]
+    environments: [dev]
+    apps: [irona]
+    resources: ["*aws_lb.*", "*aws_lb_listener.*"]
+    owner: Neville
+    approved: "2026-12-11"
+    expires: "2026-12-31"
+    reason: >-
+      Irona (Week 1 brief target) dev test on the sandbox account. The web app's single public entry is an
+      internet-facing ALB on plain HTTP without access logs (no domain or certificate in the sandbox; ALB
+      access logs cannot be delivered to the KMS-encrypted buckets the library uses). Compensating controls:
+      the listener accepts only the operator's CIDR (var.operator_cidrs, never 0.0.0.0/0; CKV_AWS_260 is
+      therefore NOT accepted), dummy settings only (no real Supabase, mail or AI keys), and the stack is
+      destroyed the same day. Production requirement: HTTPS (ACM certificate or CloudFront), WAF and access logs.
+  - ids: [CKV_AWS_2, CKV_AWS_260, AWS-0053, CKV_AWS_91]
+    environments: [dev]
+    apps: [example-voting-app, voting-eks, microservices-demo, spring-petclinic, drfx, golang-gin-realworld-example-app, hackathon-starter, static-site]
+    resources: ["*aws_lb.*", "*aws_lb_listener.*", "*aws_vpc_security_group_ingress_rule.*"]
+    owner: Neville
+    approved: "2026-12-05"
+    expires: "2026-12-31"
+    reason: >-
+      Public open-source demo apps (Week 1 full test run, synthetic data only, destroyed after each run):
+      the public web front end is an internet-facing ALB on plain HTTP open to 0.0.0.0/0 without access
+      logs, because the sandbox has no domain or certificate. Policy IP-017 still requires the load
+      balancer to front a service the spec marks public. Production needs HTTPS (ACM or CloudFront), WAF,
+      access logs and an explicit exposure decision.
+  - ids: [CKV_AWS_2, AWS-0053, CKV_AWS_91, CKV_AWS_174, CKV_AWS_310, CKV_AWS_374, CKV_AWS_68, AWS-0011, CKV_AWS_86]
+    environments: [staging]
+    owner: Neville
+    approved: "2026-12-05"
+    expires: "2026-12-31"
+    reason: >-
+      Staging only, approved with the staging environment live test. The sandbox account has no domain, so
+      there is no ACM certificate: viewers reach the app over HTTPS through CloudFront with the default
+      *.cloudfront.net certificate (which cannot pin TLS 1.2 minimum, CKV_AWS_174), and CloudFront reaches
+      the load balancer over HTTP (CKV_AWS_2). The load balancer is internet-facing (AWS-0053) but accepts
+      only CloudFront's origin-facing prefix list (alb cloudfront_only). No WAF, access logs, origin
+      failover or geo restriction yet (CKV_AWS_68, AWS-0011, CKV_AWS_86, CKV_AWS_91, CKV_AWS_310,
+      CKV_AWS_374): they need a log bucket policy and decisions about real audiences. Production
+      requirement: a domain with ACM certificates on CloudFront (TLSv1.2_2021) and an HTTPS listener on the
+      load balancer, WAF, access logs and origin failover.
+  - ids: [CKV_AWS_336, AWS-0104]
+    environments: [staging]
+    owner: Neville
+    approved: "2026-12-05"
+    expires: "2026-12-31"
+    reason: >-
+      Staging only, approved with the staging environment live test. Staging runs the same off-the-shelf
+      images as dev, which write to their root filesystem (nginx), and its tasks pull images over HTTPS
+      through the NAT gateways. Production requirement: read-only root filesystems per service (writable
+      paths as volumes) and VPC endpoints (ECR, S3, logs) or an egress proxy instead of 0.0.0.0/0:443.
+  - ids: [AWS-0178]
+    environments: [dev, test, staging, prod]
+    owner: Neville
+    expires: "2027-06-30"   # review date: re-justify or remove
+    reason: False positive. The network module creates VPC flow logs (aws_flow_log), which Trivy does not link in plan scans.
+  - ids: [CKV_AWS_157, CKV_AWS_293, AWS-0177]
+    environments: [dev, test]
+    owner: Neville
+    expires: "2027-03-31"   # review date: re-justify or remove
+    reason: Multi-AZ and deletion protection are production controls; development databases are disposable.
+  - ids: [CKV_AWS_336]
+    environments: [dev, test]
+    owner: Neville
+    expires: "2027-03-31"   # review date: re-justify or remove
+    reason: Most off-the-shelf images write to their root filesystem; read-only roots are enabled per service in production.
+  - ids: [AWS-0104]
+    environments: [dev, test]
+    owner: Neville
+    expires: "2027-03-31"   # review date: re-justify or remove
+    reason: >-
+      Outbound HTTPS (443) to the internet is needed to pull images and call external APIs.
+      Production should use VPC endpoints and an egress proxy.
+  - ids: [CKV_AWS_30, CKV_AWS_31, AWS-0051]
+    environments: [dev, test]
+    owner: Neville
+    expires: "2027-03-31"   # review date: re-justify or remove
+    reason: >-
+      In-transit encryption is disabled only for caches whose clients cannot use TLS (redis://).
+      The cache module enables TLS by default.
+
+# Self-remediation: when gates block, the agent may revise its own Terraform (main.tf only) this many
+# times before stopping. It can never change this file, the policies, the modules or accepted risks,
+# and it never applies anything: every remediated plan still needs human approval. 0 disables it.
+remediation:
+  max_attempts: 2
+
+# Where generated Terraform may come from (in order of preference):
+#   Tier 1: internal module library (modules/)
+#   Tier 2: public registry modules from these namespaces, always pinned to an exact version;
+#           the agent reads the live interface of that version from the Terraform Registry
+#   Tier 3: raw provider resources in custom.tf, named custom_*, grounded in the live provider schema
+# All tiers pass the same gates; Tier 3 resources are flagged in the review for extra scrutiny.
+sources:
+  registry_allowlist: [terraform-aws-modules/, terraform-google-modules/]
+  custom_resources: true
+
+# Experience memory: the agent records what happened in each run (repairs, remediations, diagnoses,
+# outcomes, and engineers' corrections to deploy.yaml), distils them into lessons, and feeds verified
+# lessons back into its prompts. Lessons are guidance only; they never override the guard, policies,
+# gates or the human approval.
+memory:
+  url: ""              # "" = file://.infra-pilot/memory (local); postgres://... = shared/hosted
+                       # (or set INFRA_PILOT_MEMORY_URL to keep credentials out of this file)
+  distill: true        # one AI call per run, only when the run produced new events
+  model: ""            # optional cheaper model for distillation, e.g. claude-haiku-5-5
+  promote_after: 2     # successful runs needed before a candidate lesson is used
+  max_prompt_chars: 4000
+
+# Approval: who says "yes" to a plan.
+#   terminal : the engineer types yes in an interactive terminal (default; local use)
+#   pr       : the agent opens a pull request in a deployments repository on GitHub; approving the
+#              PR (an authorised reviewer, on the exact commit) triggers the apply, then the agent
+#              comments the result and merges the PR when the deployment is healthy.
+approval:
+  mode: terminal
+  # Delegated approval (owner: Neville). Empty by default: every real-cloud plan needs a human approval.
+  # For a specific live test the engineer adds one app here (and sets INFRA_PILOT_DELEGATED_APPROVAL),
+  # and removes it again after the destroy. Past grants, all used and revoked:
+  #   2026-12-03  internal platform test; Lambda/API Gateway, EKS and CloudFront test apps
+  #   2026-12-05  Week 1 full test run (6 public apps) and the staging live test
+  #   2026-12-06  llm-gateway-demo Week 3 incident drill
+  #   2026-12-08  llm-gateway-demo Week 2 live runs (records: docs/approvals/)
+  #   revoked 2026-12-08: no standing delegation remains.
+  delegated_real_cloud_apps: []
+  github:
+    repo: ""                     # <owner>/<name> of the deployments repository
+    base_branch: main
+    workdir: .infra-pilot/gitops # the agent's clone of the deployments repository
+    approvers: []                # GitHub logins and/or org/team slugs
+    required_approvals: 1
+    allow_comment_approval: false # solo sandbox only: an "/approve" comment from an approver counts
+    exclude_apps: [cs-academy-v2] # internal repositories: never pushed to GitHub
+    token_env: ""                # optional bot token variable (used as GH_TOKEN)
+  poll_interval: 30s
+  wait_timeout: 24h

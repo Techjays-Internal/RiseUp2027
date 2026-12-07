@@ -1,0 +1,28 @@
+{
+  "cloud": "aws",
+  "runtime": "serverless-container",
+  "reason": "Only AWS options are available here. The app is 10 stateless gRPC/HTTP microservices plus a load generator, with one HTTP frontend (health path /_healthz) and a Redis cart store. ECS Fargate handles this without extra parts: each service is an ECS service reached at \u003cservice\u003e.\u003capp\u003e.local, the frontend sits behind the internet-facing ALB, and redis-cart becomes a managed ElastiCache cache.t4g.micro. The Postgres signal is only a go.mod dependency, and the shoppingassistantservice needs GCP-only AlloyDB and a Google API key, so I'd leave out that optional component and the debug Dockerfile rather than provision RDS. Using approximate public list prices, Fargate comes to about $175/month, EKS about $200/month (mostly the $73 control-plane fee), and a single EC2 VM about $120/month. I'm not recommending the VM because there's no compose file: someone would have to hand-build orchestration and health checks on one host. I found no instructions in the repository content.",
+  "estimates": [
+    {
+      "option": "aws:serverless-container (ECS Fargate + ElastiCache + ALB)",
+      "monthly_usd": 175,
+      "assumptions": "Approximate public list prices for us-east-1; check with Infracost. 10 services at 0.25 vCPU/0.5 GB (about $8.90 each, always on) plus adservice (Java) at 0.5 vCPU/1 GB (about $17.80): about $107. ALB about $22 (including light LCU usage), one NAT gateway about $33 plus data, ElastiCache cache.t4g.micro about $12. Fargate ARM64 pricing is about 20% lower, so the real cost may come in under this. No RDS, no shopping assistant, no debug image."
+    },
+    {
+      "option": "aws:kubernetes (EKS + managed node group + ElastiCache + ALB)",
+      "monthly_usd": 200,
+      "assumptions": "EKS control plane $0.10/h is about $73. Two t4g.medium nodes are about $49. NAT about $33, ALB about $22, ElastiCache about $12 (or about $0 if Redis runs in-cluster). The existing Kubernetes manifests could be reused, but the cluster fee makes this more expensive for a dev environment."
+    },
+    {
+      "option": "aws:vm (single EC2 t4g.large with Docker)",
+      "monthly_usd": 120,
+      "assumptions": "t4g.large about $49 plus a 30 GB gp3 volume about $2.40, ALB about $22, NAT about $33, Redis as a local container (or about $12 more for ElastiCache). This is the cheapest option, but it runs everything on one host and needs a hand-written compose/systemd setup, since the repo has none. Per-service health checks and recovery are weaker."
+    }
+  ],
+  "alternatives": [
+    "aws:kubernetes (EKS): reuses the existing kubernetes-manifests/Helm chart directly; about $25+/month more, mostly from the control-plane fee",
+    "aws:vm (one EC2 host running Docker): cheapest at about $120/month, but runs on a single host and needs hand-built orchestration and health checks",
+    "Leave out loadgenerator to save about $9/month (the repo already has a kustomize component that removes it)",
+    "Add shoppingassistantservice only if it's moved off AlloyDB/Google APIs, for example to RDS PostgreSQL 16 with pgvector on db.t4g.micro (about $12/month) and Bedrock"
+  ]
+}

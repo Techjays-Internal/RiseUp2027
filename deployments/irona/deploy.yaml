@@ -1,0 +1,46 @@
+# deploy.yaml: deployment specification drafted by infra-pilot and reviewed by an engineer.
+# Edit freely, then run `infra-pilot generate` to regenerate Terraform from it.
+apiVersion: infra-pilot/v1
+app: irona
+environment: dev
+target:
+    cloud: aws
+    runtime: serverless-container
+    region: us-east-1
+services:
+    - name: web
+      build:
+        context: .
+        generate: true
+      port: 3020
+      public: true
+      health_path: /.well-known/oauth-protected-resource
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      env:
+        - name: APP_URL
+          value: ${public_url}
+        - name: NEXT_PUBLIC_APP_URL
+          value: ${public_url}
+      secret_env:
+        - name: DATA_KEK
+          value: secret:data-kek
+secrets:
+    - name: data-kek
+      length: 64
+notes:
+    - 'Single service ''web'': Next.js app (JavaScript) with no Dockerfile in the repo. infra-pilot will generate a Dockerfile: npm ci, then `next build`, then start with the package.json start command `next start -p 3020`.'
+    - 'Port: the profile lists 3000 (the Next.js framework default), but the start command explicitly passes `-p 3020`. So the container port is set to 3020. If the generated Dockerfile uses a different start command, set the port to match it.'
+    - 'Sizing: cpu 512 / memory 1024, the minimum for a Node.js/Next.js runtime. replicas 1 (dev).'
+    - Health check uses '/' because the profile shows no health endpoint. If '/' redirects to a login page (Supabase auth in src/proxy.ts), the ALB health check may need to accept 3xx responses or use a dedicated route.
+    - Current platform is Vercel + Supabase + Trigger.dev. Supabase (Postgres + auth) is kept as an external hosted service, so there is no datastore entry. The profile shows no direct DB connection string, only the Supabase API. Moving to RDS would need application changes.
+    - 'REQUIRED, NOT CONFIGURED (external values the engineer must supply): NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY and SUPABASE_JWT_SECRET come from the Supabase project and cannot be generated. Store the last two as secrets. The NEXT_PUBLIC_* values are inlined at `next build` time, so they must also be passed as build args (or set in the build environment) for the client bundle. No build args were added because the values are unknown.'
+    - NEXT_PUBLIC_APP_URL is also inlined at build time. It is set at runtime to ${public_url} (the ALB URL), but client-side code will only see it if it is also supplied at build time. APP_URL is set to ${public_url}.
+    - DATA_KEK (data encryption key, src/trigger/encrypt-backfill.ts) is a generated 64-character secret. Check the format the code expects (for example 32-byte hex or base64). If this environment must read data encrypted elsewhere, replace it with the existing key.
+    - Trigger.dev tasks (trigger.config.ts, src/trigger/*) run on Trigger.dev's platform, not in this deployment. Background jobs need a separate Trigger.dev deploy and the matching TRIGGER_* credentials, which the profile does not list.
+    - vercel.json may define cron jobs or rewrites, and these are not carried over to ECS. Review it and recreate any crons, for example as scheduled tasks.
+    - 'Optional integrations, not configured (secrets/values to add if needed): BOS_URL, BOS_SERVICE_KEY and BOS_HOURLY_CAP (external decide service); LOOPMESSAGE_AUTH_KEY, LOOPMESSAGE_SECRET_KEY, LOOPMESSAGE_SENDER and LOOPMESSAGE_WEBHOOK_SECRET (iMessage channel); GCHAT_PROJECT_NUMBER, GCHAT_SA_EMAIL and GCHAT_SA_KEY (Google Chat); PIPEDREAM_ENVIRONMENT (Pipedream client); MCP_ALLOWED_EMAILS (MCP access allow-list).'
+    - 'Unknown feature flags left unset (app defaults apply): JEV_ENABLED (src/lib/classify/jev.ts) and STEP_APPROVE (src/lib/plays/step-flag.ts).'
+    - 'Excluded as test/script-only variables: CI, LIVE_TESTS, PLAYWRIGHT_BASE_URL (test config); OUT, URL, REVIEW_URL, OPENAI_API_KEY, TYPESAFE_API_KEY, PIPEDREAM_CLIENT_ID, PIPEDREAM_CLIENT_SECRET and PIPEDREAM_PROJECT_ID (only referenced in scripts/). ANTHROPIC_API_KEY appears only in .env.example. Add it as a secret if the runtime code uses it.'
+    - No queues, buckets or other resources were inferred from the profile.

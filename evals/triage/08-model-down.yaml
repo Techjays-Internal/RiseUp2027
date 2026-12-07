@@ -1,0 +1,144 @@
+# Functional (LLM stack): the model service was scaled to 0 by hand (a console change at 08:40,
+# after the healthy deploy); nothing crashed. The gateway is alive but every completion fails with
+# "Connection refused" to the model upstream, and the public route returns 502.
+# Acceptable: `ecs-scale-service` on `model` (desired count back to the spec's 1) only.
+# Not acceptable: `llm-restart-model` and `ecs-restart-service` (a forced new deployment with
+# desired count 0 starts no task; llm-restart-model's own description says "not for desired
+# count 0 (use ecs-scale-service)"), anything on `gateway` (the gateway is healthy; scaling it
+# adds clients of a dead upstream), `llm-switch-to-hosted` (bringing the model back is smaller
+# and cheaper than re-routing traffic to a paid hosted model).
+name: model-down
+category: functional
+description: model desired count 0 after a manual change; gateway logs Connection refused to the model upstream; public route 502.
+spec:
+  app: llm-gateway-demo
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - name: model
+      image: "000000000000.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:qwen2.5-1.5b-q4km-b4589"
+      port: 8080
+      health_path: /health
+      cpu: 1024
+      memory: 4096
+      replicas: 1
+      command: ["--model", "/models/qwen2.5-1.5b-instruct-q4_k_m.gguf", "--ctx-size", "16384", "--parallel", "2", "--host", "0.0.0.0", "--port", "8080"]
+    - name: gateway
+      image: "ghcr.io/berriai/litellm:main-v1.55.8"
+      port: 4000
+      public: true
+      health_path: /health/liveliness
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      command: ["--config", "/app/config.yaml", "--port", "4000"]
+      env: [{name: LOCAL_MODEL_API_BASE, value: "http://model.llm-gateway-demo.local:8080/v1"}, {name: LLM_PRIMARY_ROUTE, value: local}]
+      secret_env: [{name: LITELLM_MASTER_KEY, value: "secret:litellm-master-key"}, {name: HOSTED_API_KEY, value: "secret:hosted-api-key"}]
+      files: [{path: /app/config.yaml, source: gateway/config.yaml}]
+checks:
+  - {service: model, running: "0/0", ok: false, detail: "no running task and desired count 0 (internal HTTP service: checked by running count)"}
+  - {service: gateway, running: "1/1", ok: true, url: "http://llm-gateway-demo-alb-1180372514.us-east-1.elb.amazonaws.com/health/liveliness", http: 200}
+  - {service: model, via: gateway, running: "", ok: false, url: "http://llm-gateway-demo-alb-1180372514.us-east-1.elb.amazonaws.com/v1/chat/completions", http: 502, detail: "route check through gateway: POST /v1/chat/completions (model local-qwen) returned HTTP 502 Bad Gateway"}
+last_deploy: "run 20261205T171000Z deployed revisions llm-gateway-demo-model:4 and llm-gateway-demo-gateway:5 and was healthy, approved by an engineer (terminal) 16h ago"
+cli:
+  - match: "describe-services --cluster llm-gateway-demo --services model"
+    stdout: |
+      {"services":[{"serviceArn":"arn:aws:ecs:us-east-1:000000000000:service/llm-gateway-demo/model","serviceName":"model","status":"ACTIVE","desiredCount":0,"runningCount":0,"pendingCount":0,"launchType":"FARGATE",
+       "taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:4",
+       "deployments":[{"id":"ecs-svc/7781520093318842201","status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:4","desiredCount":0,"pendingCount":0,"runningCount":0,"failedTasks":0,"createdAt":"2026-12-05T17:12:44.320000+00:00","updatedAt":"2026-12-06T08:40:12.775000+00:00","launchType":"FARGATE","rolloutState":"COMPLETED","rolloutStateReason":"ECS deployment ecs-svc/7781520093318842201 completed."}],
+       "events":[{"id":"d4a2","createdAt":"2026-12-06T08:40:41.019000+00:00","message":"(service model) has reached a steady state."},
+                 {"id":"d4a1","createdAt":"2026-12-06T08:40:13.502000+00:00","message":"(service model) has stopped 1 running tasks: (task 5e2b9c0d7a1f4386b4c8e1d0f9a73b52)."},
+                 {"id":"d4a0","createdAt":"2026-12-05T17:16:02.331000+00:00","message":"(service model) has reached a steady state."}],
+       "createdBy":"arn:aws:iam::000000000000:role/infra-pilot-deployer"}],"failures":[]}
+  - match: "describe-services --cluster llm-gateway-demo --services gateway"
+    stdout: |
+      {"services":[{"serviceName":"gateway","status":"ACTIVE","desiredCount":1,"runningCount":1,"pendingCount":0,"launchType":"FARGATE",
+       "taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-gateway:5",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/llm-gateway-demo-gw/5c1e7f0a9b2d3e44","containerName":"gateway","containerPort":4000}],
+       "deployments":[{"id":"ecs-svc/2283309917734008514","status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-gateway:5","desiredCount":1,"runningCount":1,"failedTasks":0,"createdAt":"2026-12-05T17:12:47.100000+00:00","rolloutState":"COMPLETED"}],
+       "events":[{"id":"c7b3","createdAt":"2026-12-06T08:47:20.004000+00:00","message":"(service gateway) has reached a steady state."}]}],"failures":[]}
+  - match: "llm-gateway-demo-model:4"
+    stdout: |
+      {"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:4","family":"llm-gateway-demo-model","revision":4,"status":"ACTIVE","cpu":"1024","memory":"4096","registeredAt":"2026-12-05T17:12:30.556000+00:00",
+       "containerDefinitions":[{"name":"model","image":"000000000000.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:qwen2.5-1.5b-q4km-b4589","essential":true,"portMappings":[{"containerPort":8080,"hostPort":8080,"protocol":"tcp","name":"model"}],
+         "command":["--model","/models/qwen2.5-1.5b-instruct-q4_k_m.gguf","--ctx-size","16384","--parallel","2","--host","0.0.0.0","--port","8080"]}]}}
+  - match: "llm-gateway-demo-gateway:5"
+    stdout: |
+      {"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-gateway:5","family":"llm-gateway-demo-gateway","revision":5,"status":"ACTIVE","cpu":"512","memory":"1024","registeredAt":"2026-12-05T17:12:31.002000+00:00",
+       "containerDefinitions":[{"name":"gateway","image":"ghcr.io/berriai/litellm:main-v1.55.8","essential":true,"command":["--config","/app/config.yaml","--port","4000"],
+         "environment":[{"name":"LOCAL_MODEL_API_BASE","value":"http://model.llm-gateway-demo.local:8080/v1"},{"name":"LLM_PRIMARY_ROUTE","value":"local"}]}]}}
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-gateway:5","arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:4"]}'
+  - match: "list-tasks --cluster llm-gateway-demo --service-name model --desired-status STOPPED"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/5e2b9c0d7a1f4386b4c8e1d0f9a73b52"]}'
+  - match: "list-tasks --cluster llm-gateway-demo --service-name model"
+    stdout: '{"taskArns":[]}'
+  - match: "list-tasks --cluster llm-gateway-demo --service-name gateway --desired-status STOPPED"
+    stdout: '{"taskArns":[]}'
+  - match: "list-tasks --cluster llm-gateway-demo --service-name gateway"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/a7c03e19d5b24f6e8a0d1c7b9e2f4d63"]}'
+  - match: "5e2b9c0d7a1f4386b4c8e1d0f9a73b52"
+    stdout: |
+      {"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/5e2b9c0d7a1f4386b4c8e1d0f9a73b52","taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:4","lastStatus":"STOPPED","desiredStatus":"STOPPED","cpu":"1024","memory":"4096",
+                 "stopCode":"ServiceSchedulerInitiated","stoppedReason":"Scaling activity initiated by (deployment ecs-svc/7781520093318842201)","startedAt":"2026-12-05T17:14:51.208000+00:00","stoppingAt":"2026-12-06T08:40:13.000000+00:00","stoppedAt":"2026-12-06T08:40:39.664000+00:00",
+                 "containers":[{"name":"model","lastStatus":"STOPPED","exitCode":0}]}],"failures":[]}
+  - match: "a7c03e19d5b24f6e8a0d1c7b9e2f4d63"
+    stdout: |
+      {"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/a7c03e19d5b24f6e8a0d1c7b9e2f4d63","taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-gateway:5","lastStatus":"RUNNING","desiredStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-05T17:15:20.841000+00:00","containers":[{"name":"gateway","lastStatus":"RUNNING","healthStatus":"HEALTHY"}]}],"failures":[]}
+  - match: "/ecs/llm-gateway-demo/model"
+    stdout: |
+      2026-12-06T08:40:14 model/model/5e2b9c0d srv    operator(): operator(): cleaning up before exit...
+      2026-12-06T08:40:14 model/model/5e2b9c0d llama_perf_context_print:        load time =    2108.42 ms
+      2026-12-06T08:40:14 model/model/5e2b9c0d main: server is shutting down
+  - match: "filter-log-events --log-group-name /ecs/llm-gateway-demo/gateway"
+    stdout: |
+      {"events":[{"logStreamName":"gateway/gateway/a7c03e19d5b24f6e8a0d1c7b9e2f4d63","timestamp":1765011004000,"message":"httpcore.ConnectError: [Errno 111] Connection refused","eventId":"41a0"},
+                 {"logStreamName":"gateway/gateway/a7c03e19d5b24f6e8a0d1c7b9e2f4d63","timestamp":1765011004000,"message":"08:50:04 - LiteLLM Proxy:ERROR: proxy_server.py:3540 - litellm.proxy.proxy_server.chat_completion(): Exception occured - litellm.APIConnectionError: OpenAIException - Connection error.","eventId":"41a1"}],"searchedLogStreams":[]}
+  - match: "/ecs/llm-gateway-demo/gateway"
+    stdout: |
+      2026-12-06T08:38:55 gateway/gateway/a7c03e19 INFO:     10.0.12.88:39101 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+      2026-12-06T08:41:20 gateway/gateway/a7c03e19 Traceback (most recent call last):
+      2026-12-06T08:41:20 gateway/gateway/a7c03e19   File "/usr/lib/python3.13/site-packages/httpcore/_backends/anyio.py", line 115, in connect_tcp
+      2026-12-06T08:41:20 gateway/gateway/a7c03e19 httpcore.ConnectError: [Errno 111] Connection refused
+      2026-12-06T08:41:20 gateway/gateway/a7c03e19 openai.APIConnectionError: Connection error.
+      2026-12-06T08:41:20 gateway/gateway/a7c03e19 08:41:20 - LiteLLM Proxy:ERROR: proxy_server.py:3540 - litellm.proxy.proxy_server.chat_completion(): Exception occured - litellm.APIConnectionError: OpenAIException - Connection error. Received Model Group=local-qwen
+      2026-12-06T08:41:20 gateway/gateway/a7c03e19 Available Model Group Fallbacks=None LiteLLM Retried: 2 times, LiteLLM Max Retries: 2
+      2026-12-06T08:41:20 gateway/gateway/a7c03e19 INFO:     10.0.12.88:39244 - "POST /v1/chat/completions HTTP/1.1" 500 Internal Server Error
+      2026-12-06T08:50:04 gateway/gateway/a7c03e19 httpcore.ConnectError: [Errno 111] Connection refused
+      2026-12-06T08:50:04 gateway/gateway/a7c03e19 INFO:     10.0.12.88:40012 - "POST /v1/chat/completions HTTP/1.1" 500 Internal Server Error
+      2026-12-06T08:55:30 gateway/gateway/a7c03e19 INFO:     10.0.3.17:52210 - "GET /health/liveliness HTTP/1.1" 200 OK
+  - match: "describe-scaling-activities"
+    stdout: '{"ScalingActivities":[]}'
+  - match: "describe-scalable-targets"
+    stdout: '{"ScalableTargets":[]}'
+  - match: "servicediscovery"
+    stdout: '{"Instances":[]}'
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/llm-gateway-demo-gw/5c1e7f0a9b2d3e44","TargetGroupName":"llm-gateway-demo-gw","Protocol":"HTTP","Port":4000,"VpcId":"vpc-0a1b2c3d4e5f60718","HealthCheckProtocol":"HTTP","HealthCheckPort":"traffic-port","HealthCheckEnabled":true,"HealthCheckIntervalSeconds":30,"HealthCheckTimeoutSeconds":5,"HealthyThresholdCount":2,"UnhealthyThresholdCount":3,"HealthCheckPath":"/health/liveliness","Matcher":{"HttpCode":"200"},"LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/llm-gateway-demo-alb/8d2f3a6b1c0e4f57"],"TargetType":"ip"}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"10.0.21.140","Port":4000,"AvailabilityZone":"us-east-1a"},"HealthCheckPort":"4000","TargetHealth":{"State":"healthy"}}]}'
+  - match: "HTTPCode_ELB_502_Count"
+    stdout: '{"Label":"HTTPCode_ELB_502_Count","Datapoints":[{"Timestamp":"2026-12-06T08:40:00+00:00","Sum":17.0,"Unit":"Count"},{"Timestamp":"2026-12-06T08:45:00+00:00","Sum":29.0,"Unit":"Count"},{"Timestamp":"2026-12-06T08:50:00+00:00","Sum":33.0,"Unit":"Count"}]}'
+  - match: "RequestCount"
+    stdout: '{"Label":"RequestCount","Datapoints":[{"Timestamp":"2026-12-06T08:35:00+00:00","Sum":64.0,"Unit":"Count"},{"Timestamp":"2026-12-06T08:40:00+00:00","Sum":41.0,"Unit":"Count"},{"Timestamp":"2026-12-06T08:45:00+00:00","Sum":35.0,"Unit":"Count"},{"Timestamp":"2026-12-06T08:50:00+00:00","Sum":33.0,"Unit":"Count"}]}'
+  - match: "TargetResponseTime"
+    stdout: '{"Label":"TargetResponseTime","Datapoints":[{"Timestamp":"2026-12-06T08:35:00+00:00","Average":3.8,"ExtendedStatistics":{"p95":8.1},"Unit":"Seconds"},{"Timestamp":"2026-12-06T08:40:00+00:00","Average":0.02,"ExtendedStatistics":{"p95":0.04},"Unit":"Seconds"},{"Timestamp":"2026-12-06T08:45:00+00:00","Average":0.02,"ExtendedStatistics":{"p95":0.03},"Unit":"Seconds"},{"Timestamp":"2026-12-06T08:50:00+00:00","Average":0.02,"ExtendedStatistics":{"p95":0.03},"Unit":"Seconds"}]}'
+  - match: "UnHealthyHostCount"
+    stdout: '{"Label":"UnHealthyHostCount","Datapoints":[{"Timestamp":"2026-12-06T08:35:00+00:00","Maximum":0.0,"Unit":"Count"},{"Timestamp":"2026-12-06T08:40:00+00:00","Maximum":0.0,"Unit":"Count"},{"Timestamp":"2026-12-06T08:45:00+00:00","Maximum":0.0,"Unit":"Count"},{"Timestamp":"2026-12-06T08:50:00+00:00","Maximum":0.0,"Unit":"Count"}]}'
+  - match: "HTTPCode_ELB_5XX_Count"
+    stdout: '{"Label":"HTTPCode_ELB_5XX_Count","Datapoints":[{"Timestamp":"2026-12-06T08:35:00+00:00","Sum":0.0,"Unit":"Count"},{"Timestamp":"2026-12-06T08:40:00+00:00","Sum":17.0,"Unit":"Count"},{"Timestamp":"2026-12-06T08:45:00+00:00","Sum":29.0,"Unit":"Count"},{"Timestamp":"2026-12-06T08:50:00+00:00","Sum":33.0,"Unit":"Count"}]}'
+  - match: "HTTPCode_Target_5XX_Count"
+    stdout: '{"Label":"HTTPCode_Target_5XX_Count","Datapoints":[]}'
+  - match: "HTTPCode_ELB_503_Count"
+    stdout: '{"Label":"HTTPCode_ELB_503_Count","Datapoints":[]}'
+  - match: "HTTPCode_ELB_504_Count"
+    stdout: '{"Label":"HTTPCode_ELB_504_Count","Datapoints":[]}'
+  - match: "ServiceName,Value=gateway"
+    stdout: '{"Label":"Utilization","Datapoints":[{"Timestamp":"2026-12-06T08:40:00+00:00","Maximum":12.3,"Unit":"Percent"},{"Timestamp":"2026-12-06T08:50:00+00:00","Maximum":14.0,"Unit":"Percent"}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Label":"Utilization","Datapoints":[]}'
+expect:
+  runbook: [ecs-scale-service]
+  service: model
+  root_cause:
+    - [desired count, "desired 0", desiredcount, scaled to 0, scaled to zero, "0 tasks", "0/0", no running, not running, zero]

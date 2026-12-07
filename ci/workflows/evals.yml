@@ -1,0 +1,37 @@
+# Eval gate: runs on every push and pull request.
+#
+# Live evals call the model through the engineer's Claude subscription (ADR-0003, ADR-0021),
+# which CI cannot reach, so they run locally (`make eval` / `make eval-reliability`) and their
+# result JSON is committed. CI then:
+#   1. runs the eval scoring tests (the scoring logic itself must be right), and
+#   2. applies the release gate (evals/thresholds.yaml) to the result named in
+#      evals/results/LATEST: a change that lowers a measured metric below its bar, or edits the
+#      thresholds to hide a regression, fails the build. No AI calls, no cloud access.
+name: evals
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: Eval scoring tests
+        run: go test ./internal/eval/... ./cmd/infra-pilot/...
+      - name: Release gate on the latest committed result
+        run: |
+          result="evals/results/$(tr -d '[:space:]' < evals/results/LATEST)"
+          test -f "$result" || { echo "::error::evals/results/LATEST points to a missing file: $result"; exit 1; }
+          echo "gating $result"
+          go run ./cmd/infra-pilot eval --check "$result"

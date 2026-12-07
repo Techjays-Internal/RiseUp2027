@@ -1,0 +1,55 @@
+# deploy.yaml: deployment specification drafted by infra-pilot and reviewed by an engineer.
+# Edit freely, then run `infra-pilot generate` to regenerate Terraform from it.
+apiVersion: infra-pilot/v1
+app: spring-petclinic
+environment: dev
+target:
+    cloud: aws
+    runtime: serverless-container
+    region: us-east-1
+services:
+    - name: petclinic
+      build:
+        context: .
+        generate: true
+      port: 8080
+      public: true
+      health_path: /readyz
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      env:
+        - name: SPRING_PROFILES_ACTIVE
+          value: postgres
+        - name: SPRING_APPLICATION_JSON
+          value: |-
+            {
+              "management.endpoint.health.probes.add-additional-paths": true
+            }
+        - name: SPRING_DATASOURCE_URL
+          value: jdbc:postgresql://${POSTGRES_HOST}:5432/petclinic
+        - name: SPRING_DATASOURCE_USERNAME
+          value: petclinic
+      secret_env:
+        - name: POSTGRES_HOST
+          value: datastore:postgres.host
+        - name: SPRING_DATASOURCE_PASSWORD
+          value: datastore:postgres.password
+datastores:
+    - name: postgres
+      engine: postgres
+      version: "16"
+      mode: managed
+      database: petclinic
+      username: petclinic
+notes:
+    - 'The petclinic service is built from the repository with a generated Dockerfile (build.generate=true, context ''.''). It is a Java/Spring Boot app with pom.xml and build.gradle. The k8s image ''dsyer/petclinic'' was not used: it has no tag or registry, so it is neither pinned nor guaranteed to be ARM64 for Graviton Fargate. Assumption: a multi-stage Maven build (./mvnw package) that runs the Spring Boot jar on port 8080. Please check the generated Dockerfile.'
+    - 'Port 8080 and health path /readyz come from k8s/petclinic.yml. /readyz is enabled by the SPRING_APPLICATION_JSON setting ''management.endpoint.health.probes.add-additional-paths: true'', which is carried over unchanged.'
+    - 'Sizing: cpu 512 / memory 1024, the minimum for a JVM service under the rules. Raise memory to 2048 if the JVM is OOM-killed or starts slowly.'
+    - 'Database: SPRING_PROFILES_ACTIVE=postgres (from the k8s manifest) means the app uses PostgreSQL. It runs as one managed RDS PostgreSQL 16 instance (db.t4g.micro). The profile asks for postgres:19.0, but the target supports only 16, so the major version is downgraded. Please check compatibility. Database and username ''petclinic'' come from the compose POSTGRES_DB/POSTGRES_USER.'
+    - The 'postgres' (compose) and 'demo-db' (k8s) entries are the same PostgreSQL database and are merged into one managed datastore named 'postgres'.
+    - The MySQL datastore (compose 'mysql', image mysql:26.10) is excluded. It is only an alternative profile, and the active profile is postgres. MYSQL_* variables are not used.
+    - 'Database wiring: in k8s, the app gets its DB settings through Spring Cloud Bindings (SERVICE_BINDING_ROOT=/bindings). No bindings directory exists on ECS, so SERVICE_BINDING_ROOT is left out. Instead, the standard Spring Boot overrides are set: SPRING_DATASOURCE_URL/USERNAME/PASSWORD. SPRING_DATASOURCE_URL uses the Spring placeholder ${POSTGRES_HOST}, which Spring resolves at runtime from the POSTGRES_HOST secret env (the RDS host). Check that infra-pilot passes this ''${POSTGRES_HOST}'' string through literally and does not treat it as a template placeholder. If it does not, set SPRING_DATASOURCE_URL directly to the JDBC URL of the RDS endpoint.'
+    - 'Assumption: the app creates or seeds its schema on startup under the postgres profile, as it does in the compose/k8s setup. If it does not, the petclinic schema must be loaded into RDS by hand.'
+    - No ingress or reverse proxy exists. The ALB routes straight to petclinic. Run post-deploy health checks against the ALB DNS name (/readyz) after 'aws ecs wait services-stable'.
+    - 'No queues, buckets, tables or other resources were found in the profile. No generated secrets are needed: the DB password comes from the managed datastore.'
