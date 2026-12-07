@@ -1,0 +1,50 @@
+# Hyperparameters for finetuning/train.py and finetuning/evaluate.py.
+# Explained (not just listed) in DECISIONS.md under "LoRA hyperparameters".
+
+base_model: Qwen/Qwen2.5-0.5B-Instruct
+model_version: v0.1
+
+# Task: classify a financial sentence's sentiment as the single word
+# negative / neutral / positive. We frame it as instruction-following
+# (prompt -> one-word answer) rather than a classifier head, because that's
+# how it has to be called through the gateway as a chat model.
+prompt_template: |
+  Classify the sentiment of this financial statement as exactly one word:
+  negative, neutral, or positive.
+
+  Statement: {sentence}
+  Sentiment:
+
+# --- Training data size (CPU + same-day deadline trade-off) ---
+# Full cleaned train split is ~1,916 examples; we cap it so a CPU LoRA run
+# finishes in minutes, not hours. This is a stated limitation of the test,
+# not a hidden one -- see WRITEUP.md and DECISIONS.md.
+max_train_examples: 400
+seed: 13
+
+# --- LoRA / training hyperparameters ---
+lora:
+  r: 8
+  alpha: 16
+  dropout: 0.05
+  target_modules: ["q_proj", "v_proj"]  # attention projections only -- small, fast, standard starting point
+
+training:
+  num_train_epochs: 2
+  per_device_train_batch_size: 4
+  gradient_accumulation_steps: 2
+  learning_rate: 0.0002
+  max_seq_length: 96
+  logging_steps: 10
+  warmup_ratio: 0.03
+
+# --- Evaluation sample size (same CPU time trade-off, applies to all three
+# models we compare: base, fine-tuned, hosted) ---
+# Measured on this laptop: the fine-tuned model (FastAPI + transformers,
+# fp32, no GPU, Colima VM capped at 2 vCPU) answers in ~10-11s p50, vs
+# Ollama's ~0.18s p50 for the base model (quantized, optimized runtime) --
+# see DECISIONS.md / WRITEUP.md. At that rate, 120 examples would take
+# ~20+ minutes for the fine-tuned model alone, so this is capped at 40 to
+# fit a same-day deadline. Stated explicitly as a test-size limitation, not
+# hidden -- see WRITEUP.md "limits of the test".
+max_eval_examples: 40

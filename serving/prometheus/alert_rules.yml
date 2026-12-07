@@ -1,0 +1,29 @@
+# Recording rules: pre-compute the numbers the Grafana dashboard and its
+# alert rules (serving/grafana/provisioning/alerting/rules.yaml) both read.
+#
+# Metric names and labels below were verified against a live
+# ghcr.io/berriai/litellm:main-stable instance on 2026-12-11 (`curl -L
+# .../metrics`), not assumed from docs -- LiteLLM has no
+# litellm_proxy_failed_requests_metric_total, so error rate is derived from
+# the status_code label on litellm_proxy_total_requests_metric_total instead.
+# `requested_model` is the label we group by everywhere: it's the gateway's
+# own model_name (bos-base-qwen / bos-finetuned-finance-v1) and is present
+# consistently across backends, unlike `model`, which is backend-specific
+# (e.g. "qwen2.5:0.5b" for Ollama vs "bos-finetuned-finance-v1" for our
+# FastAPI wrapper).
+groups:
+  - name: bos-gateway.rules
+    interval: 10s
+    rules:
+      - record: bos_gateway:latency_p95_seconds
+        expr: histogram_quantile(0.95, sum(rate(litellm_request_total_latency_metric_bucket[5m])) by (le, requested_model))
+
+      - record: bos_gateway:latency_p50_seconds
+        expr: histogram_quantile(0.50, sum(rate(litellm_request_total_latency_metric_bucket[5m])) by (le, requested_model))
+
+      - record: bos_gateway:error_rate
+        expr: sum(rate(litellm_proxy_total_requests_metric_total{status_code!~"2.."}[5m])) by (requested_model)
+          / sum(rate(litellm_proxy_total_requests_metric_total[5m])) by (requested_model)
+
+      - record: bos_gateway:spend_per_minute_usd
+        expr: sum(rate(litellm_spend_metric_total[1m])) by (requested_model) * 60

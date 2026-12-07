@@ -1,0 +1,41 @@
+# LiteLLM gateway config — "serving as code" for Week 2 Tuesday.
+#
+# Two models are routed behind one gateway, both reachable the same way
+# (same base URL, same auth header, same OpenAI-style request/response shape):
+#   - bos-base-qwen            -> Ollama, the untouched base model
+#   - bos-finetuned-finance-v1 -> our FastAPI wrapper around the LoRA fine-tune
+#
+# Why one gateway, two backends: this is exactly how the real Brain would ever
+# see this (see DECISIONS.md "Brain <-> gateway" entry) — it picks a model name,
+# not a backend technology.
+
+model_list:
+  - model_name: bos-base-qwen
+    litellm_params:
+      model: ollama/qwen2.5:0.5b
+      api_base: http://ollama:11434
+      rpm: 30 # requests/minute cap — Week2 Tuesday "rate limiting" requirement
+    model_info:
+      description: "Base Qwen2.5-0.5B-Instruct served unmodified via Ollama"
+
+  - model_name: bos-finetuned-finance-v1
+    litellm_params:
+      model: openai/bos-finetuned-finance-v1
+      api_base: http://finetuned-server:8000/v1
+      api_key: sk-local-finetuned-internal # internal container-to-container only, not a real secret
+      rpm: 30
+    model_info:
+      description: "Qwen2.5-0.5B-Instruct + LoRA fine-tune on Financial PhraseBank (finance sentiment)"
+
+litellm_settings:
+  drop_params: true # tolerate client params a given backend doesn't support
+  set_verbose: false
+  success_callback: ["prometheus"] # per-request metrics: Week2 Tuesday requirement
+  failure_callback: ["prometheus"] # errors show up in the same metrics stream
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  health_check_interval: 30
+  # No Postgres in this local-only setup, so we don't use LiteLLM's full
+  # per-tenant virtual-key store — see DECISIONS.md. Everyone uses the one
+  # master key; rate limiting is enforced per-model (above), not per-caller.
