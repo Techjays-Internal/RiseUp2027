@@ -1,0 +1,113 @@
+# BOS model serving on the GPU host. Only the gateway, Prometheus and Grafana publish ports, and only
+# on the host's 127.0.0.1: reach them through `make tunnel`. vLLM is reachable only from the gateway.
+#
+#   vllm      the open model (base) plus the fine-tuned LoRA adapter (ft) when one exists
+#   litellm   the gateway: virtual keys, per-key rate limits and budgets, health, spend, metrics
+#   postgres  LiteLLM's key and spend store
+#   prometheus / grafana   metrics and the cost and latency dashboard, provisioned from files
+
+name: bos-llm
+
+services:
+  vllm:
+    image: vllm/vllm-openai:${VLLM_TAG:-v0.10.1.1}
+    restart: unless-stopped
+    gpus: all
+    ipc: host
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+      BASE_MODEL: ${BASE_MODEL:-Qwen/Qwen2.5-7B-Instruct}
+      BASE_REVISION: ${BASE_REVISION:-a09a35458c702b33eeacc393d103063234e8bc28}
+      MAX_MODEL_LEN: ${MAX_MODEL_LEN:-4096}
+      GPU_MEM_UTIL: ${GPU_MEM_UTIL:-0.88}
+    volumes:
+      - /opt/w2/hf-cache:/root/.cache/huggingface
+      - /opt/w2/adapters:/adapters:ro
+    # Serve the adapter only if training has produced one; vLLM refuses a missing LoRA path.
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        args=(--model "$$BASE_MODEL" --revision "$$BASE_REVISION" --served-model-name base
+              --max-model-len "$$MAX_MODEL_LEN" --gpu-memory-utilization "$$GPU_MEM_UTIL"
+              --host 0.0.0.0 --port 8000 --disable-log-requests)
+        if [ -f /adapters/current/adapter_config.json ]; then
+          args+=(--enable-lora --max-lora-rank 16 --max-loras 1 --lora-modules ft=/adapters/current)
+        fi
+        exec python3 -m vllm.entrypoints.openai.api_server "$${args[@]}"
+    expose: ["8000"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 900s
+
+  postgres:
+    image: postgres:16.6-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: litellm
+      POSTGRES_USER: litellm
+      POSTGRES_PASSWORD: ${LITELLM_DB_PASSWORD:?run serving/up.sh}
+    volumes:
+      - litellm-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U litellm -d litellm"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  litellm:
+    image: ghcr.io/berriai/litellm:${LITELLM_TAG:-main-stable}
+    restart: unless-stopped
+    command: ["--config", "/app/config.yaml", "--port", "4000", "--num_workers", "2"]
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?run serving/up.sh}
+      DATABASE_URL: postgresql://litellm:${LITELLM_DB_PASSWORD}@postgres:5432/litellm
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      STORE_MODEL_IN_DB: "False"
+    volumes:
+      - ./litellm/config.yaml:/app/config.yaml:ro
+    ports:
+      - "127.0.0.1:4000:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4000/health/liveliness', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run serving/up.sh}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on: [prometheus]
+
+volumes:
+  litellm-db:
+  prometheus-data:
+  grafana-data:

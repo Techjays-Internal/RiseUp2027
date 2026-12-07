@@ -1,0 +1,37 @@
+# Alerts the playbook asks for: one on latency, one on spend. Thresholds are starting points and are
+# revisited on Thursday against the measured baseline (DECISIONS.md).
+groups:
+  - name: bos-llm
+    rules:
+      - alert: ModelLatencyP95High
+        expr: |
+          histogram_quantile(0.95, sum by (le, model_name) (rate(vllm:e2e_request_latency_seconds_bucket[5m]))) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "p95 end-to-end latency on {{ $labels.model_name }} above 5 s for 5 minutes"
+
+      - alert: ModelRequestsQueueing
+        expr: sum(vllm:num_requests_waiting) > 8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 8 requests waiting in vLLM for 5 minutes: capacity is short"
+
+      - alert: GatewaySpendHigh
+        expr: sum(increase(litellm_spend_metric_total[24h])) > 5
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway spend above $5 in the last 24 hours"
+
+      - alert: GatewayErrors
+        expr: sum(rate(litellm_llm_api_failed_requests_metric_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway failing more than 0.1 requests per second"

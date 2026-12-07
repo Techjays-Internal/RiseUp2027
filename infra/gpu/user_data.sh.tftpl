@@ -1,0 +1,43 @@
+#!/bin/bash
+# First boot of the GPU host (AWS Deep Learning Base AMI, Ubuntu 22.04: NVIDIA driver, Docker and
+# the NVIDIA container toolkit are already installed). Everything after this runs through SSM.
+set -euxo pipefail
+exec > >(tee -a /var/log/w2-bootstrap.log) 2>&1
+
+mkdir -p /opt/w2/code /opt/w2/adapters /opt/w2/hf-cache /opt/w2/state
+chmod 700 /opt/w2/state
+
+# Where the code bundle and results live, and which secrets prefix this host may read.
+cat > /opt/w2/host.env <<EOF
+ARTIFACT_BUCKET=${artifact_bucket}
+AWS_REGION=${region}
+AWS_DEFAULT_REGION=${region}
+SSM_PREFIX=${ssm_prefix}
+EOF
+
+# Docker Compose v2 plugin, pinned, if the AMI does not ship one.
+if ! docker compose version >/dev/null 2>&1; then
+  mkdir -p /usr/local/lib/docker/cli-plugins
+  curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose \
+    https://github.com/docker/compose/releases/download/v2.32.4/docker-compose-linux-x86_64
+  chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+fi
+
+# AWS CLI v2, if missing.
+if ! command -v aws >/dev/null 2>&1; then
+  snap install aws-cli --classic
+fi
+
+# Gateway and dashboard credentials: generated here, never in Terraform state or git.
+if [ ! -f /opt/w2/state/secrets.env ]; then
+  umask 077
+  cat > /opt/w2/state/secrets.env <<EOF
+LITELLM_MASTER_KEY=sk-$(openssl rand -hex 24)
+LITELLM_DB_PASSWORD=$(openssl rand -hex 16)
+GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 12)
+EOF
+fi
+
+systemctl enable --now docker
+nvidia-smi || true
+echo "w2 bootstrap done"

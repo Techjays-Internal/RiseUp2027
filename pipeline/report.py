@@ -1,0 +1,118 @@
+"""Turn the committed raw results into the Week 2 tables. Standard library only; runs from a fresh
+clone with no cloud account and no GPU.
+
+  python pipeline/report.py            -> results/summary.csv, results/TABLES.md
+
+Cost method (also printed in TABLES.md):
+  self-hosted  cost/request = GPU instance $/hour / requests completed per hour in that run.
+               The GPU costs the same busy or idle, so a lightly loaded run is expensive per request;
+               the load runs (higher concurrency) show the cost at the stated load.
+  hosted       cost/request = mean prompt tokens x input price + mean completion tokens x output price,
+               from results/pricing.json (dated, with source). The gateway's own per-request cost
+               header is shown beside it as a cross-check when present.
+  break-even   requests/day at which an always-on GPU host costs the same as the hosted model.
+"""
+import csv, json, pathlib, statistics, sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+RAW = ROOT / "results" / "raw"
+
+
+def pct(values, p):
+    if not values:
+        return None
+    s = sorted(values)
+    k = (len(s) - 1) * p / 100
+    lo, hi = int(k), min(int(k) + 1, len(s) - 1)
+    return s[lo] + (s[hi] - s[lo]) * (k - lo)
+
+
+def macro_f1(golds, preds, labels):
+    f1s = []
+    for lab in labels:
+        tp = sum(1 for g, p in zip(golds, preds) if g == lab and p == lab)
+        fp = sum(1 for g, p in zip(golds, preds) if g != lab and p == lab)
+        fn = sum(1 for g, p in zip(golds, preds) if g == lab and p != lab)
+        prec = tp / (tp + fp) if tp + fp else 0.0
+        rec = tp / (tp + fn) if tp + fn else 0.0
+        f1s.append(2 * prec * rec / (prec + rec) if prec + rec else 0.0)
+    return sum(f1s) / len(f1s)
+
+
+def summarise(meta, records, labels, pricing):
+    ok = [r for r in records if r.get("status") == 200]
+    lat = [r["latency_s"] for r in ok]
+    golds, preds = [r["gold"] for r in records], [r["pred"] for r in records]
+    rps = len(ok) / meta["wall_clock_s"] if meta["wall_clock_s"] else 0
+    mean_in = statistics.mean([r["prompt_tokens"] for r in ok if r.get("prompt_tokens") is not None] or [0])
+    mean_out = statistics.mean([r["completion_tokens"] for r in ok if r.get("completion_tokens") is not None] or [0])
+    hosted = meta["model"] not in ("base", "ft")
+    if hosted:
+        g = pricing["hosted"]
+        cost = mean_in * g["input_usd_per_mtok"] / 1e6 + mean_out * g["output_usd_per_mtok"] / 1e6
+    else:
+        cost = pricing["gpu"]["usd_per_hour"] / (rps * 3600) if rps else None
+    header_costs = [float(r["response_cost"]) for r in ok if r.get("response_cost") not in (None, "", "None")]
+    return {
+        "run": meta["run"], "model": meta["model"], "tag": meta["tag"], "concurrency": meta["concurrency"],
+        "rows": len(records), "ok": len(ok),
+        "accuracy": round(sum(g == p for g, p in zip(golds, preds)) / len(records), 4) if records else None,
+        "macro_f1": round(macro_f1(golds, preds, labels), 4) if records else None,
+        "invalid_rate": round(sum(p == "invalid" for p in preds) / len(records), 4) if records else None,
+        "error_rate": round(1 - len(ok) / len(records), 4) if records else None,
+        "p50_s": round(pct(lat, 50), 3) if lat else None, "p95_s": round(pct(lat, 95), 3) if lat else None,
+        "req_per_s": round(rps, 2), "mean_prompt_tokens": round(mean_in, 1), "mean_completion_tokens": round(mean_out, 1),
+        "cost_per_1k_req_usd": round(cost * 1000, 4) if cost is not None else None,
+        "gateway_cost_per_1k_req_usd": round(statistics.mean(header_costs) * 1000, 4) if header_costs else None,
+        "adapter_version": meta.get("adapter_version"), "gpu": meta.get("gpu"),
+    }
+
+
+def main(raw=RAW, out_dir=ROOT / "results"):
+    labels = json.loads((ROOT / "data" / "labels.json").read_text())
+    pricing = json.loads((ROOT / "results" / "pricing.json").read_text())
+    rows = []
+    for meta_path in sorted(pathlib.Path(raw).glob("*.meta.json")):
+        meta = json.loads(meta_path.read_text())
+        data = meta_path.with_name(meta_path.name.replace(".meta.json", ".jsonl"))
+        records = [json.loads(l) for l in data.read_text(encoding="utf-8").splitlines() if l.strip()]
+        rows.append(summarise(meta, records, labels, pricing))
+    if not rows:
+        print("no runs in", raw)
+        return []
+    cols = list(rows[0])
+    with (pathlib.Path(out_dir) / "summary.csv").open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=cols)
+        w.writeheader()
+        w.writerows(rows)
+
+    def table(sel, keys):
+        lines = ["| " + " | ".join(keys) + " |", "|" + "---|" * len(keys)]
+        lines += ["| " + " | ".join("" if r[k] is None else str(r[k]) for k in keys) + " |" for r in sel]
+        return "\n".join(lines)
+
+    quality = [r for r in rows if r["tag"] == "quality"]
+    load = [r for r in rows if r["tag"] != "quality"]
+    md = ["# Week 2 results", "", "Generated by `pipeline/report.py` from `results/raw/`. Do not edit by hand.", "",
+          "## Quality on the held-out set (banking77 test)", "",
+          table(quality, ["model", "rows", "accuracy", "macro_f1", "invalid_rate", "error_rate", "p50_s", "p95_s", "adapter_version"]),
+          "", "## Latency and cost under load", "",
+          table(load or quality, ["model", "tag", "concurrency", "rows", "req_per_s", "p50_s", "p95_s", "error_rate",
+                                  "mean_prompt_tokens", "mean_completion_tokens", "cost_per_1k_req_usd", "gateway_cost_per_1k_req_usd"]),
+          "", "## Break-even", ""]
+    hosted = [r for r in rows if r["model"] not in ("base", "ft") and r["cost_per_1k_req_usd"]]
+    if hosted:
+        per_req = statistics.mean(r["cost_per_1k_req_usd"] for r in hosted) / 1000
+        daily_gpu = pricing["gpu"]["usd_per_hour"] * 24
+        md.append(f"An always-on {pricing['gpu']['instance']} costs ${daily_gpu:.2f}/day. At ${per_req * 1000:.4f} per "
+                  f"1,000 hosted requests, self-hosting is cheaper above **{daily_gpu / per_req:,.0f} requests/day** "
+                  f"(ignoring engineering time, which favours hosted).")
+    md += ["", "## Method", "", __doc__.split("Cost method (also printed in TABLES.md):", 1)[1].strip(), "",
+           f"Prices used: `results/pricing.json` (GPU {pricing['gpu']['date']}, hosted {pricing['hosted']['date']})."]
+    (pathlib.Path(out_dir) / "TABLES.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    print(f"{len(rows)} runs -> results/summary.csv, results/TABLES.md")
+    return rows
+
+
+if __name__ == "__main__":
+    main(*(sys.argv[1:2] or []))
