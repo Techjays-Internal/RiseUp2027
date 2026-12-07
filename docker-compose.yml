@@ -1,0 +1,129 @@
+# Local services for the shop forecast agent.
+#   Qdrant  - vector store for RAG
+#   MongoDB - uploads, job status, forecasts and recommendations
+#   TimesFM - forecasting API (built from ./timesfm-service)
+#   Phoenix - agent tracing and observability (Arize Phoenix), UI at http://127.0.0.1:6006
+#
+# Start:  docker compose up -d --build
+# Stop:   docker compose down        (add -v to also delete the data volumes)
+#
+# Ports are bound to 127.0.0.1 so the services are reachable only from this machine.
+
+name: shop-forecast
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.20.3
+    container_name: shop-qdrant
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${QDRANT_HTTP_PORT:-6333}:6333"   # REST API + dashboard at /dashboard
+      - "127.0.0.1:${QDRANT_GRPC_PORT:-6334}:6334"   # gRPC
+    environment:
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:-}
+      QDRANT__TELEMETRY_DISABLED: "true"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  mongodb:
+    image: mongo:8.0.38
+    container_name: shop-mongodb
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MONGO_PORT:-27017}:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:-admin}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-change-me}
+      MONGO_INITDB_DATABASE: ${MONGO_DB:-shop_forecast}
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  timesfm:
+    build:
+      context: ./timesfm-service
+      # Build steps (uv sync) use the host's network: on hosts with systemd-resolved, Docker's
+      # default container DNS can fail, which breaks package downloads.
+      network: host
+    image: shop-forecast/timesfm:0.1.0
+    container_name: shop-timesfm
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${TIMESFM_PORT:-8001}:8001"   # POST /forecast, GET /health, docs at /docs
+    environment:
+      TIMESFM_CHECKPOINT: ${TIMESFM_CHECKPOINT:-google/timesfm-2.5-200m-pytorch}
+      TIMESFM_TORCH_THREADS: ${TIMESFM_TORCH_THREADS:-}
+    # Explicit DNS so the first start can download the checkpoint from Hugging Face
+    # (same systemd-resolved issue as the build). Override in .env if public DNS is blocked.
+    dns:
+      - ${DOCKER_DNS_PRIMARY:-1.1.1.1}
+      - ${DOCKER_DNS_SECONDARY:-8.8.8.8}
+    volumes:
+      - hf_cache:/data/hf   # checkpoint is downloaded once (~1 GB) and kept across rebuilds
+    healthcheck:
+      # Healthy only when the model is loaded (/health returns 503 while loading).
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 600s   # first start downloads the weights
+    deploy:
+      resources:
+        limits:
+          memory: 4g
+
+  # Arize Phoenix: traces of every agent run (LLM calls, tool calls, tokens, latency).
+  # UI and OTLP/HTTP trace intake share port 6006 (POST /v1/traces); 4317 is OTLP/gRPC.
+  phoenix:
+    image: arizephoenix/phoenix:version-22.3.0-nonroot
+    container_name: shop-phoenix
+    ports:
+      - "127.0.0.1:${PHOENIX_PORT:-6006}:6006"        # UI + OTLP/HTTP
+      - "127.0.0.1:${PHOENIX_GRPC_PORT:-4317}:4317"   # OTLP/gRPC
+    environment:
+      # SQLite database and exports. The image runs as the non-root user 65532; mounting the volume
+      # on its home (which it owns in the image) gives the new volume the same owner.
+      PHOENIX_WORKING_DIR: /home/nonroot
+      PHOENIX_TELEMETRY_ENABLED: "false"
+      # Login for the UI + API keys for trace intake. Secrets come from the root .env.
+      # First sign-in: admin@localhost / admin (Phoenix asks you to change it).
+      # The app sends a system API key as PHOENIX_API_KEY (nextday/.env.local).
+      PHOENIX_ENABLE_AUTH: ${PHOENIX_ENABLE_AUTH:-true}
+      PHOENIX_SECRET: ${PHOENIX_SECRET:?set PHOENIX_SECRET in .env}
+      PHOENIX_ADMIN_SECRET: ${PHOENIX_ADMIN_SECRET:?set PHOENIX_ADMIN_SECRET in .env}
+    volumes:
+      - phoenix_data:/home/nonroot
+    healthcheck:
+      # Distroless image (no shell): use its Python.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:6006/healthz', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # Python sandbox image for the Data Analyst's `run_python` tool. Not a long-running
+  # service: the backend starts a fresh, network-less container per execution.
+  # Build it with:  docker compose --profile tools build sandbox
+  sandbox:
+    profiles: ["tools"]
+    build:
+      context: ./sandbox
+      network: host   # same systemd-resolved DNS workaround as timesfm
+    image: nextday/sandbox:0.1.0
+
+volumes:
+  qdrant_data:
+  mongo_data:
+  hf_cache:
+  phoenix_data:
