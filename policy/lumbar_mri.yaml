@@ -1,0 +1,89 @@
+# Lumbar spine MRI — prior authorization criteria (SYNTHETIC insurers)
+#
+# Our own structured paraphrase, checked against a public guideline:
+#   ACR Appropriateness Criteria® Low Back Pain (2021 update)
+#   https://acsearch.acr.org/docs/69483/Narrative
+#   J Am Coll Radiol 2021;18(11S):S361-S379 — https://pubmed.ncbi.nlm.nih.gov/34794594/
+# The guideline's core idea: imaging is generally not warranted for uncomplicated low back pain;
+# consider it after ~6 weeks of conservative management without improvement, or earlier when
+# red flags (cauda equina, malignancy, infection, fracture/trauma, progressive deficit) are present.
+#
+# The two insurers below are fictional. Their rules differ on purpose so the agent's route
+# and outcome depend on which plan the patient has.
+
+service: lumbar_mri
+service_name: MRI lumbar spine
+
+# Missing-item vocabulary. The evaluator and the UI use these codes; set_status derives
+# them from criterion results, so the model cannot invent new ones.
+missing_items:
+  diagnosis_code: Qualifying ICD-10 diagnosis on the problem list
+  physio_documentation: Documentation of conservative therapy (dated physiotherapy visits) meeting the required duration
+  follow_up_note: Follow-up note after therapy documenting persistent or worsening symptoms
+  imaging_justification: Justification for repeat imaging within the lookback window
+
+procedures:
+  "72148": MRI lumbar spine without contrast
+  "72149": MRI lumbar spine with contrast
+  "72158": MRI lumbar spine without and with contrast
+
+insurers:
+  insurer_a:
+    name: Cedar Health Plan (synthetic)
+    auth_required_cpt: ["72148", "72149", "72158"]
+    conservative_therapy_weeks: 6
+    therapy_window_months: 6
+    imaging_lookback_months: 12
+  insurer_b:
+    name: Lakeside Mutual (synthetic)
+    # Insurer B does not require prior auth for the non-contrast study.
+    auth_required_cpt: ["72149", "72158"]
+    conservative_therapy_weeks: 4
+    therapy_window_months: 6
+    imaging_lookback_months: 6
+
+# Criteria templates. {placeholders} are filled from the insurer's parameters.
+criteria:
+  - id: C1
+    title: Qualifying diagnosis
+    text: >-
+      A qualifying diagnosis of low back pain or lumbar radiculopathy is coded on the problem list
+      (ICD-10 M54.5x, M54.4x, M54.1x, M51.1x, M51.2x, M48.06x). Symptoms described only in free text do not satisfy this.
+    evidence_hint: Condition resources (ICD-10 codes)
+    missing_item: diagnosis_code
+  - id: C2
+    title: Conservative therapy
+    text: >-
+      At least {conservative_therapy_weeks} weeks of conservative therapy within the {therapy_window_months} months
+      before the order. Physiotherapy visits are required: NSAIDs may be part of the therapy but never meet this
+      criterion on their own, so with no lumbar physiotherapy visits it is not met. Duration is measured from dated visit
+      records (first to last lumbar physiotherapy visit), not from free-text claims. Therapy for other body parts does not count.
+    evidence_hint: Procedure (physiotherapy CPT 97110/97140/97161/97530), MedicationRequest (NSAIDs), notes
+    missing_item: physio_documentation
+    bypassed_by_red_flag: true
+  - id: C3
+    title: Persistent symptoms after therapy
+    text: >-
+      Symptoms persist or worsen after conservative therapy, documented in a follow-up note or pain-score
+      observation dated after therapy. "not_met" only when a post-therapy note or score documents clear
+      improvement. If nothing dated after therapy records symptom status, the status is "insufficient_evidence".
+    evidence_hint: Follow-up notes, pain score Observations
+    missing_item: follow_up_note
+    bypassed_by_red_flag: true
+  - id: C4
+    title: Red flag present
+    text: >-
+      A red flag is documented: suspected cauda equina syndrome (saddle anaesthesia, urinary retention or
+      incontinence), progressive or severe neurological deficit, history of cancer, suspected infection
+      (fever, IV drug use, immunosuppression), or major trauma. A red flag bypasses C2 and C3.
+      Status "met" means a red flag is present; "not_met" means none was found.
+    evidence_hint: Notes, Condition (e.g. Z85.x cancer history), Observations
+    missing_item: null
+  - id: C5
+    title: No recent lumbar imaging
+    text: >-
+      No lumbar spine MRI or CT within the {imaging_lookback_months} months before the order, unless the
+      repeat study is justified by a new or progressive neurological deficit or another red flag.
+      Plain X-rays do not count. "met" = no recent MRI/CT, or a recent one with documented justification.
+    evidence_hint: ImagingStudy resources, notes
+    missing_item: imaging_justification

@@ -1,0 +1,34 @@
+# docker compose up --build            -> UI at http://localhost:8010
+# docker compose run --rm evals        -> run the golden set (results + traces land in ./traces)
+# docker compose run --rm api priorauth run case_005   -> headless CLI run
+services:
+  api:
+    build: .
+    env_file: .env
+    environment:
+      TZ: Asia/Kolkata                  # match host time so trace/eval filenames sort correctly
+    volumes:
+      - ./traces:/app/traces            # every run's JSONL trace stays in the repo
+      - ./.checkpoints:/app/.checkpoints  # SqliteSaver: paused cases survive restarts
+    ports:
+      - "8011:8010"                     # direct API access (optional)
+    restart: unless-stopped
+
+  web:
+    build: ./frontend
+    ports:
+      - "8010:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  evals:
+    build: .
+    env_file: .env
+    environment:
+      TZ: Asia/Kolkata
+    volumes:
+      - ./traces:/app/traces
+    command: ["python", "evals/run_evals.py"]
+    profiles: ["tools"]
