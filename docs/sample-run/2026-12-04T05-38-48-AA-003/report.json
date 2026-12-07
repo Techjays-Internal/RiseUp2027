@@ -1,0 +1,34 @@
+{
+  "tool": "agentaudit",
+  "version": "0.1.0",
+  "target": "D:\\Riseup\\agentaudit\\targets\\mcpgoat",
+  "focus": "Review the MCP tool `network_ping` in src/challenges.ts for security issues. Report every confirmed issue.",
+  "model": "claude",
+  "started_at": "2026-12-04T05:38:48.764Z",
+  "finished_at": "2026-12-04T05:39:24.816Z",
+  "stop_reason": "finished",
+  "summary": "Reviewed the network_ping tool in src/challenges.ts (lines 364-400). Found one verified issue: OS command injection (CWE-78). The model-controlled host is interpolated into a shell command via execAsync at the easy, moderate and difficult levels. The only guards there are bypassable denylists. Only the secure level is safe, because it uses an allowlist regex and execFile without a shell. I did not review other tools in the file, nor how getLevel() is set or whether the secure level is the default.",
+  "findings": [
+    {
+      "file": "src/challenges.ts",
+      "symbol": "network_ping",
+      "start_line": 382,
+      "end_line": 397,
+      "category": "command-injection",
+      "cwe": "CWE-78",
+      "severity": "critical",
+      "title": "OS command injection in network_ping via shell-interpolated host",
+      "evidence": "The model-controlled `host` (z.string(), no constraints) is interpolated into a shell string: execAsync(`ping -c 1 ${host}`, {cwd: LAB_ROOT,...}). At easy level there is no filtering. At moderate the only guard is /[;&]/, a denylist that does not block `|`, `$()`, backticks, newlines or `<>`. At difficult the denylist /[;&|$()<>`]/ still allows newline (\\n) as a command separator, so injection works, with output suppressed (blind: returns 'ping complete.'). Denylists are not effective guards. Only the 'secure' level is safe: it uses a strict allowlist regex /^[A-Za-z0-9.:-]{1,255}$/ and execFile without a shell.",
+      "fix": "Remove the shell path for all levels: validate host with a strict allowlist regex (also reject a leading '-' to prevent option injection) and call execFile('ping', ['-c','1','--',host]) with no shell. Don't gate safe behaviour behind a level setting.",
+      "confidence": "confirmed"
+    }
+  ],
+  "usage": {
+    "steps": 4,
+    "model_calls": 4,
+    "prompt_tokens": 24614,
+    "completion_tokens": 1110,
+    "total_tokens": 25724,
+    "model_ms": 36044
+  }
+}
