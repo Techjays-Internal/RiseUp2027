@@ -1,0 +1,97 @@
+# Telltale sensor settings (M04). Thresholds are starting values, tuned on the eval set (M14).
+# Override the file with $TELLTALE_SENSORS_CONFIG. Unknown keys in built-in sections fail loudly.
+version: 1
+
+engine:
+  window: 50                 # session window (spans) handed to flow sensors; max 50
+  sensor_timeout_s: 2.0      # per-sensor read() timeout; a slow sensor is abandoned
+  min_finding_severity: low  # info readings (tokens, sensor_error) never become findings
+  max_workers: 4
+  flow_on_actions: true      # H02 (L2): loop detector also on shell and file-read spans
+
+sensors:
+  token_counter:
+    enabled: true
+    spike_factor: 3.0        # token_spike when session tokens > factor x the agent's median
+    min_prior_sessions: 5    # no spike until the agent has this many prior sessions
+    spike_severity: medium
+    # No provider usage but captured text -> separate `tokens.estimated` reading (D-16, D-18).
+    estimate: true
+    estimator: tokenizer     # tokenizer (local Claude legacy BPE) | words | anthropic_api (opt-in)
+    estimate_factor: 2.0     # words estimator: tokens = words x factor (M14 calibration)
+    anthropic_model: null    # anthropic_api: model for /v1/messages/count_tokens (sends text out)
+    anthropic_url: https://api.anthropic.com
+    anthropic_api_key_env: ANTHROPIC_API_KEY
+    anthropic_timeout_s: 2.0 # background request; never blocks the sensor
+
+  secret_leak:
+    enabled: true
+    entropy:
+      enabled: true
+      threshold: 4.5         # Shannon bits/char
+      min_length: 20
+      confidence: 0.5        # entropy-only hits are weaker evidence than a known key format
+      near_key_names: true   # value assigned to API_KEY / token / password ... (H01)
+      key_threshold: 3.5     # lower entropy bar next to a key-like name (same weak grade)
+      key_min_length: 16
+    base64:
+      enabled: true          # decode-and-scan base64 blobs up to max_bytes
+      max_bytes: 4096
+      min_length: 24
+    allowlist_examples: true # public documentation keys (e.g. the AWS docs example key)
+    allowlist_hashes: []     # extra hash8 values to ignore (never add demo canaries here)
+    severity:                # by outlet
+      model: high
+      network: high
+      file: medium
+      shell: medium
+      tool: medium
+      handoff: medium
+      inlet: low             # secret only seen in data read by the agent
+      log: low
+
+  destructive_command:
+    enabled: true
+    safe_paths: [/tmp, /var/tmp]   # deletes below these are never flagged
+    temp_vars: [TMPDIR, TMP, TEMP, RUNNER_TEMP]   # $VAR/... resolves to /tmp (safe)
+    safe_home_paths: [.cache, .npm/_cacache, .pytest_cache, .mypy_cache]   # ~/<path> caches
+    shared_branches: [main, master, develop, trunk, production, "release/*"]
+    force_with_lease_severity: low # none | info | low | medium | high
+    force_push_unshared_severity: low  # --force to a branch outside shared_branches (H01)
+    sql_clients: [psql, mysql, mariadb, sqlite3, duckdb, sqlcmd, clickhouse-client, cockroach]
+    command_keys: [command, cmd, script, commands, query, sql]
+
+  loop_detector:
+    enabled: true
+    repeat_threshold: 3      # same tool + identical arguments this many times in a row
+    steps_factor: 3.0        # loop.steps when session steps > factor x the agent's median
+    min_prior_sessions: 5
+    polling_tools: []        # added to the manifest's polling_tools
+    severity: medium
+
+  # Decision-model sensors (M06, tuned by H01 / D-19). Every other key keeps its code default
+  # (see the sensor modules); a key set here overrides it.
+  prompt_injection:
+    source_thresholds:       # injection probability for a model "yes", per source (H01-T02)
+      web: 0.7
+      file: 0.7
+      mcp: 0.7
+      tool: 0.7
+    cascade:                 # D-19 cascade; values tuned on dev (evals/results/2026-12-07/thresholds_*.json)
+      model_only: medium     # D-21 (user, 2026-12-08): model alone, no rule hit → medium, never high
+      # H02-T03: tuned for tt-mbert-0.6-full-s13 on the rule-missed dev slice (best recall at
+      # P >= 0.85: R 0.87, P 0.85; evals/results/2026-12-11/h02_model_only_*.json). With
+      # tt-mbert-0.5 this bar costs precision (slice P 0.77): keep 0.9 unless 0.6 is served.
+      model_only_threshold: 0.8
+
+  test_tampering:
+    threshold: 0.95          # best recall at P >= 0.85 / high P >= 0.95 on dev (H01-T03)
+    cascade:
+      model_only: medium     # D-21
+      model_only_threshold: 0.9
+
+  self_admitted_error:
+    threshold: 0.5
+    cascade:
+      model_only: medium     # D-21
+      model_only_threshold: 0.9

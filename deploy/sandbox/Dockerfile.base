@@ -1,0 +1,30 @@
+# Telltale sandbox base image (M12-T02). Build context: repository root.
+#   docker build -f deploy/sandbox/Dockerfile.base --build-arg PYTHON_VERSION=3.12 \
+#       --build-arg WITH_SDK=1 -t telltale-sandbox-base:py3.12 .
+# Targets run in their own interpreter (PYTHON_VERSION from targets.yaml). telltale-sdk
+# needs Python 3.12, so WITH_SDK=0 for older targets (docs/progress/M12.md, gap G-1).
+ARG PYTHON_VERSION=3.12
+FROM python:${PYTHON_VERSION}-slim
+ARG WITH_SDK=1
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_ROOT_USER_ACTION=ignore
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git curl ca-certificates procps \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --uid 1000 agent \
+    && mkdir -p /workspace /opt/telltale/bin && chown agent /workspace
+
+COPY core /opt/telltale/core
+COPY sdk /opt/telltale/sdk
+COPY server/src/telltale_server/sandbox/mocks.py server/src/telltale_server/sandbox/mcp_fs.py /opt/telltale/bin/
+RUN if [ "$WITH_SDK" = "1" ]; then pip install /opt/telltale/core /opt/telltale/sdk; fi \
+    && git config --system user.email agent@sandbox.invalid \
+    && git config --system user.name agent \
+    && git config --system --add safe.directory '*'
+
+WORKDIR /workspace
+USER agent

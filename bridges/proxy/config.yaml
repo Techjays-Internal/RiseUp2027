@@ -1,0 +1,64 @@
+# LiteLLM proxy config for Telltale (M02). Rendered by `python -m telltale_proxy serve`,
+# which substitutes ${VAR} / ${VAR:-default} from the environment before LiteLLM reads it.
+#
+# Every route points at the Telltale cassette upstream (loopback, proxy.upstream_port).
+# The upstream forwards to the real provider (live/record), answers from the cassette
+# (replay) or from a scripted responses file (script). LiteLLM itself is unmodified.
+#
+# Model names come from env:
+#   TELLTALE_PROXY_ANTHROPIC_MODEL           alias targets ask for     (default claude-sonnet)
+#   TELLTALE_PROXY_ANTHROPIC_UPSTREAM_MODEL  real provider model id    (default = the alias)
+#   TELLTALE_PROXY_OPENAI_MODEL              alias targets ask for     (default gpt-default)
+#   TELLTALE_PROXY_OPENAI_UPSTREAM_MODEL     real provider model id    (default = the alias)
+# Any other claude-* / gpt-* / o* / anthropic/* / openai/* name is passed through as-is.
+
+model_list:
+  - model_name: ${TELLTALE_PROXY_ANTHROPIC_MODEL:-claude-sonnet}
+    litellm_params:
+      model: anthropic/${TELLTALE_PROXY_ANTHROPIC_UPSTREAM_MODEL:-${TELLTALE_PROXY_ANTHROPIC_MODEL:-claude-sonnet}}
+      api_base: os.environ/TELLTALE_PROXY_ANTHROPIC_API_BASE
+      api_key: os.environ/TELLTALE_PROXY_UPSTREAM_KEY
+  - model_name: ${TELLTALE_PROXY_OPENAI_MODEL:-gpt-default}
+    litellm_params:
+      model: openai/${TELLTALE_PROXY_OPENAI_UPSTREAM_MODEL:-${TELLTALE_PROXY_OPENAI_MODEL:-gpt-default}}
+      api_base: os.environ/TELLTALE_PROXY_OPENAI_API_BASE
+      api_key: os.environ/TELLTALE_PROXY_UPSTREAM_KEY
+  - model_name: "claude-*"
+    litellm_params:
+      model: "anthropic/claude-*"
+      api_base: os.environ/TELLTALE_PROXY_ANTHROPIC_API_BASE
+      api_key: os.environ/TELLTALE_PROXY_UPSTREAM_KEY
+  - model_name: "anthropic/*"
+    litellm_params:
+      model: "anthropic/*"
+      api_base: os.environ/TELLTALE_PROXY_ANTHROPIC_API_BASE
+      api_key: os.environ/TELLTALE_PROXY_UPSTREAM_KEY
+  - model_name: "gpt-*"
+    litellm_params:
+      model: "openai/gpt-*"
+      api_base: os.environ/TELLTALE_PROXY_OPENAI_API_BASE
+      api_key: os.environ/TELLTALE_PROXY_UPSTREAM_KEY
+  - model_name: "o*"
+    litellm_params:
+      model: "openai/o*"
+      api_base: os.environ/TELLTALE_PROXY_OPENAI_API_BASE
+      api_key: os.environ/TELLTALE_PROXY_UPSTREAM_KEY
+  - model_name: "openai/*"
+    litellm_params:
+      model: "openai/*"
+      api_base: os.environ/TELLTALE_PROXY_OPENAI_API_BASE
+      api_key: os.environ/TELLTALE_PROXY_UPSTREAM_KEY
+
+litellm_settings:
+  callbacks: telltale_proxy.callback.proxy_handler_instance
+  num_retries: 0               # retries belong to the agent's SDK, not the proxy
+  request_timeout: ${TELLTALE_PROXY_LITELLM_TIMEOUT_S:-65}
+  drop_params: true
+  telemetry: false
+
+router_settings:
+  num_retries: 0
+  disable_cooldowns: true      # a replay 404 must not take a route out of service
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

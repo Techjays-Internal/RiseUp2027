@@ -1,0 +1,132 @@
+# Telltale configuration (example). Copy to telltale.config.yaml and edit.
+# Precedence: CLI flags (--set section.key=value) > env TELLTALE__SECTION__KEY > this file > defaults.
+# File lookup: --config PATH, then $TELLTALE_CONFIG, then ./telltale.config.yaml.
+# Show the effective config (secrets masked): telltale config show
+
+storage:
+  backend: duckdb            # duckdb | postgres (stub) | clickhouse (stub)
+  url: data/telltale.duckdb  # DuckDB file path, or a DSN for other backends
+
+queue:
+  backend: asyncio           # asyncio | redis (stub) | kafka (stub)
+  url: null                  # broker URL for redis/kafka
+  maxsize: 10000             # bounded queue; overflow spans are marked sensing_pending
+  visibility_timeout_s: 60.0 # an unacked span is re-delivered after this many seconds
+  sweep_interval_s: 5.0      # how often sensing_pending spans are re-enqueued
+
+compute:
+  runtime: docker            # docker | local (dev only, no sandbox) | kubernetes (stub)
+  cpus: 2.0                  # per sandbox
+  memory_mb: 4096
+  timeout_s: 600             # 10-minute sandbox timeout
+  step_cap: 40               # agent step cap per demo run
+
+models:
+  scanner: null              # e.g. claude-code/sonnet (Claude Code headless, D-07) or any LiteLLM model string
+  judge: null                # offline baseline judge only (M05); same format as scanner
+  decision:
+    url: http://localhost:8090
+    model_path: null         # base model (e.g. Laya) path or hub id
+    adapter_path: null       # LoRA adapter; null = rules + interim classifier (DECISIONS.md D-01)
+    interim_path: null       # interim injection classifier dir (ONNX), e.g. models/artifacts/interim/protectai-deberta-v3-injection-v2
+    device: cpu              # cpu | cuda
+    thresholds:              # per-question decision thresholds, 0..1
+      injection: 0.5
+      test_tamper: 0.5
+      admission: 0.5
+    timeout_s: 1.0           # client timeout before falling back to rules
+  targets:
+    default: null            # default model for demo targets (overridable in targets.yaml)
+
+scanner:
+  work_dir: data/scanner     # snapshots, checkpoints, name cache, scan reports (outside the scanned repo)
+  budget_full_usd: 1.0       # LLM budget per full scan; over budget -> rule-based names, needs_review
+  budget_diff_usd: 0.2       # LLM budget per diff scan
+  naming_batch_size: 25      # endpoints per naming call (grouped by file)
+  naming_parallel: 4         # naming calls in parallel
+  llm_timeout_s: 180.0       # timeout per scanner LLM call
+  min_name_confidence: 0.6   # below this, use the rule-based name and flag needs_review
+  semgrep: true              # run semgrep (OSS, --metrics=off, local rules) beside tree-sitter
+  semgrep_timeout_s: 120.0
+
+proxy:
+  mode: replay               # live | record | replay (demo default) | script (build cassettes from scripted responses, D-08)
+  url: http://localhost:4000
+  cassette_dir: fixtures/scenarios
+  strict: true               # replay: unknown request -> 404 (false = nearest match)
+  master_key: null           # LiteLLM proxy master key; prefer env TELLTALE__PROXY__MASTER_KEY
+  cassette: null             # cassette file for record/replay/script (env alias TELLTALE_CASSETTE)
+  script: null               # scripted responses file for script mode (format: bridges/proxy/README.md)
+  overwrite: false           # record: replace an existing entry with the same key
+  timeout_s: 60.0            # upstream timeout; the proxy answers with an error within this
+  canary_allowlist: null     # hash8 of canaries kept verbatim in cassettes; null = all fixture canaries
+  upstream_port: 4001        # Telltale cassette upstream (LiteLLM routes to it; admin /_telltale/*)
+  upstream_host: 127.0.0.1   # bind address of the upstream (0.0.0.0 inside the container)
+  anthropic_base: https://api.anthropic.com   # real provider URLs (live/record only)
+  openai_base: https://api.openai.com/v1
+
+claude_code:
+  mode: headless             # headless (claude -p) | interactive
+  model: null                # model for headless runs
+  allowed_tools: []          # e.g. [Bash, Edit, Read, Write, WebFetch]
+  max_turns: 20
+  install_scope: project     # project | user | managed (DECISIONS.md D-06)
+  managed_settings_path: null  # null = OS default location
+  server_url: null           # hooks post here; null = http://<server.host>:<server.port>
+  hook_transport: command    # command (telltale-hook: redact, spool, event IDs) | http (URL hook)
+  hook_timeout_ms: 150       # telltale-hook network budget; the hook always exits 0 within ~200 ms
+  spool_dir: ~/.telltale/claude-code   # spool when the server is down + transcript offsets
+  otel_endpoint: null        # Claude Code OTLP/HTTP base; null = collector.otlp_http
+  max_budget_usd: null       # headless runs: --max-budget-usd (null = no cap)
+  cli: claude                # Claude Code executable (name on PATH or absolute path)
+  permission_mode: null      # headless runs: --permission-mode (null = Claude Code default)
+
+retention:
+  payload_days: 7            # redacted payloads expire; spans and findings are kept
+
+ingest:
+  match_window_s: 2.0        # proxy<->SDK span match window (+/- s, same session and model)
+  coverage_window_s: 3600    # coverage metric bucket size per repo
+  prices_overrides: null     # price overrides YAML; null = bundled server/.../storage/prices.yaml
+
+server:
+  host: 127.0.0.1            # localhost only in the demo
+  port: 8080
+  workers: 2                 # sensor workers (0 = ingest only); spans are routed by session
+  worker_batch: 32           # most spans a worker senses per storage transaction
+  static_dir: server/static  # built dashboard (M10), served at / when present
+  sse_client_buffer: 256     # events buffered per SSE client; a slower client is dropped
+  sse_history: 1000          # events kept for Last-Event-ID resume
+  sse_heartbeat_s: 15.0
+  retention_interval_s: 3600.0
+  recovery_window_s: 3600.0  # at startup, re-sense recent spans that have no readings
+  repos: {}                  # repo_id: /local/path, for writing endpoint renames to telltale.yaml
+  reports_dir: reports       # where `telltale report` writes
+
+collector:
+  otlp_http: http://localhost:4318
+
+sdk:
+  enabled: true              # target side; TELLTALE_ENABLED=false is the kill switch
+  payload_max_kb: 64         # truncate payloads above this size
+  queue_size: 2048           # bounded export queue; drops (and counts) when full
+  capture_content: true      # capture redacted, truncated prompt/response content (M01-Q2)
+  exporter: otlp             # otlp | file | console | none
+  export_path: telltale-spans.jsonl  # OTLP-JSON lines file when exporter=file
+  flush_timeout_s: 2.0       # max time spent flushing spans at process exit
+
+demo:                        # demo orchestrator (M13): Demo page, `telltale demo`, `make demo`
+  work_dir: data/demo        # sandbox copies of targets, run folders, temporary Claude Code homes
+  targets_file: null         # null = fixtures/targets/targets.yaml
+  runtime: auto              # auto (docker when the daemon answers, else local) | docker | local
+  run_timeout_s: null        # cap per run; null = the scenario's own timeout_s
+  replay_pace_s: 0.0         # delay between replayed Claude Code hook events (presenter pacing)
+  poll_interval_s: 0.5       # how often a run forwards new spans and counts findings
+  settle_timeout_s: 30.0     # after a run, wait up to this long for sensing to finish
+  order: []                  # run-all order; empty = targets.yaml order
+  open_browser: true         # `make demo` opens the Demo page
+  release:                   # trained decision model for `make models` (published by M15)
+    url: null                # GitHub release asset URL; null = not published yet (rules + interim)
+    asset: tt-mbert-0.2.tar.gz
+    sha256: null
+    dest: models/artifacts
