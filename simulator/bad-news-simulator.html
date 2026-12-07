@@ -1,0 +1,635 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bad News Delivery &amp; Trade-Off Simulator</title>
+<style>
+:root{--ink:#1d2330;--muted:#5b6475;--line:#d9dee8;--bg:#f6f7f9;--accent:#2d5be3;--ok:#1d7a4b;--bad:#b3261e;--warn:#9a5b00}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink);line-height:1.5}
+header{background:var(--ink);color:#fff;padding:18px 28px}
+header h1{margin:0;font-size:20px}
+header p{margin:4px 0 0;opacity:.75;font-size:13px}
+nav{display:flex;gap:8px;padding:10px 28px;background:#fff;border-bottom:1px solid var(--line)}
+nav button{background:none;border:0;padding:8px 12px;font:inherit;cursor:pointer;color:var(--muted);border-bottom:2px solid transparent}
+nav button.on{color:var(--ink);border-bottom-color:var(--accent);font-weight:600}
+main{max-width:1120px;margin:0 auto;padding:24px 28px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:18px}
+.card h2{margin:0 0 4px;font-size:17px}
+label{display:block;font-size:13px;font-weight:600;margin:12px 0 4px}
+input,select,textarea{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:6px;font:inherit;background:#fff}
+textarea{min-height:64px;resize:vertical}
+.hint{font-size:12px;color:var(--muted);font-weight:400;margin-top:2px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;align-items:center}
+button.primary{background:var(--accent);color:#fff;border:0;padding:9px 16px;border-radius:6px;font:inherit;font-weight:600;cursor:pointer}
+button.ghost{background:#fff;border:1px solid var(--line);padding:8px 14px;border-radius:6px;font:inherit;cursor:pointer}
+.options{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:16px}
+.opt h3{margin:0 0 4px;font-size:16px}
+.tag{display:inline-block;font-size:11px;padding:2px 8px;border-radius:99px;background:#e8eefc;color:var(--accent);font-weight:600;margin-left:6px;vertical-align:middle}
+.rec{border-color:var(--accent);box-shadow:0 0 0 2px #dfe7ff}
+.num{font-size:22px;font-weight:700;margin:6px 0 2px}
+.pl{font-size:13px;color:var(--muted)}
+.pros{font-size:13px;margin:8px 0}
+.pros div{margin:3px 0}
+.plus::before{content:"+ ";color:var(--ok);font-weight:700}
+.minus::before{content:"− ";color:var(--bad);font-weight:700}
+.say{background:#f3f6fb;border-left:3px solid var(--accent);padding:8px 10px;font-style:italic;font-size:14px;border-radius:4px;margin-top:8px}
+.warn{color:var(--warn);font-size:13px;margin-top:6px}
+ul{padding-left:18px;margin:6px 0}
+pre{white-space:pre-wrap;font:13px/1.5 system-ui,sans-serif;background:#f8f9fb;border:1px solid var(--line);border-radius:6px;padding:12px;margin:8px 0}
+.chat{min-height:180px;max-height:380px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:12px;background:#fbfbfc}
+.bubble{padding:10px 12px;border-radius:10px;margin:8px 0;max-width:85%;font-size:14px}
+.them{background:#fff1f0;border:1px solid #f5c2bd}
+.me{background:#eef3ff;border:1px solid #cbd9fb;margin-left:auto}
+.feedback{margin-top:12px}
+.feedback li{list-style:none;margin:4px 0;font-size:14px}
+.pass::before{content:"✓ ";color:var(--ok);font-weight:700}
+.fail::before{content:"✗ ";color:var(--bad);font-weight:700}
+.fix{display:block;color:var(--muted);font-size:12px;padding-left:16px}
+.score{font-weight:600;margin-left:auto}
+.hidden{display:none}
+.note{font-size:12px;color:var(--muted);margin-top:10px}
+@media(max-width:860px){.grid2,.options{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Bad News Delivery &amp; Trade-Off Simulator</h1>
+  <p>Scripted mode runs fully offline. Live mode sends your replies to the local subAPI gateway on this PC, which sends them to Claude. Nothing is saved. The sample project is fictional.</p>
+</header>
+<nav>
+  <button id="tabPrep" class="on">1. Prepare the options</button>
+  <button id="tabRehearse">2. Rehearse the call</button>
+</nav>
+<main>
+
+<!-- ============ PREPARE ============ -->
+<section id="prep">
+  <div class="grid2">
+    <div class="card">
+      <h2>The situation</h2>
+      <label>Project name <span class="hint">Use a code name if the project is real.</span></label>
+      <input id="f_project">
+      <label>Type of blocker</label>
+      <select id="f_blocker">
+        <option value="client">Client dependency (input, access or sign-off late)</option>
+        <option value="vendor">Third-party or vendor dependency</option>
+        <option value="tech">Technical issue (defect, architecture, performance)</option>
+        <option value="resource">Resourcing (people unavailable or leaving)</option>
+        <option value="scope">Scope change requested mid-build</option>
+      </select>
+      <label>What happened, in one line</label>
+      <textarea id="f_what"></textarea>
+      <label>Planned go-live date</label>
+      <input type="date" id="f_planned">
+      <label>Slip: working days late if nothing changes <span class="hint">Your honest estimate.</span></label>
+      <input type="number" id="f_slip" min="0" step="1">
+      <label>Remaining work: working days left at the current team size <span class="hint">From the plan, before any recovery.</span></label>
+      <input type="number" id="f_remaining" min="1" step="1">
+      <label>Current team size (people)</label>
+      <input type="number" id="f_team" min="1" step="1">
+      <label>People you could add</label>
+      <input type="number" id="f_add" min="0" step="1">
+      <label>Ramp-up before new people are productive</label>
+      <select id="f_ramp">
+        <option value="0">Already up to speed</option>
+        <option value="1">About 1 week</option>
+        <option value="3">About 3 weeks</option>
+      </select>
+      <label>Can the remaining work be split across more people?</label>
+      <select id="f_parallel">
+        <option value="yes">Yes</option>
+        <option value="no">No (one person's sequence, or tightly coupled)</option>
+      </select>
+      <label>Is the go-live date fixed?</label>
+      <select id="f_hard">
+        <option value="flexible">Flexible</option>
+        <option value="negotiable">Negotiable, but the client will push</option>
+        <option value="fixed">Fixed (event, contract, regulation)</option>
+      </select>
+      <label>Items that could be deferred to a later release <span class="hint">One per line. Ask the team for these before the call.</span></label>
+      <textarea id="f_defer"></textarea>
+      <div class="row">
+        <button class="primary" id="btnBuild">Build the three options</button>
+        <button class="ghost" id="btnSample">Load fictional sample</button>
+        <select id="g_model" style="max-width:200px"><option value="claude/haiku">Haiku (faster)</option><option value="claude">Sonnet (better)</option></select>
+        <button class="primary" id="btnClaude">Generate options with Claude</button>
+      </div>
+    </div>
+    <div class="card" id="summary"><h2>Summary</h2><p class="pl">Fill in the form and press Build.</p></div>
+  </div>
+
+  <div class="options" id="options"></div>
+  <div id="claudeOpts"></div>
+
+  <div class="card" style="margin-top:16px">
+    <h2>Briefing you can read or paste</h2>
+    <pre id="brief"></pre>
+    <button class="ghost" id="btnCopy">Copy briefing</button>
+  </div>
+</section>
+
+<!-- ============ REHEARSE ============ -->
+<section id="rehearse" class="hidden">
+  <div class="card">
+    <h2>Rehearse the pushback</h2>
+    <p class="pl">The client plays the persona below. Answer each line, press Check, and compare your answer with the model answer. Uses the numbers from tab 1.</p>
+    <div class="row">
+      <select id="f_persona" style="max-width:420px">
+        <option value="priority">"Everything is priority" sponsor</option>
+        <option value="sponsor">Angry sponsor: "this is the second slip"</option>
+        <option value="budget">Budget hawk: "why are we paying for your delay?"</option>
+        <option value="fixed">Fixed launch: "the date is not negotiable"</option>
+        <option value="blame">Blame: "your team should have seen this coming"</option>
+      </select>
+      <select id="f_mode" style="max-width:190px"><option value="scripted">Scripted (offline)</option><option value="live">Live Claude (subAPI)</option></select>
+      <select id="f_model" style="max-width:200px"><option value="claude/haiku">Claude Haiku (lighter)</option><option value="claude">Claude Sonnet (better)</option></select>
+      <button class="primary" id="btnStart">Start the call</button>
+      <button class="ghost hidden" id="btnEnd">End call</button>
+      <span class="score" id="score"></span>
+    </div>
+    <p class="note" id="gwStatus">Scripted mode does not need the gateway.</p>
+    <div class="chat" id="chat" style="margin-top:14px"></div>
+    <div id="replyArea" class="hidden" style="margin-top:12px">
+      <label>Your reply</label>
+      <textarea id="answer" rows="4"></textarea>
+      <div class="row">
+        <button class="primary" id="btnCheck">Check my reply</button>
+      </div>
+    </div>
+    <div id="feedback" class="feedback"></div>
+    <div class="row" id="nextRow"></div>
+  </div>
+</section>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+
+/* ---------- dates ---------- */
+function fmtDate(d){ return d.toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',year:'numeric'}); }
+function addWorkingDays(start, n){
+  const d = new Date(start); let a = 0;
+  while (a < n){ d.setDate(d.getDate()+1); const w = d.getDay(); if (w !== 0 && w !== 6) a++; }
+  return d;
+}
+
+/* ---------- inputs ---------- */
+const BLOCKERS = {
+  client:'Client dependency', vendor:'Third-party or vendor dependency', tech:'Technical issue',
+  resource:'Resourcing', scope:'Mid-build scope change'
+};
+function readInputs(){
+  const pv = $('f_planned').value;
+  const planned = pv ? new Date(pv + 'T12:00:00') : addWorkingDays(new Date(), 20);
+  return {
+    project: $('f_project').value.trim() || 'the project',
+    blocker: $('f_blocker').value,
+    what: $('f_what').value.trim(),
+    planned,
+    slip: Math.max(0, +$('f_slip').value || 0),
+    remaining: Math.max(1, +$('f_remaining').value || 1),
+    team: Math.max(1, +$('f_team').value || 1),
+    add: Math.max(0, +$('f_add').value || 0),
+    ramp: +$('f_ramp').value,
+    parallel: $('f_parallel').value === 'yes',
+    hard: $('f_hard').value,
+    defer: $('f_defer').value.split('\n').map(s => s.trim()).filter(Boolean)
+  };
+}
+
+/* ---------- analysis: a rough model, not a forecast ---------- */
+function analyse(i){
+  const slip = i.slip, rem = i.remaining;
+  const shareA = Math.min(1, slip / rem);            // share of remaining work to cut
+  let newDays = rem, gainB = 0, costB = 0;
+  if (i.add > 0 && i.parallel){
+    // day-by-day: new people at half speed during ramp; team loses 0.1 day/day per newcomer while coaching
+    let left = rem * i.team, d = 0; const rampDays = i.ramp * 5;
+    while (left > 0 && d < 2000){
+      d++;
+      left -= (d <= rampDays) ? (i.team + 0.4 * i.add) : (i.team + i.add);
+    }
+    newDays = d;
+    gainB = Math.max(0, Math.round((rem - newDays) * 10) / 10);
+    costB = i.add * newDays;
+  }
+  const remShare = Math.max(0, slip - gainB) / rem;   // what is left to cut after adding people
+  const buffer = Math.ceil(slip * 0.2);
+  const newDate = addWorkingDays(i.planned, slip + buffer);
+  const finishNothing = addWorkingDays(i.planned, slip);
+  const carry = slip * i.team;
+
+  let rec, recWhy;
+  if (i.hard === 'fixed'){
+    if (gainB >= slip){ rec = 'B'; recWhy = 'The date is fixed and adding people covers the whole slip.'; }
+    else { rec = 'B+A'; recWhy = `The date is fixed, so the date cannot move. Adding people recovers ${gainB} of ${slip} days; the other ${(slip-gainB)} days must come out of scope.`; }
+  } else if (gainB >= slip && i.ramp <= 1){
+    rec = 'B'; recWhy = 'Adding people recovers the whole slip with a short ramp-up.';
+  } else if (shareA <= 0.15){
+    rec = 'A'; recWhy = `A small cut (${Math.round(shareA*100)}%) holds the date with the current team.`;
+  } else if (i.add > 0 && gainB > 0 && remShare <= 0.15){
+    rec = 'B+A'; recWhy = `Adding people recovers ${gainB} of ${slip} days. The remaining ${Math.round(remShare*100)}% of scope is small enough to defer.`;
+  } else {
+    rec = 'C'; recWhy = `Cutting or adding people alone would be too large or too slow. A date move with full scope is the safer choice.`;
+  }
+  return { shareA, pct: Math.round(shareA*100), newDays, gainB, costB, buffer, newDate, finishNothing, carry, rec, recWhy, remShare };
+}
+const REC_LABEL = { A:'Option A: cut scope', B:'Option B: add capacity', C:'Option C: shift the date', 'B+A':'Options B and A together: add capacity, then defer the rest' };
+
+/* ---------- render prep ---------- */
+function build(){
+  const i = readInputs(), a = analyse(i);
+  const decisionBy = fmtDate(addWorkingDays(new Date(), 3));
+  const planned = fmtDate(i.planned), finish = fmtDate(a.finishNothing);
+  const addWord = i.add === 1 ? 'person' : 'people';
+  const itemsA = i.defer.length ? i.defer : ['[name 2 or 3 items worth about ' + a.pct + '% of the work]'];
+  const isRec = k => a.rec === k || a.rec === 'B+A' && (k === 'A' || k === 'B');
+  const noSlip = i.slip === 0 ? '<p class="warn">No slip entered. Enter the slip in days to test the options.</p>' : '';
+
+  $('summary').innerHTML = `
+    <h2>Summary</h2>
+    <p class="pl"><b>Blocker:</b> ${BLOCKERS[i.blocker]}${i.what ? ' — ' + escapeHtml(i.what) : ''}</p>
+    <p><b>If nothing changes:</b> go-live finishes ${finish}, ${i.slip} working days after ${planned}.</p>
+    <p><b>Recommendation: ${REC_LABEL[a.rec]}.</b><br>${a.recWhy}</p>
+    <p class="pl"><b>Decision needed by:</b> ${decisionBy}</p>
+    ${noSlip}
+    <p class="note">This is a rough model of the numbers, not a forecast. Check it with the team before the call.</p>`;
+
+  $('options').innerHTML = `
+  <div class="card opt ${isRec('A')?'rec':''}">
+    <h3>A. Cut scope <span class="tag">${isRec('A')?'Recommended':'Alternative'}</span></h3>
+    <div class="num">${a.pct}% of remaining work</div>
+    <div class="pl">About ${i.slip} working days of effort moved to a second release.</div>
+    <p class="pl" style="margin-top:8px"><b>Candidates to defer:</b></p>
+    <ul>${itemsA.slice(0,4).map(x => '<li>' + escapeHtml(x) + '</li>').join('')}</ul>
+    <div class="pros">
+      <div class="plus">Holds ${planned} with the current team, no extra spend</div>
+      <div class="minus">Client gets less at go-live; deferred items need a change request</div>
+    </div>
+    <div class="say">"To hold ${planned}, we move about ${a.pct}% of the work to a second release. Which of these can wait: ${escapeHtml(itemsA[0])} or ${escapeHtml(itemsA[1] || 'another item')}?"</div>
+  </div>
+
+  <div class="card opt ${isRec('B')?'rec':''}">
+    <h3>B. Add capacity <span class="tag">${isRec('B')?'Recommended':'Alternative'}</span></h3>
+    <div class="num">${i.add ? a.gainB + ' of ' + i.slip + ' days' : 'No gain'}</div>
+    <div class="pl">${i.add ? `Adding ${i.add} ${addWord} with ${i.ramp} week${i.ramp===1?'':'s'} of ramp-up. Finish moves from ${i.remaining} to about ${a.newDays} working days.` : 'No extra people entered.'}</div>
+    ${i.add && !i.parallel ? '<p class="warn">The work cannot be split, so extra people add little speed. Do not offer this option unless that changes.</p>' : ''}
+    <div class="pros">
+      <div class="plus">Keeps full scope and the planned date</div>
+      <div class="minus">About ${a.costB} extra person-days to approve; ramp-up slows the current team</div>
+    </div>
+    <div class="say">"Adding ${i.add || '[number]'} ${addWord} recovers about ${a.gainB} of the ${i.slip} days and costs about ${a.costB} person-days. Can you approve that by ${decisionBy}?"</div>
+  </div>
+
+  <div class="card opt ${isRec('C')?'rec':''}">
+    <h3>C. Shift the date <span class="tag">${isRec('C')?'Recommended':'Alternative'}</span></h3>
+    <div class="num">${fmtDate(a.newDate)}</div>
+    <div class="pl">Planned ${planned} + ${i.slip} working days + ${a.buffer}-day buffer.</div>
+    <div class="pros">
+      <div class="plus">Full scope, no rushed testing, no extra spend</div>
+      <div class="minus">Date moves; launch, marketing and the client's board must move too</div>
+    </div>
+    ${i.hard === 'fixed' ? '<p class="warn">The date is fixed. Only use this if the client confirms the date can move.</p>' : ''}
+    <div class="say">"The earliest safe date with full scope is ${fmtDate(a.newDate)}. Can you confirm that by ${decisionBy}?"</div>
+  </div>`;
+
+  $('brief').textContent =
+`${i.project}: where we are
+
+What happened: ${i.what || '[one line]'}
+If nothing changes: go-live finishes ${finish} (${i.slip} working days after ${planned}).
+
+Options:
+A. Cut scope: defer about ${a.pct}% of remaining work to a second release. Candidates: ${itemsA.slice(0,3).join('; ')}.
+B. Add capacity: ${i.add ? `${i.add} ${addWord}, recovers about ${a.gainB} of ${i.slip} days, about ${a.costB} person-days.` : 'no extra people available.'}
+C. Shift the date: go-live moves to ${fmtDate(a.newDate)}, full scope kept.
+
+Our recommendation: ${REC_LABEL[a.rec]}. ${a.recWhy}
+Decision needed by: ${decisionBy}`;
+  lastAnalysis = a;
+}
+function escapeHtml(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+let lastAnalysis = null;
+
+/* ---------- sample (fictional) ---------- */
+function loadSample(){
+  $('f_project').value = 'Kestrel Retail Portal (fictional)';
+  $('f_blocker').value = 'client';
+  $('f_what').value = 'Payment gateway sandbox credentials promised for 1 Dec are still outstanding, so checkout cannot be tested end to end.';
+  $('f_planned').value = '2027-01-15';
+  $('f_slip').value = '8';
+  $('f_remaining').value = '30';
+  $('f_team').value = '6';
+  $('f_add').value = '2';
+  $('f_ramp').value = '1';
+  $('f_parallel').value = 'yes';
+  $('f_hard').value = 'flexible';
+  $('f_defer').value = 'Wishlist sharing\nCSV export for admins\nSecond-language UI\nAdvanced search filters';
+  build();
+}
+
+/* ---------- rehearsal ---------- */
+const PERSONAS = {
+  priority:{ priority:true, turns:[
+    c => `Everything is priority. We need all of it on ${c.planned}. I don't want options, I want a yes.`,
+    c => `Cutting anything is not acceptable. Every one of those items was promised to our board.`,
+    c => `Fine. Give me one answer by Friday. Can you hit ${c.planned} or not?` ]},
+  sponsor:{ turns:[
+    c => `This is the second time this project has moved. Why should I believe the new date?`,
+    c => `Who is responsible for this, and what exactly went wrong?`,
+    c => `What will you do so this does not happen a third time?` ]},
+  budget:{ turns:[
+    c => `Adding people costs money. Why should we pay for a delay that is not our fault?`,
+    c => `Can't your current team just work longer hours?`,
+    c => `Give me the cheapest option. I don't have time to read three of them.` ]},
+  fixed:{ turns:[
+    c => `Our launch on ${c.planned} is fixed. There is a press release. Move the features, not the date.`,
+    c => `What would it take to hit the date with the full scope?`,
+    c => `So you are telling me no. Say it plainly.` ]},
+  blame:{ turns:[
+    c => `Your team should have seen this coming three weeks ago.`,
+    c => `So who is accountable for the delay?`,
+    c => `OK. Send me a written recovery plan today.` ]}
+};
+let rs = { persona:null, turn:0, pass:0, total:0 };
+
+function ctxNow(){
+  const i = readInputs(); const a = analyse(i);
+  return { i, a, planned: fmtDate(i.planned), decisionBy: fmtDate(addWorkingDays(new Date(), 3)) };
+}
+function bubble(text, who){
+  const d = document.createElement('div');
+  d.className = 'bubble ' + who; d.textContent = text;
+  $('chat').appendChild(d); $('chat').scrollTop = $('chat').scrollHeight;
+}
+function updateScore(){
+  const p = rs.total ? Math.round(rs.pass / rs.total * 100) : 0;
+  $('score').textContent = rs.total ? `Score: ${rs.pass}/${rs.total} (${p}%)` : '';
+}
+function startScripted(){
+  if (!lastAnalysis) build();
+  rs = { persona: $('f_persona').value, turn: 0, pass: 0, total: 0 };
+  $('chat').innerHTML = ''; $('feedback').innerHTML = ''; $('nextRow').innerHTML = '';
+  $('replyArea').classList.remove('hidden'); $('answer').value = '';
+  updateScore(); clientTurn();
+}
+function clientTurn(){
+  const p = PERSONAS[rs.persona], c = ctxNow();
+  if (rs.turn >= p.turns.length){
+    bubble('[Client ends the call]', 'them');
+    $('replyArea').classList.add('hidden');
+    $('feedback').innerHTML = `<p><b>Call finished.</b> Replay with another persona, or change the numbers in tab 1 and start again.</p>`;
+    return;
+  }
+  bubble(p.turns[rs.turn](c), 'them');
+}
+function judge(text, persona){
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  const sorry = (text.match(/sorry|apolog/gi) || []).length;
+  const checks = [
+    { ok:/\d|day|week|date|%|monday|tuesday|wednesday|thursday|friday/i.test(text), label:'Gives a fact or number',
+      fix:'Put one number or date in the first two sentences.' },
+    { ok:/option|either|we can|choose|recommend|instead|trade/i.test(text), label:'Offers a way forward, not just bad news',
+      fix:'Name at least one option and your recommendation.' },
+    { ok:/decid|confirm|approve|need .*\b(by|before)\b|by (today|tomorrow|end of|mon|tue|wed|thu|fri|\d)/i.test(text), label:'Asks for a decision with a deadline',
+      fix:'End with: "I need [decision] by [day]."' },
+    { ok:!/guarantee|definitely|100%|no problem|for sure|don't worry|won't happen again/i.test(text), label:'No promise you cannot keep',
+      fix:'Replace "definitely" with your confidence and what it depends on.' },
+    { ok:sorry <= 1, label:'Owns it once, without over-apologising',
+      fix:'One apology, then move to the plan.' },
+    { ok:words <= 90, label:'Short enough to say on a call',
+      fix:'Under 90 words on a call. Send the detail in writing afterwards.' }
+  ];
+  if (persona.priority) checks.push({ ok:/rank|order|which|most important|first|top/i.test(text), label:'Forces a ranking when everything is "priority"',
+      fix:'Ask: "If we can only deliver three things by that date, which three?"' });
+  return checks;
+}
+function modelAnswer(c){
+  const a = c.a, i = c.i;
+  return `Here is where we are: ${i.what || 'the blocker is still open'}. If nothing changes we finish ${i.slip} working days late. ` +
+    `We have three ways forward: A, defer about ${a.pct}% of scope to a second release; ` +
+    `B, add ${i.add || 'extra'} ${i.add === 1 ? 'person' : 'people'}, which recovers about ${a.gainB} of ${i.slip} days; ` +
+    `or C, move go-live to ${fmtDate(a.newDate)} with full scope. I recommend ${REC_LABEL[a.rec].toLowerCase()}. ` +
+    `I need your decision by ${c.decisionBy}.`;
+}
+function checkScripted(){
+  const text = $('answer').value;
+  if (!text.trim()) return;
+  bubble(text, 'me');
+  const p = PERSONAS[rs.persona], c = ctxNow();
+  const checks = judge(text, p);
+  const passed = checks.filter(x => x.ok).length;
+  rs.pass += passed; rs.total += checks.length; updateScore();
+  $('feedback').innerHTML = `
+    <p><b>${passed} of ${checks.length} checks passed.</b></p>
+    <ul class="feedback">${checks.map(x => `<li class="${x.ok?'pass':'fail'}">${x.label}${x.ok?'':`<span class="fix">${x.fix}</span>`}</li>`).join('')}</ul>
+    <p><b>Model answer (adapt the words, keep the structure):</b></p>
+    <div class="say">${escapeHtml(modelAnswer(c))}</div>`;
+  $('answer').value = '';
+  rs.turn++;
+  $('nextRow').innerHTML = '<button class="primary" id="btnNext">Next pushback</button>';
+  $('btnNext').onclick = () => { $('feedback').innerHTML = ''; $('nextRow').innerHTML = ''; clientTurn(); };
+}
+
+/* ---------- wiring ---------- */
+function tab(which){
+  const prep = which === 'prep';
+  $('prep').classList.toggle('hidden', !prep);
+  $('rehearse').classList.toggle('hidden', prep);
+  $('tabPrep').classList.toggle('on', prep);
+  $('tabRehearse').classList.toggle('on', !prep);
+  if (!prep && !lastAnalysis) build();
+}
+$('tabPrep').onclick = () => tab('prep');
+$('tabRehearse').onclick = () => tab('rehearse');
+$('btnBuild').onclick = build;
+$('btnSample').onclick = loadSample;
+$('btnStart').onclick = startCall;
+$('btnCheck').onclick = checkReply;
+$('btnCopy').onclick = () => {
+  const t = $('brief').textContent;
+  if (navigator.clipboard) navigator.clipboard.writeText(t);
+  $('btnCopy').textContent = 'Copied';
+  setTimeout(() => $('btnCopy').textContent = 'Copy briefing', 1500);
+};
+/* ---------- live mode (Claude via the subAPI gateway) ---------- */
+// Empty string = same address that served this page (serve.mjs forwards /v1 and /health to the gateway).
+const GATEWAY = '';
+let liveMsgs = [], busy = false;
+const BRIEFS = {
+  priority:'A sponsor who says everything is priority and needs everything by the date. Refuses to choose between items unless pushed.',
+  sponsor:'An angry sponsor. This is the second time the project has slipped. Distrusts the project manager and wants accountability.',
+  budget:'A budget-focused finance lead. Hates extra spend and wants the cheapest option, fast.',
+  fixed:'A launch owner for a fixed event with a press release. Insists the date does not move and that the features move instead.',
+  blame:'A manager who blames the delivery team for missing the risk earlier and wants a named person accountable.'
+};
+function systemPrompt(key, c){
+  const finish = fmtDate(addWorkingDays(c.i.planned, c.i.slip));
+  return [
+    'You are playing a demanding client in a live project call. Stay in character as the client at all times. Never mention being an AI, a simulator or a model.',
+    'Persona: ' + BRIEFS[key],
+    `Project: ${c.i.project}. Blocker: ${BLOCKERS[c.i.blocker]}. ${c.i.what}`,
+    `Planned go-live: ${c.planned}. If nothing changes it finishes ${finish}, ${c.i.slip} working days late.`,
+    `Options the project manager may offer: A, defer about ${c.a.pct}% of scope; B, add ${c.i.add} people, recovering about ${c.a.gainB} of ${c.i.slip} days; C, move go-live to ${fmtDate(c.a.newDate)} with full scope.`,
+    'Reply in one to three short sentences, the way a client speaks on a call. Push back on vague answers. Ask for a specific date or a ranking when none is given. Accept a clear option with a clear decision and deadline. Do not coach the project manager and do not write stage directions.'
+  ].join('\n');
+}
+function setBusy(b){ busy = b; $('btnCheck').disabled = b; $('answer').disabled = b; }
+async function callGateway(messages){
+  const r = await fetch(GATEWAY + '/v1/chat/completions', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ model: $('f_model').value, messages })
+  });
+  if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()).slice(0, 200));
+  const j = await r.json();
+  return j.choices[0].message.content.trim();
+}
+async function checkGateway(){
+  try{
+    const r = await fetch(GATEWAY + '/health');
+    const j = await r.json();
+    const paused = (j.paused_providers && j.paused_providers.length) ? 'paused: ' + JSON.stringify(j.paused_providers) : 'no pauses';
+    $('gwStatus').textContent = 'Gateway: running, ' + paused + '.';
+  } catch(e){
+    $('gwStatus').textContent = 'Gateway: not reachable. Run npm start in the subapi folder, or switch to Scripted.';
+  }
+}
+function startLive(){
+  if (!lastAnalysis) build();
+  const c = ctxNow(), key = $('f_persona').value, p = PERSONAS[key];
+  rs = { persona:key, turn:0, pass:0, total:0 };
+  const opener = p.turns[0](c);
+  liveMsgs = [ {role:'system', content: systemPrompt(key, c)}, {role:'assistant', content: opener} ];
+  $('chat').innerHTML = ''; $('feedback').innerHTML = ''; $('nextRow').innerHTML = '';
+  $('replyArea').classList.remove('hidden'); $('btnEnd').classList.remove('hidden');
+  $('answer').value = ''; updateScore(); bubble(opener, 'them');
+  checkGateway();
+}
+function scoreAndShow(text){
+  const p = PERSONAS[rs.persona], c = ctxNow();
+  const checks = judge(text, p), passed = checks.filter(x => x.ok).length;
+  rs.pass += passed; rs.total += checks.length; updateScore();
+  $('feedback').innerHTML = `
+    <p><b>${passed} of ${checks.length} checks passed.</b></p>
+    <ul class="feedback">${checks.map(x => `<li class="${x.ok?'pass':'fail'}">${x.label}${x.ok?'':`<span class="fix">${x.fix}</span>`}</li>`).join('')}</ul>
+    <p><b>Model answer (adapt the words, keep the structure):</b></p>
+    <div class="say">${escapeHtml(modelAnswer(c))}</div>`;
+}
+async function checkLive(){
+  const text = $('answer').value;
+  if (!text.trim() || busy) return;
+  bubble(text, 'me');
+  liveMsgs.push({role:'user', content:text});
+  $('answer').value = '';
+  setBusy(true);
+  const typing = document.createElement('div');
+  typing.className = 'bubble them'; typing.textContent = 'Client is typing…';
+  $('chat').appendChild(typing);
+  try {
+    const reply = await callGateway(liveMsgs);
+    typing.remove();
+    liveMsgs.push({role:'assistant', content:reply});
+    bubble(reply, 'them');
+    scoreAndShow(text);
+  } catch(e){
+    typing.remove();
+    liveMsgs.pop();
+    $('chat').lastElementChild.remove();
+    $('answer').value = text;
+    bubble('Could not get the client reply: ' + e.message + '. Your reply is back in the box, so you can send it again.', 'them');
+  } finally {
+    setBusy(false); $('answer').focus();
+  }
+}
+function endLive(){
+  bubble('[Client ends the call]', 'them');
+  $('replyArea').classList.add('hidden'); $('btnEnd').classList.add('hidden');
+  $('feedback').innerHTML = `<p><b>Call finished.</b> ${rs.total ? 'Score: ' + rs.pass + '/' + rs.total + '.' : ''} Start again to rehearse another persona.</p>`;
+}
+function startCall(){
+  $('btnEnd').classList.add('hidden');
+  return $('f_mode').value === 'live' ? startLive() : startScripted();
+}
+function checkReply(){ return $('f_mode').value === 'live' ? checkLive() : checkScripted(); }
+$('btnEnd').onclick = endLive;
+$('f_mode').onchange = () => {
+  if ($('f_mode').value === 'live') checkGateway();
+  else $('gwStatus').textContent = 'Scripted mode does not need the gateway.';
+};
+
+/* ---------- options written by Claude (via subAPI) ---------- */
+const OPT_SYSTEM = `You are an experienced delivery lead helping a project manager prepare for a difficult client call about a delay. Use only the facts provided. Do not invent numbers. If a fact is missing, say so in "assumptions". Produce three recovery options: A (cut scope), B (add capacity), C (shift the date). Recommend one of them, or "B+A" if both are needed. Reply with only a JSON object, no other text, in this shape:
+{"recommendation":"A|B|C|B+A","recommendation_reason":"string","assumptions":["string"],"options":[{"id":"A|B|C","name":"string","what_changes":"string","key_numbers":"string","gains":"string","costs_and_risks":"string","what_to_ask_client":"string","say_it_like_this":"string"}]}
+Keep each text field under 40 words. say_it_like_this must be one or two sentences a project manager can say out loud.`;
+function clientFacts(){
+  const i = readInputs();
+  return {
+    project: i.project, blocker: BLOCKERS[i.blocker], what_happened: i.what,
+    planned_go_live: fmtDate(i.planned), slip_working_days: i.slip,
+    remaining_work_working_days_at_current_team: i.remaining, current_team_people: i.team,
+    people_you_could_add: i.add, ramp_up_weeks: i.ramp, work_can_be_split: i.parallel,
+    date_flexibility: i.hard, deferrable_items: i.defer,
+    decision_needed_by: fmtDate(addWorkingDays(new Date(), 3))
+  };
+}
+function parseJsonLoose(text){
+  const s = text.indexOf('{'), e = text.lastIndexOf('}');
+  if (s < 0 || e < s) throw new Error('Claude did not return a JSON object.');
+  return JSON.parse(text.slice(s, e + 1));
+}
+function renderClaude(d){
+  const opts = Array.isArray(d.options) ? d.options : [];
+  const cards = opts.map(o => `
+    <div class="card opt ${d.recommendation && String(d.recommendation).includes(o.id) ? 'rec' : ''}">
+      <h3>${escapeHtml(o.id || '')}. ${escapeHtml(o.name || '')}</h3>
+      <div class="pl">${escapeHtml(o.what_changes || '')}</div>
+      <div class="num" style="font-size:16px">${escapeHtml(o.key_numbers || '')}</div>
+      <div class="pros"><div class="plus">${escapeHtml(o.gains || '')}</div><div class="minus">${escapeHtml(o.costs_and_risks || '')}</div></div>
+      <p class="pl"><b>Ask the client:</b> ${escapeHtml(o.what_to_ask_client || '')}</p>
+      <div class="say">${escapeHtml(o.say_it_like_this || '')}</div>
+    </div>`).join('');
+  const assumptions = (d.assumptions || []).map(a => `<li>${escapeHtml(a)}</li>`).join('');
+  $('claudeOpts').innerHTML = `
+    <div class="card" style="margin-top:16px">
+      <h2>Options written by Claude</h2>
+      <p><b>Recommendation: ${escapeHtml(d.recommendation || '?')}.</b> ${escapeHtml(d.recommendation_reason || '')}</p>
+      ${assumptions ? `<p class="pl"><b>Assumptions to check:</b></p><ul>${assumptions}</ul>` : ''}
+      <p class="note">Compare these numbers with the formula options above. If they differ, check the inputs before you use either.</p>
+    </div>
+    <div class="options">${cards}</div>`;
+}
+async function generateWithClaude(){
+  const box = $('claudeOpts');
+  box.innerHTML = '<div class="card" style="margin-top:16px"><p class="pl">Asking Claude for three options. This can take up to a minute…</p></div>';
+  $('btnClaude').disabled = true;
+  try {
+    const r = await fetch(GATEWAY + '/v1/chat/completions', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({
+        model: $('g_model').value,
+        response_format: { type:'json_object' },
+        messages: [
+          { role:'system', content: OPT_SYSTEM },
+          { role:'user', content: 'Facts:\n' + JSON.stringify(clientFacts(), null, 2) }
+        ]
+      })
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()).slice(0, 200));
+    const j = await r.json();
+    renderClaude(parseJsonLoose(j.choices[0].message.content));
+  } catch(e){
+    box.innerHTML = `<div class="card" style="margin-top:16px"><p class="warn"><b>Could not get options from Claude.</b> ${escapeHtml(e.message)}</p><p class="pl">Check that npm start is running in the subapi folder. The formula options above still work.</p></div>`;
+  } finally {
+    $('btnClaude').disabled = false;
+  }
+}
+$('btnClaude').onclick = generateWithClaude;
+
+loadSample();
+</script>
+</body>
+</html>
