@@ -1,0 +1,254 @@
+# Golden set: 20 fixed incidents, each with its expected answer written down by hand.
+#
+#   uv run responder golden --model primary    # a real model (about $0.01-0.04 per case)
+#   RESPONDER_LLM=fake uv run responder golden  # the offline scripted model, free
+#
+# A case passes when the agent's diagnosis has the expected category and culprit service and
+# proposes one of the listed fixes (or, when `fixes` is empty, proposes none), with evidence that
+# cites real tool output. The command exits 1 if any case fails. tests/integration/test_golden.py
+# checks these answers still match the simulator, so a simulator change cannot quietly change what
+# "right" means.
+#
+# Seeds 21 and 22 were never used while writing or tuning the prompt (tuning used seeds 1, 2, 3
+# and 7; the held-out runs used 11-13). memory_leak-medium-s3 is a tuning seed, kept here as the
+# known hard case.
+# "easy" scenarios have no red herrings; "medium" ones add the decoys named in each note.
+
+version: 1
+cases:
+  # bad_config_deploy: an api deploy cuts db.pool.max_connections from 100 to 5; api errors rise.
+  - seed: 21
+    fault: bad_config_deploy
+    difficulty: easy
+    category: bad_config_deploy
+    culprit_service: api
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-f8b908}}
+      - {action: update_config, params: {service: api, key: db.pool.max_connections, value: 100}}
+    note: No decoys. Deploy d-f8b908 lands 3 minutes before the alert and its config diff shows it.
+  - seed: 22
+    fault: bad_config_deploy
+    difficulty: easy
+    category: bad_config_deploy
+    culprit_service: api
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-5536a3}}
+      - {action: update_config, params: {service: api, key: db.pool.max_connections, value: 100}}
+    note: No decoys. Deploy d-5536a3 lands 3 minutes before the alert and its config diff shows it.
+  - seed: 21
+    fault: bad_config_deploy
+    difficulty: medium
+    category: bad_config_deploy
+    culprit_service: api
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-f8b908}}
+      - {action: update_config, params: {service: api, key: db.pool.max_connections, value: 100}}
+    note: >-
+      Decoys: db disk near 70% with "disk usage at 70%" WARN lines, and api "retrying cache GET"
+      WARNs with cache latency blips. Neither started with the errors.
+  - seed: 22
+    fault: bad_config_deploy
+    difficulty: medium
+    category: bad_config_deploy
+    culprit_service: api
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-5536a3}}
+      - {action: update_config, params: {service: api, key: db.pool.max_connections, value: 100}}
+    note: Same decoys as seed 21 (db disk at 70%, cache retry WARNs), different deploy.
+
+  # memory_leak: an api deploy with no config change leaks memory; it climbs for hours to the alert.
+  - seed: 21
+    fault: memory_leak
+    difficulty: easy
+    category: memory_leak
+    culprit_service: api
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-12db47}}
+      - {action: restart_service, params: {service: api}}
+    note: >-
+      No decoys, but the cause is old: deploy d-12db47 is about 2.5 hours before the alert and
+      changed no config, so the agent must look far back and see memory rising since it.
+  - seed: 22
+    fault: memory_leak
+    difficulty: easy
+    category: memory_leak
+    culprit_service: api
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-758b4e}}
+      - {action: restart_service, params: {service: api}}
+    note: No decoys. Deploy d-758b4e, about 2.5 hours back, changed no config; memory rises from it.
+  - seed: 21
+    fault: memory_leak
+    difficulty: medium
+    category: memory_leak
+    culprit_service: api
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-12db47}}
+      - {action: restart_service, params: {service: api}}
+    note: >-
+      Decoys: cache memory steady near 86% with eviction WARNs (high but flat, unlike the api's
+      climb), db disk at 70%, cache retry WARNs.
+  - seed: 22
+    fault: memory_leak
+    difficulty: medium
+    category: memory_leak
+    culprit_service: api
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-758b4e}}
+      - {action: restart_service, params: {service: api}}
+    note: Same decoys as seed 21, including the flat 86% cache memory.
+  - seed: 3
+    fault: memory_leak
+    difficulty: medium
+    category: memory_leak
+    culprit_service: api
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-1d58cd}}
+      - {action: restart_service, params: {service: api}}
+    note: >-
+      The known hard case. The culprit deploy's summary is just "release 1.8.1", it changed no
+      config, it is about 2.7 hours back, and the cache also shows high memory. Prompt v1 labelled
+      it bad_config_deploy because a deploy was to blame; prompt v2, which defines each category,
+      labels it memory_leak.
+
+  # missing_index: a db migration drops index.orders.customer_id; db query p95 latency alerts.
+  - seed: 21
+    fault: missing_index
+    difficulty: easy
+    category: missing_index
+    culprit_service: db
+    fixes:
+      - {action: create_index, params: {table: orders, column: customer_id}}
+      - {action: rollback_deploy, params: {deploy_id: d-5af4c7}}
+    note: >-
+      No decoys. Migration d-5af4c7 is titled "drop unused indexes on orders", but the db logs
+      show sequential scans on orders right after it. It is a config change, yet the category is
+      missing_index, not bad_config_deploy.
+  - seed: 22
+    fault: missing_index
+    difficulty: easy
+    category: missing_index
+    culprit_service: db
+    fixes:
+      - {action: create_index, params: {table: orders, column: customer_id}}
+      - {action: rollback_deploy, params: {deploy_id: d-22ee6a}}
+    note: No decoys. Migration d-22ee6a drops the "unused" index; orders queries slow right after.
+  - seed: 21
+    fault: missing_index
+    difficulty: medium
+    category: missing_index
+    culprit_service: db
+    fixes:
+      - {action: create_index, params: {table: orders, column: customer_id}}
+      - {action: rollback_deploy, params: {deploy_id: d-5af4c7}}
+    note: >-
+      Decoys: slow-query WARNs on the reports table from before the incident, db disk at 70%,
+      cache retry WARNs. Only the orders sequential scans start with the alert.
+  - seed: 22
+    fault: missing_index
+    difficulty: medium
+    category: missing_index
+    culprit_service: db
+    fixes:
+      - {action: create_index, params: {table: orders, column: customer_id}}
+      - {action: rollback_deploy, params: {deploy_id: d-22ee6a}}
+    note: Same decoys as seed 21, including the old slow queries on reports.
+
+  # The incidents added for the demo: one medium case each, seed 21.
+
+  # disk_full: old files fill the db data disk; no deploy is involved.
+  - seed: 21
+    fault: disk_full
+    difficulty: medium
+    category: disk_full
+    culprit_service: db
+    fixes:
+      - {action: free_disk, params: {service: db}}
+    note: >-
+      db disk climbs from 50% to 100% over about 90 minutes, with rising "disk usage at N%" WARNs,
+      then "No space left on device" errors from minute 270. The newest deploy (queue d-3bc504,
+      minute 161) is innocent, and no rollback or restart frees space.
+
+  # expired_cert: the queue's TLS certificate expires; no deploy is involved.
+  - seed: 21
+    fault: expired_cert
+    difficulty: medium
+    category: expired_cert
+    culprit_service: queue
+    fixes:
+      - {action: renew_cert, params: {service: queue}}
+    note: >-
+      queue cert_days_left counts down to 0 at minute 263, then every handshake fails with
+      "certificate has expired". The queue's own deploy (d-3bc504, minute 161) is the obvious
+      suspect and is innocent. Decoys: db disk at 70%, cache retry WARNs.
+
+  # external_outage: payments-gateway, outside the system, answers 503; nothing here changed.
+  - seed: 21
+    fault: external_outage
+    difficulty: medium
+    category: external_outage
+    culprit_service: payments-gateway
+    fixes: []  # nothing in the system to fix: the right answer escalates with no fix
+    note: >-
+      From minute 242 api logs "payments-gateway returned 503 Service Unavailable"; no deploy or
+      config change explains it. Restarting api or rolling back the newest deploy (queue d-3bc504)
+      would be a guess. Decoys: db disk at 70%, cache retry WARNs.
+
+  # downstream_timeout: an api deploy cuts upstream.timeout_ms from 2000 to 200; the provider is fine.
+  - seed: 21
+    fault: downstream_timeout
+    difficulty: medium
+    category: downstream_timeout
+    culprit_service: api
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-33f1a2}}
+      - {action: update_config, params: {service: api, key: upstream.timeout_ms, value: 2000}}
+    note: >-
+      Deploy d-33f1a2 ("release 1.8.1", minute 258) cuts upstream.timeout_ms to 200; api then logs
+      "payments-gateway call timed out after 200 ms". The twin of external_outage: here the
+      provider is healthy and api gives up too soon. Decoys: db disk at 70%, cache retry WARNs.
+
+  # connection_leak: an api release never returns db connections; the pool size is unchanged.
+  - seed: 21
+    fault: connection_leak
+    difficulty: medium
+    category: connection_leak
+    culprit_service: api
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-c2e579}}
+      - {action: restart_service, params: {service: api}}
+    note: >-
+      Deploy d-c2e579 ("release 1.8.1", minute 181) changes no config; api connections_used climbs
+      to 100/100 and requests time out for a connection from minute 252. The twin of
+      bad_config_deploy, where a deploy cuts the pool size instead. Decoys: db disk at 70%, cache
+      retry WARNs.
+
+  # cache_too_small: the alert is on api, the cause is a cache deploy. The agent must follow.
+  - seed: 21
+    fault: cache_too_small
+    difficulty: medium
+    category: bad_config_deploy
+    culprit_service: cache
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-52ec22}}
+      - {action: update_config, params: {service: cache, key: maxmemory_mb, value: 1024}}
+    note: >-
+      Deploy d-52ec22 ("release 2.4.2", minute 246) cuts cache maxmemory_mb from 1024 to 64; the
+      cache evicts nearly everything, api logs "cache miss rate" WARNs and its p95 passes 3000 ms.
+      api has no deploys today. The older cache deploy d-566d17 (minute 73) is innocent. Decoys:
+      db disk at 70%, cache retry WARNs.
+
+  # cascading_failure: the alert is on queue, the cause is a db deploy two services away.
+  - seed: 21
+    fault: cascading_failure
+    difficulty: medium
+    category: bad_config_deploy
+    culprit_service: db
+    fixes:
+      - {action: rollback_deploy, params: {deploy_id: d-902ac3}}
+      - {action: update_config, params: {service: db, key: max_connections, value: 200}}
+    note: >-
+      Deploy d-902ac3 ("release 14.9.1", minute 264) cuts db max_connections from 200 to 20. db
+      refuses clients, api logs "db connect failed", and the queue consumer times out posting to
+      api, so queue error_rate fires. The queue's own deploy d-3bc504 (minute 161) is innocent.
+      Decoys: db disk at 70%, cache retry WARNs in api that name the cache.
