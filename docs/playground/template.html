@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FundLens AI — Playground</title>
+<style>
+  :root { color-scheme: light;
+    --bg: #f6f7f9; --card: #ffffff; --ink: #1d2433; --muted: #5d6677; --line: #e1e5ec;
+    --accent: #2f6fde; --accent-soft: #e8f0fd; --good: #1f8a4c; --good-soft: #e5f5ec;
+    --bad: #c23b3b; --bad-soft: #fbeaea; --warn: #b7791f; --warn-soft: #fdf3e1;
+    --code: #0f172a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 17px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         color: var(--ink); background: var(--bg); }
+  header { background: var(--card); border-bottom: 1px solid var(--line); padding: 18px 32px 0; }
+  header h1 { margin: 0; font-size: 26px; }
+  header p { margin: 4px 0 12px; color: var(--muted); }
+  .badges span { display: inline-block; font-size: 13px; background: var(--accent-soft); color: var(--accent);
+                 border-radius: 999px; padding: 2px 10px; margin-right: 6px; }
+  nav { display: flex; gap: 4px; margin-top: 14px; }
+  nav button { border: 0; background: none; font: inherit; padding: 10px 18px; cursor: pointer; color: var(--muted);
+               border-bottom: 3px solid transparent; }
+  nav button.on { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+  main { max-width: 1280px; margin: 0 auto; padding: 24px 32px 60px; }
+  section.tab { display: none; } section.tab.on { display: block; }
+  h2 { font-size: 22px; margin: 28px 0 10px; } h2:first-child { margin-top: 0; }
+  h3 { font-size: 18px; margin: 0 0 8px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
+  .grid2 { display: grid; grid-template-columns: 1.6fr 1fr; gap: 18px; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .muted { color: var(--muted); } .small { font-size: 14px; }
+  .callout { background: var(--accent-soft); border-left: 4px solid var(--accent); padding: 10px 14px; border-radius: 6px; }
+  table { border-collapse: collapse; width: 100%; font-size: 15px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #f0f2f6; font-weight: 600; }
+  td.hl, th.hl { background: var(--good-soft); font-weight: 600; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  pre { background: var(--code); color: #e2e8f0; padding: 14px 16px; border-radius: 10px; font-size: 13.5px;
+        overflow: auto; max-height: 420px; margin: 0; line-height: 1.45; }
+  code.inline { background: #eef1f5; padding: 1px 6px; border-radius: 4px; font-size: 0.9em; }
+  button.btn { font: inherit; font-size: 15px; border: 1px solid var(--line); background: var(--card);
+               padding: 7px 14px; border-radius: 8px; cursor: pointer; }
+  button.btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.btn.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  button.btn:disabled { opacity: .5; cursor: default; }
+  select { font: inherit; font-size: 15px; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line); max-width: 100%; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+
+  /* flow diagram */
+  svg .node rect { fill: #fff; stroke: #9aa5b8; stroke-width: 1.5; rx: 10; transition: all .25s; }
+  svg .node text { font-size: 14px; fill: var(--ink); text-anchor: middle; dominant-baseline: middle; pointer-events: none; }
+  svg .node { cursor: pointer; }
+  svg .node.core rect { stroke: var(--accent); stroke-width: 2; }
+  svg .node.ext rect { fill: #f8fafc; stroke-dasharray: 5 4; }
+  svg .node.active rect { fill: var(--accent); stroke: var(--accent); }
+  svg .node.active text { fill: #fff; font-weight: 600; }
+  svg .node.lit rect { fill: var(--warn-soft); stroke: var(--warn); }
+  svg .node.sel rect { stroke: var(--ink); stroke-width: 3; }
+  svg .edge { stroke: #9aa5b8; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+  svg .edge.dash { stroke-dasharray: 4 4; }
+  svg .elabel { font-size: 12px; fill: var(--muted); text-anchor: middle; }
+
+  /* replay */
+  .counters { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0; }
+  .counter { background: #f0f2f6; border-radius: 10px; padding: 8px 12px; }
+  .counter b { display: block; font-size: 22px; }
+  .counter span { font-size: 13px; color: var(--muted); }
+  #timeline { display: flex; flex-direction: column; gap: 10px; max-height: 560px; overflow: auto; padding-right: 4px; }
+  .ev { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; background: #fff; animation: pop .3s ease; }
+  .ev .tag { font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+  .ev.model { border-left: 4px solid var(--accent); } .ev.model .tag { color: var(--accent); }
+  .ev.tools { border-left: 4px solid var(--warn); } .ev.tools .tag { color: var(--warn); }
+  .ev.answer { border-left: 4px solid var(--good); } .ev.answer .tag { color: var(--good); }
+  .ev.limit { border-left: 4px solid var(--bad); }
+  .chips span { display: inline-block; font-size: 13px; background: #eef1f5; border-radius: 6px; padding: 1px 8px; margin: 3px 4px 0 0; }
+  .chips span.key { background: var(--warn-soft); }
+  details summary { cursor: pointer; font-size: 13px; color: var(--muted); margin-top: 6px; }
+  details pre { max-height: 260px; margin-top: 6px; font-size: 12.5px; }
+  mark { background: #c9f0d6; color: #0f5131; padding: 0 3px; border-radius: 4px; font-weight: 600; }
+  .answer-body table { font-size: 14px; margin: 6px 0; }
+  .answer-body ul { margin: 4px 0; padding-left: 22px; }
+  @keyframes pop { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+  /* langgraph tab */
+  .steps-nav { display: flex; gap: 8px; margin-bottom: 14px; }
+  .jobs li { margin: 4px 0; }
+  .bar-row { display: grid; grid-template-columns: 150px 1fr 150px; align-items: center; gap: 10px; margin: 6px 0; font-size: 15px; }
+  .bar { height: 24px; border-radius: 6px; background: #c5ccd8; transition: width .6s ease; }
+  .bar.best { background: var(--good); }
+  .bar.worst { background: var(--bad); }
+
+  /* evals */
+  .layer { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-top: 10px; opacity: .35; transition: opacity .3s; }
+  .layer.lit { opacity: 1; }
+  .check { font-size: 14.5px; margin: 3px 0; }
+  .ok { color: var(--good); font-weight: 700; } .no { color: var(--bad); font-weight: 700; }
+  .badge { display: inline-block; font-size: 12.5px; font-weight: 700; border-radius: 6px; padding: 2px 8px; cursor: pointer; }
+  .badge.PASS { background: var(--good-soft); color: var(--good); }
+  .badge.FAIL { background: var(--bad-soft); color: var(--bad); }
+  .badge.PROVIDER_ERROR { background: var(--warn-soft); color: var(--warn); }
+  .outcome { font-size: 20px; margin-top: 12px; }
+  .stat { font-size: 30px; font-weight: 700; }
+  footer { text-align: center; color: var(--muted); font-size: 13px; padding: 20px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>FundLens AI — how it works, why LangGraph, and how we know it works</h1>
+  <p>Natural-language research agent for Indian mutual funds and BSE stocks · Rise Up, Week 1</p>
+  <div class="badges"><span>LangGraph 1.2.25</span><span>Claude Sonnet via subAPI (OpenAI SDK)</span><span>MFapi.in · Alpha Vantage</span><span>Replays recorded runs — no live calls</span></div>
+  <nav>
+    <button data-tab="how" class="on">1 · How it works</button>
+    <button data-tab="why">2 · Why LangGraph</button>
+    <button data-tab="evals">3 · Evals</button>
+  </nav>
+</header>
+
+<main>
+<!-- ============ TAB 1 ============ -->
+<section class="tab on" id="tab-how">
+  <div class="grid2">
+    <div class="card">
+      <h3>The agent graph <span class="muted small">— click any box</span></h3>
+      <svg id="flow" viewBox="0 0 800 330" width="100%">
+        <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9aa5b8"/></marker></defs>
+        <path class="edge" d="M140,160 L188,160"/>
+        <path class="edge" d="M330,148 L428,148"/><text class="elabel" x="380" y="140">tool calls</text>
+        <path class="edge" d="M428,176 L330,176"/><text class="elabel" x="380" y="194">results</text>
+        <path class="edge" d="M260,190 L260,250"/><text class="elabel" x="300" y="226">final answer</text>
+        <path class="edge" d="M500,190 L500,250"/><text class="elabel" x="545" y="226">limit hit</text>
+        <path class="edge" d="M430,280 L332,280"/>
+        <path class="edge dash" d="M260,130 L260,72"/>
+        <path class="edge dash" d="M570,150 L628,75"/><path class="edge dash" d="M570,162 L628,162"/><path class="edge dash" d="M570,175 L628,250"/>
+        <g class="node" data-node="question"><rect x="20" y="135" width="120" height="50"/><text x="80" y="160">Question</text></g>
+        <g class="node core" data-node="call_model"><rect x="190" y="130" width="140" height="60"/><text x="260" y="160">call_model</text></g>
+        <g class="node core" data-node="run_tools"><rect x="430" y="130" width="140" height="60"/><text x="500" y="160">run_tools</text></g>
+        <g class="node core" data-node="answer"><rect x="190" y="252" width="140" height="56"/><text x="260" y="280">Answer</text></g>
+        <g class="node core" data-node="stop_at_limit"><rect x="430" y="252" width="140" height="56"/><text x="500" y="280">stop_at_limit</text></g>
+        <g class="node ext" data-node="claude"><rect x="175" y="15" width="170" height="56"/><text x="260" y="43">Claude (subAPI)</text></g>
+        <g class="node ext" data-node="mfapi"><rect x="630" y="45" width="150" height="50"/><text x="705" y="70">MFapi.in</text></g>
+        <g class="node ext" data-node="alpha"><rect x="630" y="137" width="150" height="50"/><text x="705" y="162">Alpha Vantage</text></g>
+        <g class="node ext" data-node="analytics"><rect x="630" y="228" width="150" height="50"/><text x="705" y="253">analytics.py</text></g>
+      </svg>
+      <div id="node-info" class="callout small">Click a box to see what it does.</div>
+    </div>
+    <div class="card">
+      <h3>The 4 tools</h3>
+      <table class="small">
+        <tr><th>Tool</th><th>Source</th><th>Returns</th></tr>
+        <tr><td><code>search_mutual_funds</code></td><td>MFapi</td><td>scheme names + codes</td></tr>
+        <tr><td><code>get_mutual_fund_nav</code></td><td>MFapi</td><td>latest NAV, or period return / CAGR / high-low</td></tr>
+        <tr><td><code>compare_mutual_funds</code></td><td>MFapi</td><td>2–4 funds on a common date range, ranking</td></tr>
+        <tr><td><code>get_stock_history</code></td><td>Alpha Vantage</td><td>BSE closes, return, high-low</td></tr>
+      </table>
+      <p class="callout" style="margin-top:14px"><b>The LLM never does arithmetic.</b> Tools return numbers already computed in Python (<code class="inline">return_pct</code>, <code class="inline">cagr_pct</code>, <code class="inline">common_range</code>). The model only chooses tools and quotes the results. A fund's ~5,000-row NAV history never reaches the model.</p>
+      <p class="small muted">Every run writes a trace: graph path, each model call (tokens, latency) and each tool call (arguments, result, latency). The replay below is built from those traces.</p>
+    </div>
+  </div>
+
+  <h2>Replay a real run</h2>
+  <div class="card">
+    <div class="row">
+      <select id="trace-select"></select>
+      <button class="btn primary" id="play">▶ Play</button>
+      <button class="btn" id="step">Step</button>
+      <button class="btn" id="reset">Reset</button>
+      <span class="muted small" id="trace-meta"></span>
+    </div>
+    <div class="counters">
+      <div class="counter"><b id="c-model">0</b><span>model calls</span></div>
+      <div class="counter"><b id="c-tools">0</b><span>tool calls</span></div>
+      <div class="counter"><b id="c-tokens">0</b><span>tokens</span></div>
+      <div class="counter"><b id="c-time">0.0 s</b><span>recorded time</span></div>
+    </div>
+    <div id="timeline"></div>
+  </div>
+</section>
+
+<!-- ============ TAB 2 ============ -->
+<section class="tab" id="tab-why">
+  <div class="steps-nav">
+    <button class="btn on" data-step="1">1 · Before: raw loop</button>
+    <button class="btn" data-step="2">2 · The test: 3 frameworks</button>
+    <button class="btn" data-step="3">3 · After: LangGraph</button>
+  </div>
+
+  <div class="why-step" data-step="1">
+    <div class="grid2">
+      <div class="card"><h3>Tuesday: the agent written by hand <span class="muted small">— backend/src/agent/agent_loop.py</span></h3><pre id="raw-snippet"></pre></div>
+      <div class="card">
+        <h3>What I had to write myself</h3>
+        <ol class="jobs">
+          <li><b>Conversation state</b> — a plain <code class="inline">messages</code> list, appended by hand</li>
+          <li><b>Routing</b> — <code class="inline">if not response.tool_calls</code> → stop, else run tools</li>
+          <li><b>Step limits & stop reasons</b> — iteration counter, 4 exit paths</li>
+          <li><b>Errors</b> — model errors, tool errors, empty replies</li>
+          <li><b>Tracing</b> — 147 lines of custom recording</li>
+        </ol>
+        <p class="stat">≈ 360 lines</p><p class="muted">loop + tracing + LLM wrapper + tool registry</p>
+        <p class="callout">It worked (4 model calls, recovered from the fund rename). Building it first showed exactly <b>which jobs a framework should take over</b> — so the framework choice could be tested, not guessed.</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="why-step" data-step="2" hidden>
+    <div class="card">
+      <h3>Same tools, same prompt, same model, same question — 4 scenarios</h3>
+      <div class="row" id="scenario-buttons" style="margin-bottom:12px">
+        <button class="btn on" data-scn="normal">Normal question</button>
+        <button class="btn" data-scn="bad_input">Bad input</button>
+        <button class="btn" data-scn="api_down">API down</button>
+        <button class="btn" data-scn="step_limit">Step limit</button>
+        <button class="btn" data-scn="cost">Cost</button>
+      </div>
+      <div id="scenario"></div>
+      <p class="small muted" style="margin-top:12px">Single runs per scenario (Wed 2026-12-02/03) — source: experiments/RESULTS.md. Latency and tokens vary between runs.</p>
+    </div>
+  </div>
+
+  <div class="why-step" data-step="3" hidden>
+    <div class="grid2">
+      <div class="card"><h3>Thursday: the whole agent as a graph <span class="muted small">— graph_agent.py</span></h3><pre id="graph-snippet"></pre>
+        <p class="small muted" style="margin-top:10px">Tools, argument validation and the LLM wrapper from Tuesday were reused unchanged — a migration, not a rewrite.</p></div>
+      <div class="card">
+        <h3>Why LangGraph</h3>
+        <ol>
+          <li><b>Works with our gateway, no hacks.</b> Plain OpenAI SDK → we control exactly what is sent. CrewAI forces <code class="inline">strict: true</code>, which subAPI rejects.</li>
+          <li><b>Control where finance needs it.</b> Strictest argument validation, exact step limits, our own stop reasons.</li>
+          <li><b>Predictable cost.</b> Fewest tokens in the spike, hard cap of 8 model calls, no surprise retries, real token counts in every trace.</li>
+        </ol>
+        <p class="callout small"><b>Trade-off we accepted:</b> we write tool schemas by hand (LangChain generates them) — in exchange for stricter validation.</p>
+        <p class="small muted">Why not multi-agent (CrewAI)? FundLens is one research flow — find, fetch, compute, answer. A researcher → writer hand-off added a model call, +59% tokens, and lost a detail, with no accuracy gain.</p>
+      </div>
+    </div>
+    <h2>What LangGraph replaced — and why it matters here</h2>
+    <div class="card">
+      <table>
+        <tr><th>Job in the raw loop</th><th>LangGraph feature</th><th>Why it matters for FundLens</th></tr>
+        <tr><td>Manual <code class="inline">messages.append</code></td><td>Typed state + <code class="inline">operator.add</code> reducer</td><td>No lost or duplicated messages across multi-step fund lookups</td></tr>
+        <tr><td><code class="inline">if / else</code> routing</td><td>Conditional edges</td><td>Clear path: search → NAV / compare → answer</td></tr>
+        <tr><td>Iteration counter</td><td><code class="inline">stop_at_limit</code> node + <code class="inline">recursion_limit</code></td><td>A confused model can't loop or burn the subAPI allowance</td></tr>
+        <tr><td>147 lines of tracing</td><td><code class="inline">stream_mode=["updates","values"]</code></td><td>Node path + timings in every trace — what the evals read</td></tr>
+        <tr><td>Validation</td><td>Kept our <code class="inline">ToolRegistry</code> in <code class="inline">run_tools</code></td><td>Bad input rejected before MFapi; structured errors the model can explain</td></tr>
+        <tr><td>(new)</td><td>Nodes, branches, checkpointers</td><td>Indicators or portfolio review = a new node, not a rewrite</td></tr>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ TAB 3 ============ -->
+<section class="tab" id="tab-evals">
+  <h2>Four layers of evaluation</h2>
+  <div class="grid4" id="layers"></div>
+
+  <h2>Grade a golden case, step by step</h2>
+  <div class="grid2">
+    <div class="card">
+      <div class="row">
+        <select id="case-select"></select>
+        <select id="run-select"></select>
+        <button class="btn primary" id="grade">Grade it</button>
+      </div>
+      <div id="case-spec" style="margin-top:12px"></div>
+      <div class="layer" id="layer1"><h3>① Tool checks — did it pick the right tools?</h3><div></div></div>
+      <div class="layer" id="layer2"><h3>② Completed — finished normally, not crashed or at the limit?</h3><div></div></div>
+      <div class="layer" id="layer3"><h3>③ Answer vs trace — does the answer quote what the tools returned?</h3><div></div></div>
+      <div id="outcome"></div>
+    </div>
+    <div class="card">
+      <h3>Why no expected values are stored <span class="muted small">— illustrative examples</span></h3>
+      <p>NAVs change every day, so a fixed "expected answer" would go stale by tomorrow. Instead the checker reads <b>this run's trace</b> and asks whether the answer quotes the same values the tools returned:</p>
+      <table class="small">
+        <tr><th>Tool returned</th><th>Answer said</th><th></th></tr>
+        <tr><td><code>1181.10000</code></td><td>"₹<mark>1,181.10</mark>"</td><td class="ok">✓ match</td></tr>
+        <tr><td><code>2026-12-02</code></td><td>"<mark>2 December 2026</mark>"</td><td class="ok">✓ match</td></tr>
+        <tr><td><code>return_pct: 12.37</code></td><td>"about 12%"</td><td class="no">✗ fail</td></tr>
+        <tr><td>scheme codes from search</td><td>code 120503 not in results</td><td class="no">✗ invented</td></tr>
+      </table>
+      <h3 style="margin-top:18px">Three outcomes</h3>
+      <p class="small"><span class="badge PASS">PASS</span> every check passed<br>
+      <span class="badge FAIL">FAIL</span> the agent behaved wrongly — a real bug<br>
+      <span class="badge PROVIDER_ERROR">PROVIDER_ERROR</span> MFapi / Alpha Vantage / subAPI broke and a check failed — excluded from the pass rate, so an outage isn't blamed on the agent</p>
+    </div>
+  </div>
+
+  <h2>Results of the 15 golden cases</h2>
+  <div class="card">
+    <div class="row" id="run-summaries" style="gap:28px;margin-bottom:12px"></div>
+    <table id="results-table"></table>
+    <p class="small muted" style="margin-top:10px">Click a badge to grade that case. Thursday's first run: 15/15 PASS.</p>
+  </div>
+
+  <h2>Honest gaps</h2>
+  <div class="grid4">
+    <div class="card small"><b>One run per case.</b> Model output varies — run each case 3–5× to measure how reliably it passes.</div>
+    <div class="card small"><b>Text matching, not meaning.</b> The right number in a misleading sentence still passes; an LLM judge could cover clarity.</div>
+    <div class="card small"><b>One stock case.</b> Alpha Vantage's free tier (~25 requests/day) limits stock coverage.</div>
+    <div class="card small"><b>No cost limits.</b> Tokens and latency are recorded but never fail a case.</div>
+  </div>
+</section>
+</main>
+<footer id="footer"></footer>
+
+<script>
+const DATA = /*__DATA__*/;
+
+// ---------- helpers ----------
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const fmt = n => Number(n || 0).toLocaleString("en-IN");
+
+function tableHTML(headers, rows, hlCols = []) {
+  const th = headers.map((h, i) => `<th class="${hlCols.includes(i) ? "hl" : ""}">${esc(h)}</th>`).join("");
+  const tr = rows.map(r => "<tr>" + r.map((c, i) => `<td class="${hlCols.includes(i) ? "hl" : ""}">${esc(c)}</td>`).join("") + "</tr>").join("");
+  return `<table><tr>${th}</tr>${tr}</table>`;
+}
+
+// tabs
+$$("nav button").forEach(b => b.onclick = () => {
+  $$("nav button").forEach(x => x.classList.toggle("on", x === b));
+  $$("section.tab").forEach(s => s.classList.toggle("on", s.id === "tab-" + b.dataset.tab));
+});
+
+// ---------- TAB 1: flow diagram ----------
+const NODE_INFO = {
+  question: "The user's question in plain English, from the CLI (backend/src/main.py). LangGraph is the default agent; --agent raw runs Tuesday's loop.",
+  call_model: "Sends the conversation + the 4 tool schemas to Claude. Claude either asks for tools (→ run_tools) or writes the final answer (→ Answer). Each call is traced with tokens and latency.",
+  run_tools: "Validates every requested call with our ToolRegistry (rejects empty or unexpected arguments), runs the tools — several in one turn if asked — and feeds structured results back. Errors go back to the model as {ok:false, error}, never a crash.",
+  answer: "Claude's final answer, quoting the numbers the tools computed. The run ends with status 'completed'.",
+  stop_at_limit: "Safety stop: after GRAPH_AGENT_MAX_MODEL_CALLS (8) model calls the graph ends with a clear message instead of looping. LangGraph's recursion_limit is a second backstop.",
+  claude: "Claude Sonnet (subAPI default, low effort) behind a local OpenAI-compatible gateway at 127.0.0.1:8787. We send no strict / temperature / max_tokens (the gateway rejects them) and keep retries at 0 so failures don't burn allowance.",
+  mfapi: "MFapi.in — free, no key. Search, latest NAV and full NAV history. Timeouts / 5xx are retried once (added Friday after the evals found random hangs).",
+  alpha: "Alpha Vantage — free key, ~25 requests/day, ~100 trading days (compact). Only .BSE symbols verified. Never retried, to protect the quota.",
+  analytics: "Pure Python: returns, CAGR, highs/lows, common date ranges. The full NAV history is summarised here and never sent to the model.",
+};
+const flowNodes = $$("#flow .node");
+flowNodes.forEach(g => g.onclick = () => {
+  flowNodes.forEach(x => x.classList.toggle("sel", x === g));
+  $("#node-info").innerHTML = `<b>${esc(g.querySelector("text").textContent)}</b> — ${esc(NODE_INFO[g.dataset.node])}`;
+});
+function lightFlow(active, lit = []) {
+  flowNodes.forEach(g => {
+    g.classList.toggle("active", g.dataset.node === active);
+    g.classList.toggle("lit", lit.includes(g.dataset.node));
+  });
+}
+
+// ---------- TAB 1: replay ----------
+const KEY_FIELDS = /^(latest_nav|latest_nav_date|nav|return_pct|cagr_pct|start_nav|end_nav|start_date|end_date|start_close|end_close|latest_close|high|low|scheme_code|scheme_name|ranges_differ|spread_pct|count|symbol)$/;
+function keyChips(result) {
+  const out = [];
+  (function walk(o, depth) {
+    if (out.length >= 12 || depth > 4 || o == null) return;
+    if (Array.isArray(o)) { o.slice(0, 3).forEach(v => walk(v, depth + 1)); return; }
+    if (typeof o === "object") {
+      for (const [k, v] of Object.entries(o)) {
+        if (KEY_FIELDS.test(k) && (typeof v !== "object" || v === null)) out.push(`${k}: ${v}`);
+        else if (typeof v === "object") walk(v, depth + 1);
+        if (out.length >= 12) return;
+      }
+    }
+  })(result, 0);
+  return out;
+}
+function providersFor(name) {
+  if (name === "get_stock_history") return ["alpha", "analytics"];
+  if (name === "search_mutual_funds") return ["mfapi"];
+  return ["mfapi", "analytics"];
+}
+function buildEvents(t) {
+  const ev = []; let mi = 0;
+  const steps = t.steps.length ? t.steps : t.model_calls.flatMap(m => m.requested_tools?.length ? [{node: "call_model"}, {node: "run_tools"}] : [{node: "call_model"}]);
+  for (const s of steps) {
+    if (s.node === "call_model") { ev.push({type: "model", mc: t.model_calls[mi], n: mi + 1}); mi++; }
+    else if (s.node === "run_tools") {
+      const it = t.model_calls[mi - 1]?.iteration;
+      ev.push({type: "tools", calls: t.tool_calls.filter(c => c.iteration === it)});
+    } else if (s.node === "stop_at_limit") ev.push({type: "limit"});
+  }
+  ev.push({type: "answer"});
+  return ev;
+}
+
+// answer rendering: markdown-lite + highlight numbers that came from tools
+function renderAnswer(text, toolNumbers) {
+  const nums = new Set(toolNumbers);
+  let s = esc(text).replace(/[₹]?[+\-−]?\d[\d,]*\.\d+%?/g, tok => {
+    const clean = tok.replace(/[₹,%+\-−]/g, "");
+    const hit = nums.has(clean) || nums.has(parseFloat(clean).toFixed(2));
+    return hit ? `\u0001${tok}\u0002` : tok;
+  });
+  const lines = s.split("\n"); const html = []; let table = [], list = [];
+  const flushT = () => { if (table.length) { const rows = table.filter(r => !/^\|[\s:\-|]+\|$/.test(r.trim()));
+      html.push("<table>" + rows.map((r, i) => "<tr>" + r.trim().replace(/^\||\|$/g, "").split("|").map(c => i === 0 ? `<th>${c.trim()}</th>` : `<td>${c.trim()}</td>`).join("") + "</tr>").join("") + "</table>"); table = []; } };
+  const flushL = () => { if (list.length) { html.push("<ul>" + list.map(l => `<li>${l}</li>`).join("") + "</ul>"); list = []; } };
+  for (const line of lines) {
+    if (line.trim().startsWith("|")) { flushL(); table.push(line); continue; }
+    flushT();
+    const m = line.match(/^\s*[-*]\s+(.*)/);
+    if (m) { list.push(m[1]); continue; }
+    flushL();
+    if (line.trim()) html.push(`<p style="margin:4px 0">${line.replace(/^#+\s*/, "")}</p>`);
+  }
+  flushT(); flushL();
+  return html.join("").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, '<code class="inline">$1</code>')
+    .replace(/\u0001/g, "<mark>").replace(/\u0002/g, "</mark>");
+}
+
+let cur = null, events = [], pos = 0, timer = null, counts = {};
+function selectTrace(i) {
+  cur = DATA.traces[i]; events = buildEvents(cur); resetReplay();
+  $("#trace-meta").textContent = `run ${cur.run_id} · ${cur.framework} · model "${cur.model}"`;
+}
+function resetReplay() {
+  clearInterval(timer); timer = null; pos = 0; counts = {model: 0, tools: 0, tokens: 0, ms: 0};
+  $("#play").textContent = "▶ Play"; $("#step").disabled = false; $("#play").disabled = false;
+  $("#timeline").innerHTML = `<div class="ev"><span class="tag">Question</span><div><b>${esc(cur.question)}</b></div></div>`;
+  updateCounters(); lightFlow("question");
+}
+function updateCounters() {
+  $("#c-model").textContent = counts.model; $("#c-tools").textContent = counts.tools;
+  $("#c-tokens").textContent = fmt(counts.tokens); $("#c-time").textContent = (counts.ms / 1000).toFixed(1) + " s";
+}
+function stepReplay() {
+  if (pos >= events.length) return false;
+  const e = events[pos++]; const box = document.createElement("div");
+  if (e.type === "model") {
+    const m = e.mc, u = m.usage || {}, tools = m.requested_tools || [];
+    counts.model++; counts.tokens += u.total_tokens || 0; counts.ms += m.latency_ms || 0;
+    box.className = "ev model";
+    box.innerHTML = `<span class="tag">call_model #${e.n}</span> <span class="muted small">${(m.latency_ms / 1000).toFixed(1)} s · ${fmt(u.prompt_tokens)} in / ${fmt(u.completion_tokens)} out tokens</span>
+      <div>${tools.length ? "Claude asks for <b>" + tools.length + "</b> tool call" + (tools.length > 1 ? "s" : "") + ":" : "No tools needed — Claude writes the final answer."}</div>
+      <div class="chips">${tools.map(t => `<span>${esc(t.name)}(${esc(JSON.stringify(t.arguments))})</span>`).join("")}</div>`;
+    lightFlow("call_model", ["claude"]);
+  } else if (e.type === "tools") {
+    counts.tools += e.calls.length; counts.ms += e.calls.reduce((a, c) => Math.max(a, c.latency_ms || 0), 0);
+    box.className = "ev tools";
+    box.innerHTML = `<span class="tag">run_tools</span> <span class="muted small">validated by ToolRegistry, run in Python</span>` +
+      e.calls.map(c => {
+        const r = c.result || {}, data = r.data || {}, results = data.results;
+        const extra = Array.isArray(results) ? `<span>${results.length ? results.length + " result(s)" : "no results"}</span>` : "";
+        return `<div style="margin-top:8px"><b>${esc(c.name)}</b> <span class="muted small">${esc(JSON.stringify(c.arguments))} · ${c.latency_ms.toFixed(0)} ms · ${r.ok ? "ok" : "error"}</span>
+          <div class="chips">${extra}${keyChips(data).map(k => `<span class="key">${esc(k)}</span>`).join("")}</div>
+          <details><summary>full tool result (trimmed)</summary><pre>${esc(JSON.stringify(r, null, 2))}</pre></details></div>`;
+      }).join("");
+    lightFlow("run_tools", [...new Set(e.calls.flatMap(c => providersFor(c.name)))]);
+  } else if (e.type === "limit") {
+    box.className = "ev limit"; box.innerHTML = `<span class="tag">stop_at_limit</span> model-call limit reached`;
+    lightFlow("stop_at_limit");
+  } else {
+    counts.ms = cur.wall_ms || counts.ms;
+    box.className = "ev answer";
+    box.innerHTML = `<span class="tag">Final answer</span> <span class="muted small"><mark>highlighted</mark> = number taken from a tool result (computed in Python)</span>
+      <div class="answer-body">${renderAnswer(cur.final_answer, cur.tool_numbers)}</div>`;
+    lightFlow("answer");
+  }
+  $("#timeline").appendChild(box); box.scrollIntoView({block: "nearest", behavior: "smooth"});
+  updateCounters();
+  if (pos >= events.length) { clearInterval(timer); timer = null; $("#play").textContent = "▶ Play"; $("#play").disabled = true; $("#step").disabled = true; }
+  return true;
+}
+DATA.traces.forEach((t, i) => $("#trace-select").add(new Option(`${t.id} · ${t.label}`, i)));
+$("#trace-select").onchange = e => selectTrace(+e.target.value);
+$("#play").onclick = () => {
+  if (timer) { clearInterval(timer); timer = null; $("#play").textContent = "▶ Play"; return; }
+  $("#play").textContent = "❚❚ Pause"; stepReplay(); timer = setInterval(() => stepReplay(), 1400);
+};
+$("#step").onclick = () => { if (timer) { clearInterval(timer); timer = null; $("#play").textContent = "▶ Play"; } stepReplay(); };
+$("#reset").onclick = resetReplay;
+selectTrace(0);
+
+// ---------- TAB 2 ----------
+$$(".steps-nav button").forEach(b => b.onclick = () => {
+  $$(".steps-nav button").forEach(x => x.classList.toggle("on", x === b));
+  $$(".why-step").forEach(s => s.hidden = s.dataset.step !== b.dataset.step);
+});
+$("#raw-snippet").textContent = DATA.snippets.raw;
+$("#graph-snippet").textContent = DATA.snippets.graph;
+
+function renderScenario(key) {
+  const S = DATA.spike, el = $("#scenario");
+  if (key === "cost") {
+    const c = S.cost, max = Math.max(...c.tokens), base = c.tokens[2];
+    const bars = S.frameworks.map((f, i) => {
+      const pct = i === 2 ? "baseline" : `${c.tokens[i] > base ? "+" : ""}${Math.round((c.tokens[i] / base - 1) * 100)}%`;
+      const cls = i === 2 ? "best" : (c.tokens[i] === max ? "worst" : "");
+      return `<div class="bar-row"><span>${esc(f)}</span><div><div class="bar ${cls}" style="width:0" data-w="${c.tokens[i] / max * 100}%"></div></div><span><b>${fmt(c.tokens[i])}</b> <span class="muted small">${pct}</span></span></div>`;
+    }).join("");
+    el.innerHTML = `<p><b>Tokens for the same question</b> <span class="muted small">(${c.calls.join(" / ")} model calls)</span></p>${bars}
+      <p class="small muted">Each model call re-sends the system prompt + 4 tool schemas (~3.5k input tokens), so <b>cost ≈ model calls × growing context</b>. Part of LangGraph's lead is the model fetching one NAV instead of two in that run — fair summary: LangChain ≈ LangGraph per question; CrewAI costs more.</p>
+      <h3 style="margin-top:16px">Hidden cost multipliers — where the frameworks really differ</h3>
+      ${tableHTML(["", ...S.frameworks], c.hidden, [3])}
+      <p class="callout small" style="margin-top:12px">With LangGraph the worst case is known: at most 8 model calls, no automatic LLM retries, real token counts in every trace. Average across the 15 golden questions today: <b>~2.3 model calls, ~12k tokens</b> per question.</p>`;
+    requestAnimationFrame(() => $$(".bar", el).forEach(b => b.style.width = b.dataset.w));
+    return;
+  }
+  const s = S[key];
+  const frameworks = s.frameworks || S.frameworks;
+  const hl = frameworks.map((f, i) => /LangGraph/.test(f) ? i + 1 : -1).filter(i => i > 0);
+  el.innerHTML = `<p><b>${esc(s.question)}</b></p>${tableHTML(["", ...frameworks], s.rows, hl)}<p class="small" style="margin-top:8px">${esc(s.note)}</p>`;
+}
+$$("#scenario-buttons button").forEach(b => b.onclick = () => {
+  $$("#scenario-buttons button").forEach(x => x.classList.toggle("on", x === b)); renderScenario(b.dataset.scn);
+});
+renderScenario("normal");
+
+// ---------- TAB 3 ----------
+const T = DATA.tests, unitTotal = T.unit.reduce((a, r) => a + r[1], 0);
+$("#layers").innerHTML = [
+  ["Unit tests", unitTotal, "Does each piece of code work?", "Offline: mocked HTTP + a scripted fake LLM. ~1 s, free, deterministic. Includes tests for the eval grader itself.",
+   tableHTML(["File", "#"], T.unit.map(r => [r[0].replace("test_", "").replace(".py", ""), r[1]]))],
+  ["Live integration", T.live.length, "Does Tuesday's raw loop work end to end?", "Real subAPI + MFapi. Skipped by default; run with pytest -m live.",
+   tableHTML(["ID", "Question"], T.live)],
+  ["Golden evals", DATA.golden.length, "Does the agent answer correctly?", "Live LangGraph agent. Each answer is checked against the values its own tools returned.",
+   tableHTML(["Category", "#"], Object.entries(DATA.golden.reduce((a, c) => (a[c.category] = (a[c.category] || 0) + 1, a), {})))],
+  ["Framework spikes", 4, "Which framework should we use?", "One-off (Wed): same question through raw loop, LangChain, LangGraph, CrewAI — 4 scenarios.",
+   "<p class='small'>Normal · Bad input · API down · Step limit → see tab 2.</p>"],
+].map(([name, n, q, how, detail]) => `<div class="card"><div class="stat">${n}</div><h3>${name}</h3><p class="small"><b>${q}</b></p><p class="small muted">${how}</p><details><summary>details</summary>${detail}</details></div>`).join("");
+
+DATA.golden.forEach((c, i) => $("#case-select").add(new Option(`${c.id} [${c.category}] ${c.question.slice(0, 60)}`, i)));
+DATA.runs.forEach((r, i) => $("#run-select").add(new Option(r.label, i)));
+$("#run-select").value = DATA.runs.length - 1 >= 0 ? 0 : 0;
+
+function showCase() {
+  const c = DATA.golden[$("#case-select").value];
+  const chip = (label, arr) => arr.length ? `<div class="chips small"><b>${label}:</b> ${arr.map(a => `<span>${esc(a)}</span>`).join("")}</div>` : "";
+  $("#case-spec").innerHTML = `<p style="margin:0"><b>${esc(c.question)}</b></p><p class="small muted" style="margin:4px 0">${esc(c.expected_behavior)}</p>
+    ${chip("must_call", c.must_call)}${chip("must_not_call", c.must_not_call)}${chip("checks", c.checks.map(x => x.split(":")[0]))}${c.env ? chip("env override", Object.entries(c.env).map(([k, v]) => k + "=" + v)) : ""}`;
+  ["#layer1", "#layer2", "#layer3"].forEach(id => { $(id).classList.remove("lit"); $(id + " div").innerHTML = ""; });
+  $("#outcome").innerHTML = "";
+}
+function grade() {
+  showCase();
+  const c = DATA.golden[$("#case-select").value], run = DATA.runs[$("#run-select").value];
+  const r = run.results.find(x => x.id === c.id);
+  if (!r) { $("#outcome").innerHTML = "<p class='muted'>This case is not in the selected run.</p>"; return; }
+  const groups = [[], [], []];
+  r.checks.forEach(ch => groups[/^must_/.test(ch.check) ? 0 : ch.check === "completed" ? 1 : 2].push(ch));
+  const line = ch => `<div class="check"><span class="${ch.passed ? "ok" : "no"}">${ch.passed ? "✓" : "✗"}</span> <code class="inline">${esc(ch.check.length > 60 ? ch.check.slice(0, 60) + "…" : ch.check)}</code> <span class="muted">— ${esc(ch.reason)}</span></div>`;
+  groups.forEach((g, i) => setTimeout(() => {
+    const id = "#layer" + (i + 1); $(id).classList.add("lit");
+    $(id + " div").innerHTML = g.length ? g.map(line).join("") : "<div class='check muted'>no checks in this layer</div>";
+  }, 450 * (i + 1)));
+  setTimeout(() => {
+    $("#outcome").innerHTML = `<div class="outcome">Outcome: <span class="badge ${r.outcome}">${r.outcome}</span> <span class="muted small">${r.seconds}s · ${r.model_calls} model calls</span></div>
+      <div class="chips small"><b>tools:</b> ${r.tool_sequence.map(t => `<span>${esc(t.length > 90 ? t.slice(0, 90) + "…" : t)}</span>`).join("") || "<span>none</span>"}</div>
+      ${r.failure_reasons.length ? `<p class="small" style="color:var(--warn)">${r.failure_reasons.map(esc).join("<br>")}</p>` : ""}
+      <details><summary>answer excerpt</summary><p class="small">${esc(r.answer_excerpt)}</p></details>`;
+  }, 1900);
+}
+$("#case-select").onchange = showCase; $("#run-select").onchange = showCase; $("#grade").onclick = grade;
+showCase();
+
+// results grid
+$("#run-summaries").innerHTML = DATA.runs.map(r => `<div><b>${esc(r.label)}</b><br><span class="small">
+  <span class="ok">${r.summary.passed} pass</span> · <span class="no">${r.summary.failed} fail</span> · <span style="color:var(--warn)">${r.summary.provider_errors} provider error</span></span></div>`).join("") +
+  `<div class="callout small"><b>0 agent failures</b> in every run. All misses were MFapi.in timeouts.</div>`;
+$("#results-table").innerHTML = `<tr><th>Case</th><th>Category</th><th>Question</th>${DATA.runs.map(r => `<th>${esc(r.label)}</th>`).join("")}</tr>` +
+  DATA.golden.map((c, ci) => `<tr><td>${c.id}</td><td class="small">${c.category}</td><td class="small">${esc(c.question)}</td>${DATA.runs.map((run, ri) => {
+    const r = run.results.find(x => x.id === c.id);
+    return `<td>${r ? `<span class="badge ${r.outcome}" data-c="${ci}" data-r="${ri}">${r.outcome === "PROVIDER_ERROR" ? "PROVIDER" : r.outcome}</span>` : "–"}</td>`;
+  }).join("")}</tr>`).join("");
+$$("#results-table .badge").forEach(b => b.onclick = () => {
+  $("#case-select").value = b.dataset.c; $("#run-select").value = b.dataset.r; grade();
+  $("#case-select").scrollIntoView({behavior: "smooth", block: "center"});
+});
+
+$("#footer").textContent = `Built from recorded traces and eval results · generated ${DATA.generated_at} · docs/playground/build_playground.py`;
+</script>
+</body>
+</html>
