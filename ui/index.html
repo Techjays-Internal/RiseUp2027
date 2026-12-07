@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LLM Spend Auditor</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #05070d; --bg-2: #0a0f1c;
+    --surface-1: rgba(17, 24, 39, 0.72); --surface-2: #0f1626; --surface-3: #151e33;
+    --border: #1d2840; --border-strong: #2a3a5c;
+    --text-primary: #eef2f9; --text-secondary: #9aa8c2; --text-muted: #6b7a96;
+    --accent: #338ced; --accent-2: #5ea8ff; --accent-deep: #1d5fd1;
+    --accent-soft: rgba(51, 140, 237, 0.14); --accent-glow: rgba(51, 140, 237, 0.45);
+    --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+    --good-bg: rgba(10, 172, 35, 0.14); --warn-bg: rgba(251, 179, 21, 0.12); --crit-bg: rgba(220, 60, 61, 0.15);
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body {
+    margin: 0; min-height: 100vh; color: var(--text-primary);
+    font: 15px/1.55 "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    background:
+      radial-gradient(1100px 520px at 12% -10%, rgba(29, 95, 209, 0.28), transparent 60%),
+      radial-gradient(900px 480px at 100% 0%, rgba(51, 140, 237, 0.14), transparent 55%),
+      var(--bg);
+    background-attachment: fixed;
+  }
+  ::selection { background: var(--accent-glow); }
+  header {
+    position: sticky; top: 0; z-index: 10; padding: 16px 40px 0;
+    background: rgba(5, 7, 13, 0.78); backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .logo {
+    width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; flex: none;
+    background: linear-gradient(135deg, var(--accent-2), var(--accent-deep));
+    box-shadow: 0 6px 24px var(--accent-glow); font-weight: 700; font-size: 18px; color: #fff;
+  }
+  header h1 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -0.01em; }
+  header p { margin: 0; color: var(--text-secondary); font-size: 13.5px; }
+  .status-pill {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px;
+    border: 1px solid var(--border); border-radius: 999px; font-size: 12.5px; color: var(--text-secondary);
+    background: var(--surface-2);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
+  .dot.on { background: var(--good); box-shadow: 0 0 10px var(--good); }
+  .dot.off { background: var(--critical); box-shadow: 0 0 10px var(--critical); }
+  nav { display: flex; gap: 6px; margin-top: 14px; }
+  nav button {
+    border: 0; background: none; padding: 11px 16px; font: inherit; font-size: 14px; color: var(--text-secondary);
+    cursor: pointer; border-bottom: 2px solid transparent; transition: color .15s;
+  }
+  nav button:hover { color: var(--text-primary); }
+  nav button.active { color: #fff; border-bottom-color: var(--accent); font-weight: 600; text-shadow: 0 0 18px var(--accent-glow); }
+  main { max-width: 1240px; margin: 0 auto; padding: 28px 40px 70px; }
+  .tab { display: none; animation: fade .25s ease; } .tab.active { display: block; }
+  @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  .grid { display: grid; grid-template-columns: 370px 1fr; gap: 22px; align-items: start; }
+  .card {
+    background: linear-gradient(180deg, rgba(21, 30, 51, 0.75), rgba(13, 19, 33, 0.75));
+    border: 1px solid var(--border); border-radius: var(--radius); padding: 20px 22px;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 20px 40px -24px rgba(0, 0, 0, 0.8);
+  }
+  .card + .card { margin-top: 18px; }
+  .card h2 { margin: 0 0 14px; font-size: 13px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--text-secondary); }
+  .card h3 { margin: 22px 0 10px; font-size: 12.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--text-muted); }
+  label.ds {
+    display: block; border: 1px solid var(--border); border-radius: 10px; padding: 11px 13px; margin-bottom: 9px;
+    cursor: pointer; background: var(--surface-2); transition: border-color .15s, background .15s;
+  }
+  label.ds:hover { border-color: var(--border-strong); }
+  label.ds:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 3px rgba(51, 140, 237, 0.12); }
+  label.ds input { margin-right: 8px; accent-color: var(--accent); }
+  label.ds small { display: block; color: var(--text-muted); margin-left: 24px; font-size: 12.5px; }
+  textarea {
+    width: 100%; min-height: 70px; font: inherit; padding: 11px 12px; border-radius: 10px; resize: vertical;
+    color: var(--text-primary); background: var(--surface-2); border: 1px solid var(--border); outline: none;
+  }
+  textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(51, 140, 237, 0.18); }
+  .chips { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0 16px; }
+  .chip {
+    border: 1px solid var(--border); background: var(--surface-2); border-radius: 999px; padding: 5px 11px;
+    font: inherit; font-size: 12.5px; cursor: pointer; color: var(--text-secondary); transition: all .15s;
+  }
+  .chip:hover { border-color: var(--accent); color: var(--accent-2); background: var(--accent-soft); }
+  .btn {
+    width: 100%; border: 0; border-radius: 10px; padding: 12px 18px; font: inherit; font-weight: 600; cursor: pointer; color: #fff;
+    background: linear-gradient(135deg, var(--accent-2), var(--accent-deep));
+    box-shadow: 0 8px 26px -8px var(--accent-glow); transition: transform .12s, box-shadow .12s, opacity .12s;
+  }
+  .btn:hover { transform: translateY(-1px); box-shadow: 0 12px 30px -8px var(--accent-glow); }
+  .btn:disabled { opacity: .45; cursor: wait; transform: none; }
+  .btn.deny { width: auto; background: transparent; color: #ff8a8b; border: 1px solid rgba(220, 60, 61, 0.6); box-shadow: none; }
+  .btn.approve { width: auto; background: linear-gradient(135deg, #22c55e, #0a8f1e); box-shadow: 0 8px 22px -10px rgba(10, 172, 35, 0.7); }
+  .hint { color: var(--text-muted); font-size: 12.5px; margin-top: 12px; }
+  .empty { color: var(--text-muted); text-align: center; padding: 56px 10px; }
+  .empty b { color: var(--text-secondary); }
+  .steps { list-style: none; margin: 0; padding: 0; }
+  .steps li { display: flex; gap: 12px; align-items: center; padding: 9px 0; border-bottom: 1px solid rgba(29, 40, 64, 0.6); animation: fade .25s ease; }
+  .steps li:last-child { border-bottom: 0; }
+  .steps .ico { width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; font-size: 12px; flex: none; background: var(--accent-soft); color: var(--accent-2); }
+  .steps .ico.ok { background: var(--good-bg); color: #4ade80; }
+  .steps .ico.no { background: var(--crit-bg); color: #ff8a8b; }
+  .steps b { color: #fff; font-weight: 600; }
+  .steps .t { margin-left: auto; color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .spinner { width: 15px; height: 15px; border: 2px solid var(--accent-soft); border-top-color: var(--accent-2); border-radius: 50%; animation: spin 0.8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .running { display: flex; align-items: center; gap: 10px; color: var(--accent-2); margin-bottom: 10px; font-weight: 500; }
+  .approval { border: 1px solid rgba(251, 179, 21, 0.55); background: var(--warn-bg); border-radius: 12px; padding: 15px 17px; margin: 14px 0; box-shadow: 0 0 30px -12px rgba(251, 179, 21, 0.5); }
+  .approval b { display: block; margin-bottom: 4px; color: #fcd34d; }
+  .approval .row { display: flex; gap: 10px; margin-top: 12px; }
+  .banner { display: flex; gap: 10px; align-items: flex-start; border-radius: 12px; padding: 12px 15px; margin-bottom: 16px; border: 1px solid transparent; }
+  .banner.good { background: var(--good-bg); border-color: rgba(10, 172, 35, 0.35); }
+  .banner.warn { background: var(--warn-bg); border-color: rgba(251, 179, 21, 0.35); }
+  .banner.crit { background: var(--crit-bg); border-color: rgba(220, 60, 61, 0.4); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin: 18px 0; }
+  .tile { position: relative; overflow: hidden; border: 1px solid var(--border); border-radius: 12px; padding: 13px 16px; background: var(--surface-2); }
+  .tile::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 2px; background: linear-gradient(90deg, var(--accent), transparent); opacity: .8; }
+  .tile .label { color: var(--text-secondary); font-size: 12.5px; }
+  .tile .value { font-size: 27px; font-weight: 650; letter-spacing: -0.01em; color: #fff; }
+  .tile .sub { color: var(--text-muted); font-size: 12px; }
+  .summary { font-size: 15.5px; line-height: 1.7; color: #d9e1ee; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th { text-align: left; color: var(--text-muted); font-weight: 600; font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; border-bottom: 1px solid var(--border); padding: 9px 10px; }
+  td { border-bottom: 1px solid rgba(29, 40, 64, 0.7); padding: 11px 10px; vertical-align: top; color: #d9e1ee; }
+  tbody tr:hover td { background: rgba(51, 140, 237, 0.05); }
+  td b { color: #fff; white-space: nowrap; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; color: #fff; }
+  .badge { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600; white-space: nowrap; border: 1px solid transparent; }
+  .badge.good { background: var(--good-bg); color: #4ade80; border-color: rgba(10, 172, 35, 0.35); }
+  .badge.warn { background: var(--warn-bg); color: #fcd34d; border-color: rgba(251, 179, 21, 0.35); }
+  .badge.crit { background: var(--crit-bg); color: #ff8a8b; border-color: rgba(220, 60, 61, 0.4); }
+  .badge.muted { background: rgba(107, 122, 150, 0.14); color: var(--text-secondary); border-color: var(--border); }
+  .bars { margin: 6px 0 4px; }
+  .bar-row { display: grid; grid-template-columns: 270px 1fr; gap: 12px; align-items: center; margin: 9px 0; }
+  .bar-row .name { font-size: 13px; color: var(--text-secondary); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar-track { position: relative; height: 24px; }
+  .bar { height: 24px; border-radius: 0 4px 4px 0; min-width: 2px; background: linear-gradient(90deg, var(--accent-deep), var(--accent)); box-shadow: 0 0 18px -6px var(--accent-glow); transition: width .5s ease; }
+  .bar-row:hover .bar { background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+  .bar-val { position: absolute; top: 3px; font-size: 13px; font-weight: 600; color: #fff; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .muted { color: var(--text-muted); font-size: 13px; }
+  .lead { color: var(--text-secondary); margin: -4px 0 14px; font-size: 14px; }
+  code { background: var(--surface-3); border: 1px solid var(--border); border-radius: 6px; padding: 1px 6px; font-size: 12.5px; color: var(--accent-2); }
+  .checks label { display: flex; gap: 10px; padding: 7px 0; cursor: pointer; color: #d9e1ee; }
+  .checks input { accent-color: var(--accent); }
+  .ans { color: var(--text-secondary); font-size: 13px; max-width: 520px; }
+  .err { color: #ff8a8b; }
+  @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } .bar-row { grid-template-columns: 140px 1fr; } header, main { padding-left: 18px; padding-right: 18px; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo">$</div>
+    <div>
+      <h1>LLM Spend Auditor</h1>
+      <p>Finds wasted LLM spend in a month of gateway logs, prices it, and suggests the fix.</p>
+    </div>
+    <span class="status-pill" id="gateway"><span class="dot"></span>Checking gateway…</span>
+  </div>
+  <nav>
+    <button class="active" data-tab="audit">Audit</button>
+    <button data-tab="robust">Robustness</button>
+    <button data-tab="evals">Eval results</button>
+  </nav>
+</header>
+
+<main>
+  <!-- ============================ AUDIT ============================ -->
+  <section id="audit" class="tab active">
+    <div class="grid">
+      <div>
+        <div class="card">
+          <h2>1. Pick the logs</h2>
+          <div id="datasets"></div>
+          <h2 style="margin-top:16px">2. Ask a question</h2>
+          <textarea id="question">Where are we wasting money on LLM calls?</textarea>
+          <div class="chips" id="presets"></div>
+          <button class="btn" id="runBtn">Run audit</button>
+          <div class="hint" id="budgetHint"></div>
+        </div>
+      </div>
+      <div>
+        <div class="card" id="progressCard">
+          <h2>What the agent is doing</h2>
+          <div id="progress"><div class="empty">Pick the logs, ask a question and press <b>Run audit</b>.<br>A run usually takes 15–40 seconds.</div></div>
+        </div>
+        <div class="card" id="resultCard" style="display:none">
+          <h2>Result</h2>
+          <div id="result"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ ROBUSTNESS ============================ -->
+  <section id="robust" class="tab">
+    <div class="grid">
+      <div class="card">
+        <h2>Break it on purpose</h2>
+        <p class="lead">Each test changes one thing (dead gateway, broken file, buggy tool, poisoned logs) and runs the agent once. On Monday of Week 2, five of these crashed the agent.</p>
+        <div class="checks" id="scenarios"></div>
+        <button class="btn" id="breakBtn" style="margin-top:12px">Run selected tests</button>
+        <div class="hint">Tests that need the model take about 25 s each.</div>
+      </div>
+      <div class="card">
+        <h2>Results</h2>
+        <div id="breakResult"><div class="empty">Select tests and press <b>Run selected tests</b>.</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ EVALS ============================ -->
+  <section id="evals" class="tab">
+    <div class="card">
+      <h2>How good is the agent?</h2>
+      <p class="lead">Every case has an exact correct answer from the data generator. A case passes only if the agent finds exactly the right waste, prices it within ±10%, raises no false alarm and creates no ticket unless asked.</p>
+      <div class="tiles" id="evalTiles"></div>
+      <p class="muted" style="margin:0">The last column is a sanity check: the same agent with its savings tool removed. It <b>should</b> fail. If it still passed, the evals would not be measuring anything.</p>
+    </div>
+    <div class="card">
+      <h2>All cases</h2>
+      <div id="evalTable"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const WASTE = {
+  overkill_model: "Model too big for the job",
+  no_prompt_cache: "Prompt caching is off",
+  retry_storm: "Retry storm (no backoff)",
+  context_bloat: "Whole chat history resent",
+  duplicate_calls: "Same request sent again",
+};
+const PRESETS = ["Where are we wasting money on LLM calls?", "Why is the chatbot so expensive?",
+  "Is code-assist worth what we pay for it?", "Audit every feature, including the small ones.",
+  "Create tickets for all the fixes you find."];
+const OUTCOME = {
+  final_answer: ["good", "✓", "Answered"],
+  no_data: ["good", "🛡", "Stopped safely"],
+  gateway_error: ["good", "🛡", "Stopped safely"],
+  budget_exceeded: ["warn", "!", "Budget reached"],
+  loop_detected: ["warn", "!", "Stopped: repeating itself"],
+  model_error: ["warn", "!", "Model error"],
+  crashed: ["crit", "✕", "Crashed"],
+};
+const STOP_TEXT = {
+  no_data: "The agent stopped before calling the model: there is nothing to audit.",
+  gateway_error: "The model gateway didn't answer, even after retrying. Start subAPI and try again.",
+  budget_exceeded: "The run hit its budget. Below is a partial report: only findings already priced.",
+  loop_detected: "The agent kept repeating the same step, so the run was stopped.",
+  model_error: "The model didn't produce a valid report.",
+};
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const money = (v) => "$" + Number(v).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const compact = (n) => n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "K" : String(n);
+const badge = (outcome) => { const [cls, ico, txt] = OUTCOME[outcome] || ["muted", "•", outcome]; return `<span class="badge ${cls}">${ico} ${esc(txt)}</span>`; };
+const api = async (path, body) => {
+  const r = await fetch(path, body ? {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)} : {});
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+};
+
+// ---------- tabs
+document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("active", x === b));
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.id === b.dataset.tab));
+  if (b.dataset.tab === "evals") loadEvals();
+});
+
+// ---------- plain-English steps
+function stepText(e) {
+  const a = e.args || {};
+  switch (e.tool) {
+    case "get_spend_summary": return "Reading total spend per feature";
+    case "scan_features": return "Scanning every feature for waste signals (one compact table)";
+    case "get_call_stats": return `Looking closely at <b>${esc(a.feature)}</b>`;
+    case "get_pricing": return "Checking model prices";
+    case "estimate_savings": return `Pricing the waste: <b>${esc(a.feature)}</b> · ${esc(WASTE[a.waste_type] || a.waste_type)}`;
+    case "create_ticket": return `Ticket requested: <b>${esc(a.feature)}</b> · ${esc(WASTE[a.waste_type] || a.waste_type)}`;
+    default: return esc(e.tool);
+  }
+}
+
+function renderSteps(job) {
+  const items = job.events.map((e) => {
+    if (e.kind === "tool") return `<li><span class="ico">→</span><span>${stepText(e)}</span><span class="t">${e.t}s</span></li>`;
+    if (e.kind === "approval") return `<li><span class="ico ${e.approved ? "ok" : "no"}">${e.approved ? "✓" : "✕"}</span><span>You ${e.approved ? "approved" : "denied"} the ticket for <b>${esc(e.args.feature)}</b></span><span class="t">${e.t}s</span></li>`;
+    return `<li><span class="ico">i</span><span>${esc(e.text)}</span><span class="t">${e.t}s</span></li>`;
+  });
+  return `<ul class="steps">${items.join("")}</ul>`;
+}
+
+// ---------- audit
+let config = null, polling = null;
+async function init() {
+  config = await api("/api/config");
+  $("#datasets").innerHTML = config.datasets.map((d, i) =>
+    `<label class="ds"><input type="radio" name="ds" value="${d.key}" ${i === 0 ? "checked" : ""}>${esc(d.label)}<small>${esc(d.detail)}</small></label>`).join("");
+  $("#presets").innerHTML = PRESETS.map((p) => `<button class="chip">${esc(p)}</button>`).join("");
+  document.querySelectorAll("#presets .chip").forEach((c) => c.onclick = () => $("#question").value = c.textContent);
+  const b = config.budget;
+  $("#budgetHint").textContent = `Safety budget per run: ${b.requests} model calls, ${compact(b.tokens)} tokens, ${money(b.usd)} (estimated). Tickets always need your approval.`;
+  $("#scenarios").innerHTML = config.scenarios.map((s) =>
+    `<label><input type="checkbox" value="${s.key}" checked> ${esc(s.label)}</label>`).join("");
+}
+
+$("#runBtn").onclick = async () => {
+  const dataset = document.querySelector('input[name="ds"]:checked').value;
+  try {
+    const {id} = await api("/api/audit", {question: $("#question").value, dataset});
+    $("#runBtn").disabled = true;
+    $("#resultCard").style.display = "none";
+    poll(id, renderAudit);
+  } catch (e) { alert(e.message); }
+};
+
+function poll(id, render) {
+  clearInterval(polling);
+  const tick = async () => {
+    const job = await api(`/api/job/${id}`);
+    render(job);
+    if (job.status !== "running") clearInterval(polling);
+  };
+  tick(); polling = setInterval(tick, 700);
+}
+
+function renderAudit(job) {
+  let html = "";
+  if (job.status === "running") html += `<div class="running"><div class="spinner"></div>Working… ${job.elapsed}s</div>`;
+  html += renderSteps(job);
+  for (const p of job.pending) {
+    html += `<div class="approval"><b>⚠ The agent wants to create a ticket. Approve?</b>
+      ${esc(p.args.feature)} · ${esc(WASTE[p.args.waste_type] || p.args.waste_type)}<br>
+      <span class="muted">"${esc(p.args.summary)}"</span>
+      <div class="row"><button class="btn approve" data-call="${p.call_id}" data-ok="1">Approve</button>
+      <button class="btn deny" data-call="${p.call_id}" data-ok="0">Deny</button></div></div>`;
+  }
+  $("#progress").innerHTML = html;
+  document.querySelectorAll(".approval button").forEach((b) => b.onclick = async () => {
+    b.parentElement.querySelectorAll("button").forEach((x) => x.disabled = true);
+    await api(`/api/job/${job.id}/approve`, {call_id: b.dataset.call, approved: b.dataset.ok === "1"});
+  });
+  if (job.status === "running") return;
+  $("#runBtn").disabled = false;
+  $("#resultCard").style.display = "block";
+  if (job.status === "error") { $("#result").innerHTML = `<p class="err">Something went wrong: ${esc(job.error)}</p>`; return; }
+  $("#result").innerHTML = renderResult(job.result, job.data);
+}
+
+function renderResult(r, data) {
+  let html = "";
+  if (r.outcome !== "final_answer") {
+    const [cls, ico, txt] = OUTCOME[r.outcome] || ["warn", "!", r.outcome];
+    html += `<div class="banner ${cls}"><b>${ico}&nbsp;${esc(txt)}.</b>&nbsp;${esc(STOP_TEXT[r.outcome] || "")}</div>`;
+  }
+  html += `<div class="summary">${esc(r.answer)}</div>`;
+  const findings = r.findings || [];
+  const waste = findings.reduce((s, f) => s + f.waste_usd, 0);
+  const tiles = [];
+  if (data) tiles.push(["Total spend", money(data.total_cost_usd), `${compact(data.rows)} calls · ${data.features} features`]);
+  if (r.findings) tiles.push(["Waste found", money(waste), data ? `${(100 * waste / data.total_cost_usd).toFixed(1)}% of spend · per month` : "per month"]);
+  tiles.push(["Time", `${r.latency_s}s`, `${r.model_calls} model calls · tools ${Math.round(r.tool_latency_ms)} ms`]);
+  tiles.push(["Agent cost", r.est_cost_usd != null ? money(r.est_cost_usd) : "n/a", `${compact(r.input_tokens + r.output_tokens)} tokens (est. on paid API)`]);
+  html += `<div class="tiles">${tiles.map(([l, v, s]) => `<div class="tile"><div class="label">${l}</div><div class="value">${v}</div><div class="sub">${s}</div></div>`).join("")}</div>`;
+  if (data && data.skipped) html += `<p class="muted">⚠ ${data.skipped} unreadable log row(s) were skipped.</p>`;
+
+  if (findings.length) {
+    const max = Math.max(...findings.map((f) => f.waste_usd));
+    html += `<h3>Waste per month, largest first</h3><div class="bars">` + findings.map((f) => {
+      const pct = (f.waste_usd / max) * 82;
+      return `<div class="bar-row" title="${esc(f.feature)} · ${esc(WASTE[f.waste_type])}: ${money(f.waste_usd)} per month">
+        <div class="name">${esc(f.feature)} · ${esc(WASTE[f.waste_type] || f.waste_type)}</div>
+        <div class="bar-track"><div class="bar" style="width:${pct}%"></div><span class="bar-val" style="left:calc(${pct}% + 8px)">${money(f.waste_usd)}</span></div></div>`;
+    }).join("") + `</div>`;
+    html += `<h3>What to fix</h3><table><thead><tr><th>Feature</th><th>Problem</th><th style="text-align:right">Wasted / month</th><th>Fix</th></tr></thead><tbody>` +
+      findings.map((f) => `<tr><td><b>${esc(f.feature)}</b></td><td>${esc(WASTE[f.waste_type] || f.waste_type)}</td><td class="num">${money(f.waste_usd)}</td><td>${esc(f.fix)}</td></tr>`).join("") +
+      `</tbody></table>`;
+  } else if (r.findings) {
+    html += `<p><span class="badge good">✓ No significant waste found</span></p>`;
+  }
+  html += `<p class="muted" style="margin-top:14px">Step-by-step trace saved to <code>${esc(r.trace_path.split(/[\\/]/).slice(-2).join("/"))}</code></p>`;
+  return html;
+}
+
+// ---------- robustness
+$("#breakBtn").onclick = async () => {
+  const scenarios = [...document.querySelectorAll("#scenarios input:checked")].map((c) => c.value);
+  if (!scenarios.length) return;
+  try {
+    const {id} = await api("/api/breakit", {scenarios});
+    $("#breakBtn").disabled = true;
+    poll(id, renderBreak);
+  } catch (e) { alert(e.message); }
+};
+
+function renderBreak(job) {
+  const rows = (job.result && job.result.rows) || [];
+  const before = (b) => b === "crashed" ? badge("crashed") : b === "handled" ? badge("final_answer") : `<span class="badge muted">${esc(b)}</span>`;
+  let html = "";
+  if (job.status === "running") {
+    const last = job.events[job.events.length - 1];
+    html += `<div class="running"><div class="spinner"></div>${esc(last ? last.text : "Starting…")} · ${job.elapsed}s</div>`;
+  }
+  if (rows.length) {
+    html += `<table><thead><tr><th>Situation</th><th>Week 2 Monday</th><th>Now</th><th>What the agent said</th><th style="text-align:right">Time</th></tr></thead><tbody>` +
+      rows.map((r) => `<tr><td><b>${esc(r.label)}</b></td><td>${before(r.before)}</td><td>${badge(r.outcome)}</td>
+        <td class="ans">${esc(r.answer.length > 230 ? r.answer.slice(0, 230) + "…" : r.answer)}</td><td class="num">${r.seconds}s</td></tr>`).join("") + `</tbody></table>`;
+    const crashes = rows.filter((r) => r.outcome === "crashed").length;
+    if (job.status !== "running") html += `<p style="margin-top:14px">${crashes ? badge("crashed") + ` ${crashes} crash(es)` : `<span class="badge good">✓ 0 crashes</span> in ${rows.length} tests`}</p>`;
+  }
+  if (job.status === "error") html += `<p class="err">${esc(job.error)}</p>`;
+  if (job.status !== "running") $("#breakBtn").disabled = false;
+  $("#breakResult").innerHTML = html || `<div class="empty">Starting…</div>`;
+}
+
+// ---------- evals
+async function loadEvals() {
+  const d = await api("/api/evals");
+  const tile = (label, s, sub) => s ? `<div class="tile"><div class="label">${label}</div><div class="value">${s.passed} / ${s.cases}</div><div class="sub">${sub(s)}</div></div>` : "";
+  $("#evalTiles").innerHTML =
+    tile("Week 1 · 15 easy cases", d.week1, (s) => `avg ${s.avg_latency_s}s per run`) +
+    tile("Week 2 · 27 cases incl. hard ones", d.full, (s) => `precision ${s.precision} · recall ${s.recall} · ${s.false_alarms} false alarms`) +
+    tile("Sanity check · savings tool removed", d.weak, (s) => `score must drop, and it does: only ${Math.round(100 * s.savings_within_10pct)}% of dollar figures within ±10%`);
+  $("#evalTable").innerHTML = `<table><thead><tr><th>Case</th><th>Question</th><th>What it tests</th><th>Full agent</th><th title="Sanity check: the agent with estimate_savings removed. These are expected to fail; if they passed, the eval would not be measuring anything.">Tool removed (should fail)</th></tr></thead><tbody>` +
+    d.cases.map((c) => `<tr><td>${c.id}</td><td>${esc(c.question)}</td><td class="ans">${esc(c.notes)}</td>
+      <td>${c.passed ? '<span class="badge good">✓ Pass</span>' : `<span class="badge crit">✕ Fail</span> <span class="muted">${esc(c.reasons.join("; "))}</span>`}</td>
+      <td>${c.weak_passed == null ? "" : c.weak_passed ? '<span class="badge muted">✓ Pass</span>' : '<span class="badge muted">✕ Fail (expected)</span>'}</td></tr>`).join("") + `</tbody></table>`;
+}
+
+async function checkGateway() {
+  const el = $("#gateway");
+  try {
+    const h = await api("/api/health");
+    el.innerHTML = h.ok ? `<span class="dot on"></span>Model gateway online` : `<span class="dot off"></span>Gateway offline · start subAPI`;
+  } catch { el.innerHTML = `<span class="dot off"></span>UI server not reachable`; }
+}
+init(); checkGateway(); setInterval(checkGateway, 10000);
+</script>
+</body>
+</html>
