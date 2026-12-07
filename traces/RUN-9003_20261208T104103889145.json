@@ -1,0 +1,290 @@
+{
+  "run_id": "RUN-9003",
+  "model": "claude",
+  "started_at": "2026-12-08T10:41:03",
+  "status": "ok",
+  "error": null,
+  "totals": {
+    "llm_calls": 3,
+    "tool_calls": 1,
+    "input_tokens": 7197,
+    "output_tokens": 1738,
+    "tokens_estimated": false,
+    "llm_latency_s": 18.37,
+    "tool_latency_s": 0.0,
+    "total_latency_s": 18.4,
+    "est_cost_usd": 0.031774
+  },
+  "pricing": {
+    "usd_per_mtok_in": 2.0,
+    "usd_per_mtok_out": 10.0,
+    "note": "estimated: tokens x public list price; SubAPI calls are not billed"
+  },
+  "steps": [
+    {
+      "step": 1,
+      "node": "adapt_input",
+      "start_s": 0.02,
+      "latency_s": 0.01,
+      "llm_calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "est_cost_usd": 0.0,
+      "tools": []
+    },
+    {
+      "step": 2,
+      "node": "profile",
+      "start_s": 0.03,
+      "latency_s": 0.0,
+      "llm_calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "est_cost_usd": 0.0,
+      "tools": []
+    },
+    {
+      "step": 3,
+      "node": "investigate",
+      "start_s": 0.03,
+      "latency_s": 2.79,
+      "llm_calls": 1,
+      "input_tokens": 2160,
+      "output_tokens": 47,
+      "est_cost_usd": 0.00479,
+      "tools": [
+        "get_timeline(RUN-9003)"
+      ]
+    },
+    {
+      "step": 4,
+      "node": "investigate",
+      "start_s": 2.82,
+      "latency_s": 2.55,
+      "llm_calls": 1,
+      "input_tokens": 2369,
+      "output_tokens": 54,
+      "est_cost_usd": 0.005278,
+      "tools": []
+    },
+    {
+      "step": 5,
+      "node": "diagnose",
+      "start_s": 5.37,
+      "latency_s": 13.03,
+      "llm_calls": 1,
+      "input_tokens": 2668,
+      "output_tokens": 1637,
+      "est_cost_usd": 0.021706,
+      "tools": []
+    },
+    {
+      "step": 6,
+      "node": "ask_operator",
+      "start_s": 18.4,
+      "latency_s": 0.0,
+      "llm_calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "est_cost_usd": 0.0,
+      "tools": []
+    },
+    {
+      "step": 7,
+      "node": "output",
+      "start_s": 18.4,
+      "latency_s": 0.0,
+      "llm_calls": 0,
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "est_cost_usd": 0.0,
+      "tools": []
+    }
+  ],
+  "diagnosis": {
+    "run_id": "RUN-9003",
+    "stage": "preliminary",
+    "category": "INSUFFICIENT_EVIDENCE",
+    "root_cause": "The member lookup at step 7 returned no match, which means at least one of name, member_id or dob was wrong. With no step log or screenshots, I can't tell whether OCR misread a field (step 2) or the dob was typed in the wrong format (step 6).",
+    "failing_step": null,
+    "hypotheses": [
+      {
+        "cause": "OCR_MISREAD: ocr_read misread a character in the name, member_id or dob, so the typed value doesn't match the document (failing step 2)",
+        "confidence": 0.45
+      },
+      {
+        "cause": "DATE_FORMAT: the document writes the date as DD/MM/YYYY and the bot typed it unchanged into a portal that expects MM/DD/YYYY (failing step 6)",
+        "confidence": 0.45
+      },
+      {
+        "cause": "POPUP_BLOCKED: a dialog covered the page. This is unlikely because the error is a PORTAL_422 lookup response, not a 30 s step timeout",
+        "confidence": 0.03
+      },
+      {
+        "cause": "Another cause, such as the person not being a member or a name mismatch not caused by OCR",
+        "confidence": 0.07
+      }
+    ],
+    "evidence": [
+      "get_timeline(RUN-9003): status FAILED, final_error at step 7 with PORTAL_422 'Member lookup failed: no matching member.'",
+      "The steps array is empty and steps_logged is 0, so no values the bot read or typed are available",
+      "steps_with_screenshot is empty, so there is no stored screenshot of the source document or the portal to check",
+      "A 422 no-match response is consistent with a wrong field value (OCR or date format) and not with a timeout from a blocking dialog"
+    ],
+    "confidence": 0.45,
+    "fix": "Compare the referral document's true name, member_id and dob (and its date format) with the values the bot typed. If a character differs, correct the OCR read. If the document uses DD/MM/YYYY, convert the dob to MM/DD/YYYY and re-run.",
+    "prevention": "Validate member_id against the pattern 2 letters + 7 digits right after OCR. Normalize the dob to MM/DD/YYYY, using the document's date-format label, before typing it. Fail early with a clear error if a field is invalid.",
+    "log_gap": "Log every step with its status and timestamp. Log the OCR-extracted name, member_id and dob (with per-field confidence), the exact value typed in each field, the detected source date format, and store a screenshot for the ocr_read step and for the portal steps, including the submit step.",
+    "questions": [
+      {
+        "ask": "Upload the referral document that RUN-9003 processed.",
+        "input": "file",
+        "why": "Its true name, member_id and dob, and how it labels the date format, show whether OCR misread a field or the date needed converting."
+      },
+      {
+        "ask": "What name, member_id and dob did the bot type into the portal for RUN-9003 (from bot or portal-side logs, if available)?",
+        "input": "text",
+        "why": "Comparing the typed values with the document tells us whether the mismatch is a misread character (step 2) or a swapped day/month (step 6)."
+      }
+    ]
+  },
+  "events": [
+    {
+      "type": "node",
+      "t": 0.02,
+      "node": "adapt_input"
+    },
+    {
+      "type": "adapter",
+      "t": 0.03,
+      "summary": "steps.json: 0 step events; 0 screenshots (the step log is empty)",
+      "log_problems": []
+    },
+    {
+      "type": "node",
+      "t": 0.03,
+      "node": "profile"
+    },
+    {
+      "type": "node",
+      "t": 0.03,
+      "node": "investigate"
+    },
+    {
+      "type": "llm_call",
+      "t": 2.82,
+      "node": "investigate",
+      "attempt": 1,
+      "latency_s": 2.8,
+      "input_tokens": 2160,
+      "output_tokens": 47,
+      "tokens_estimated": false,
+      "est_cost_usd": 0.00479,
+      "reason": "No evidence yet; start with the timeline to see all steps and the final error.",
+      "parse_error": null
+    },
+    {
+      "type": "tool_call",
+      "t": 2.82,
+      "tool": "get_timeline",
+      "args": {
+        "run_id": "RUN-9003"
+      },
+      "latency_s": 0.0,
+      "result_summary": "{\"run_id\": \"RUN-9003\", \"status\": \"FAILED\", \"final_error\": {\"step\": 7, \"error_code\": \"PORTAL_422\", \"message\": \"Member lookup failed: no matching member.\"}, \"step",
+      "brief": "0 steps, status FAILED; error at step 7 (PORTAL_422): Member lookup failed: no matching member.",
+      "error": null,
+      "error_code": null
+    },
+    {
+      "type": "node",
+      "t": 2.82,
+      "node": "investigate"
+    },
+    {
+      "type": "llm_call",
+      "t": 5.37,
+      "node": "investigate",
+      "attempt": 1,
+      "latency_s": 2.55,
+      "input_tokens": 2369,
+      "output_tokens": 54,
+      "tokens_estimated": false,
+      "est_cost_usd": 0.005278,
+      "reason": "The step log is empty, so no further log tool can add detail; move on to diagnose with low confidence.",
+      "parse_error": null
+    },
+    {
+      "type": "node",
+      "t": 5.37,
+      "node": "diagnose"
+    },
+    {
+      "type": "llm_call",
+      "t": 18.4,
+      "node": "diagnose",
+      "attempt": 1,
+      "latency_s": 13.02,
+      "input_tokens": 2668,
+      "output_tokens": 1637,
+      "tokens_estimated": false,
+      "est_cost_usd": 0.021706,
+      "reason": "The step log is empty and no screenshots are stored, so OCR_MISREAD and DATE_FORMAT both fit the PORTAL_422 error and confidence stays low; the operator needs to supply the source document and the typed values.",
+      "parse_error": null
+    },
+    {
+      "type": "diagnosis",
+      "t": 18.4,
+      "node": "diagnose",
+      "category": "INSUFFICIENT_EVIDENCE",
+      "failing_step": null,
+      "confidence": 0.45,
+      "hypotheses": [
+        {
+          "cause": "OCR_MISREAD: ocr_read misread a character in the name, member_id or dob, so the typed value doesn't match the document (failing step 2)",
+          "confidence": 0.45
+        },
+        {
+          "cause": "DATE_FORMAT: the document writes the date as DD/MM/YYYY and the bot typed it unchanged into a portal that expects MM/DD/YYYY (failing step 6)",
+          "confidence": 0.45
+        },
+        {
+          "cause": "POPUP_BLOCKED: a dialog covered the page. This is unlikely because the error is a PORTAL_422 lookup response, not a 30 s step timeout",
+          "confidence": 0.03
+        },
+        {
+          "cause": "Another cause, such as the person not being a member or a name mismatch not caused by OCR",
+          "confidence": 0.07
+        }
+      ],
+      "reason": "The step log is empty and no screenshots are stored, so OCR_MISREAD and DATE_FORMAT both fit the PORTAL_422 error and confidence stays low; the operator needs to supply the source document and the typed values."
+    },
+    {
+      "type": "node",
+      "t": 18.4,
+      "node": "ask_operator"
+    },
+    {
+      "type": "questions",
+      "t": 18.4,
+      "questions": [
+        {
+          "ask": "Upload the referral document that RUN-9003 processed.",
+          "input": "file",
+          "why": "Its true name, member_id and dob, and how it labels the date format, show whether OCR misread a field or the date needed converting."
+        },
+        {
+          "ask": "What name, member_id and dob did the bot type into the portal for RUN-9003 (from bot or portal-side logs, if available)?",
+          "input": "text",
+          "why": "Comparing the typed values with the document tells us whether the mismatch is a misread character (step 2) or a swapped day/month (step 6)."
+        }
+      ],
+      "answered": false
+    },
+    {
+      "type": "node",
+      "t": 18.4,
+      "node": "output"
+    }
+  ]
+}
