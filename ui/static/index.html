@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Email pipeline on a local open model</title>
+<style>
+  :root { --bg:#fafaf8; --card:#fff; --text:#1f1f1d; --muted:#6b6a65; --border:#e4e2db; --accent:#185fa5; --accent-bg:#e6f1fb;
+          --ok:#3b6d11; --ok-bg:#eaf3de; --warn:#854f0b; --warn-bg:#faeeda; --bad:#a32d2d; --bad-bg:#fcebeb; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:20px 28px; border-bottom:1px solid var(--border); background:var(--card); }
+  header h1 { margin:0; font-size:20px; font-weight:500; }
+  header p { margin:4px 0 0; color:var(--muted); font-size:13px; }
+  main { max-width:1180px; margin:0 auto; padding:20px 28px 60px; }
+  nav button { font:inherit; padding:6px 14px; border:1px solid var(--border); background:var(--card); border-radius:8px; cursor:pointer; margin-right:6px; }
+  nav button.on { border-color:var(--accent); color:var(--accent); background:var(--accent-bg); }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px 18px; margin:14px 0; }
+  .row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) 230px; gap:14px; }
+  .col h4 { margin:0 0 6px; font-size:12px; font-weight:500; color:var(--muted); text-transform:lowercase; }
+  .txt { white-space:pre-wrap; font-size:13px; background:#f6f5f1; border-radius:8px; padding:10px; min-height:60px; }
+  .ph { background:var(--warn-bg); color:var(--warn); border-radius:4px; padding:0 3px; }
+  .pill { display:inline-block; font-size:12px; padding:2px 10px; border-radius:999px; }
+  .skip { background:#f1efe8; color:#444441; } .inv { background:var(--warn-bg); color:var(--warn); }
+  .new { background:var(--ok-bg); color:var(--ok); } .exist { background:var(--accent-bg); color:var(--accent); }
+  .score { font-size:12px; color:var(--muted); margin-top:6px; }
+  button.run { font:inherit; padding:8px 18px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
+  button.run:disabled { opacity:.6; cursor:wait; }
+  textarea { width:100%; min-height:220px; font:12px/1.5 ui-monospace, Consolas, monospace; border:1px solid var(--border); border-radius:8px; padding:10px; }
+  .grid2 { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px; }
+  table { border-collapse:collapse; width:100%; font-size:13px; }
+  th, td { border-bottom:1px solid var(--border); padding:6px 8px; text-align:left; vertical-align:top; }
+  th { font-weight:500; color:var(--muted); }
+  .note { font-size:13px; color:var(--muted); }
+  .err { color:var(--bad); font-size:13px; }
+  h2 { font-size:17px; font-weight:500; margin:22px 0 4px; } h3 { font-size:15px; font-weight:500; margin:16px 0 4px; }
+  .flow { display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:13px; margin:10px 0 0; }
+  .flow span { border:1px solid var(--border); border-radius:8px; padding:4px 10px; background:var(--card); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Email pipeline on a local open model</h1>
+  <p id="model">checking the local model...</p>
+  <div class="flow"><span>original email</span>→<span>mask on this machine</span>→<span>guard: no email, phone, link</span>→<span>open model on 127.0.0.1</span>→<span>put names back for display</span></div>
+</header>
+<main>
+  <nav><button id="t1" class="on" onclick="tab(1)">Try it</button><button id="t2" onclick="tab(2)">Eval results</button></nav>
+
+  <section id="s1">
+    <div class="card">
+      <p class="note">One load's emails as JSON (made-up example loaded). Edit them or paste your own: masking happens on this machine before the model sees anything.</p>
+      <textarea id="input"></textarea>
+      <p><button class="run" id="go" onclick="go()">Run the pipeline</button> <span id="status" class="note"></span></p>
+      <p id="error" class="err"></p>
+    </div>
+    <div id="out"></div>
+  </section>
+
+  <section id="s2" style="display:none">
+    <p class="note">Aggregate results on masked real emails (no email text is in these files).</p>
+    <div id="results"></div>
+  </section>
+</main>
+<script>
+const esc = s => String(s ?? "").replace(/[&<>]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+const hl = s => esc(s).replace(/\[[A-Z_]+_\d+\]|\[(NAME|EMAIL|PHONE|URL|ADDRESS|SENDER_ORG|CONTACT|CUSTOMER|SUPPLIER|HAULER)\]|org_[0-9a-f]{6,}/g, m => `<span class="ph">${m}</span>`);
+function tab(n) {
+  document.getElementById("s1").style.display = n === 1 ? "" : "none";
+  document.getElementById("s2").style.display = n === 2 ? "" : "none";
+  document.getElementById("t1").className = n === 1 ? "on" : "";
+  document.getElementById("t2").className = n === 2 ? "on" : "";
+  if (n === 2) loadResults();
+}
+async function init() {
+  const m = await (await fetch("/api/model")).json();
+  document.getElementById("model").textContent = m.model ? `model: ${m.model} · ${m.url}` : m.url;
+  const ex = await (await fetch("/api/example")).json();
+  document.getElementById("input").value = JSON.stringify(ex, null, 2);
+}
+function pill(route) {
+  const c = route.startsWith("skip") ? "skip" : route.startsWith("invoice") ? "inv" : route.includes("new") ? "new" : "exist";
+  return `<span class="pill ${c}">${esc(route)}</span>`;
+}
+async function go() {
+  const err = document.getElementById("error"); err.textContent = "";
+  let body;
+  try { body = JSON.parse(document.getElementById("input").value); } catch (e) { err.textContent = "That isn't valid JSON. Check the brackets and quotes."; return; }
+  if (!body.emails || !body.emails.length) { err.textContent = "Add at least one email."; return; }
+  const b = document.getElementById("go"); b.disabled = true;
+  document.getElementById("status").textContent = "running on the local model (CPU: about 5 s per email, longer for the summary)...";
+  const t0 = performance.now();
+  try {
+    const r = await fetch("/api/run", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    if (!r.ok) throw new Error(await r.text());
+    render(await r.json());
+    document.getElementById("status").textContent = `done in ${Math.round((performance.now() - t0) / 1000)} s`;
+  } catch (e) { err.textContent = "The run failed: " + String(e.message).slice(0, 300); document.getElementById("status").textContent = ""; }
+  b.disabled = false;
+}
+function render(d) {
+  let h = "<h2>Each email</h2>";
+  for (const e of d.emails) {
+    const sc = [["skip", e.p_skip], ["invoice", e.p_invoice], ["new load", e.p_new_load]].filter(x => x[1] !== undefined)
+      .map(x => `${x[0]} ${Math.round(x[1] * 100)}%`).join(" · ");
+    h += `<div class="card"><div class="row">
+      <div class="col"><h4>original (stays on this machine)</h4><div class="txt"><b>${esc(e.original.subject)}</b>\nfrom: ${esc(e.original.sender)}\n\n${esc(e.original.body)}</div></div>
+      <div class="col"><h4>what the model sees</h4><div class="txt"><b>${hl(e.masked.subject)}</b>\nfrom: ${hl(e.masked.sender)}\n\n${hl(e.masked.body)}</div></div>
+      <div class="col"><h4>decision</h4>${pill(e.route)}<div class="score">${sc}<br>${(e.ms / 1000).toFixed(1)} s</div></div>
+    </div></div>`;
+  }
+  if (Object.keys(d.summary_masked).length) {
+    h += `<h2>Portal summary (${Math.round(d.summary_ms / 1000)} s)</h2><div class="grid2">
+      <div class="card"><h3>model output (masked)</h3>${Object.entries(d.summary_masked).map(([k, v]) => `<p><b>${esc(k)}</b><br>${hl(v) || "<span class='note'>(empty)</span>"}</p>`).join("")}</div>
+      <div class="card"><h3>shown to the account manager (names put back)</h3>${Object.entries(d.summary_restored).map(([k, v]) => `<p><b>${esc(k)}</b><br>${esc(v) || "<span class='note'>(empty)</span>"}</p>`).join("")}</div></div>`;
+  }
+  const rows = Object.entries(d.lookup_table);
+  h += `<h2>Lookup table</h2><div class="card"><p class="note">Kept in this request's memory only: never sent to the model, never written to disk.</p>
+    <table><tr><th>placeholder</th><th>real value</th></tr>${rows.map(([k, v]) => `<tr><td><span class="ph">${esc(k)}</span></td><td>${esc(v)}</td></tr>`).join("") || "<tr><td colspan=2 class='note'>nothing to mask</td></tr>"}</table></div>`;
+  document.getElementById("out").innerHTML = h;
+}
+function md(s) {
+  const lines = s.split("\n"); let h = "", tbl = [];
+  const flush = () => { if (!tbl.length) return; const rows = tbl.filter(r => !/^\|[-| ]+\|$/.test(r));
+    h += "<table>" + rows.map((r, i) => "<tr>" + r.slice(1, -1).split("|").map(c => i ? `<td>${esc(c.trim())}</td>` : `<th>${esc(c.trim())}</th>`).join("") + "</tr>").join("") + "</table>"; tbl = []; };
+  for (const l of lines) {
+    if (l.startsWith("|")) { tbl.push(l.trim()); continue; }
+    flush();
+    if (l.startsWith("# ")) h += `<h2>${esc(l.slice(2))}</h2>`;
+    else if (l.startsWith("## ")) h += `<h3>${esc(l.slice(3))}</h3>`;
+    else if (l.trim()) h += `<p class="note">${esc(l)}</p>`;
+  }
+  flush(); return h;
+}
+async function loadResults() {
+  const r = await (await fetch("/api/results")).json();
+  document.getElementById("results").innerHTML = Object.values(r).map(t => `<div class="card">${md(t)}</div>`).join("") || "<p class='note'>No results yet: run evals/run_evals.py.</p>";
+}
+init();
+</script>
+</body>
+</html>
