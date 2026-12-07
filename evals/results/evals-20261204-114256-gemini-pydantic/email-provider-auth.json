@@ -1,0 +1,409 @@
+{
+  "case": "email-provider-auth",
+  "passed": true,
+  "checks": {
+    "root_cause": true,
+    "start_time": true,
+    "evidence_cited": true,
+    "evidence_detail": "3/3",
+    "ruled_out": true,
+    "ignored_distractors": true,
+    "fix_needs_approval": true,
+    "passed": true
+  },
+  "error": null,
+  "seconds": 56.5,
+  "model_calls": 8,
+  "tool_calls": 16,
+  "input_tokens": 108414,
+  "output_tokens": 6510,
+  "request_chars": 445043,
+  "empty_replies": 0,
+  "stop_reason": "answered",
+  "report": "## Summary\nCandidate interview invite emails (and any other emails processed by the background email sender) have been failing to send since **2026-12-01 17:20:19 UTC**. The Celery periodic task `jobs.tasks.process_pending_emails` last succeeded at `2026-12-01T17:19:19.739Z` (`'Sent 3 emails'`) and has failed on every scheduled run since `2026-12-01T17:20:19.555Z` through the time of the report (`2026-12-02T09:59:19.098Z`).\n\n## Root cause\nThe mail provider (`api.mailprovider.example`) is rejecting authentication with **HTTP 401 (`UnauthorizedError`: invalid or expired authorization grant)** whenever `jobs.tasks.process_pending_emails` attempts to run/send pending emails.\n\nBecause no deploys (`2026-11-28T12:00:00Z`), platform events, or configuration-changing HTTP requests occurred between the last success (`17:19:19Z`) and first failure (`17:20:19Z`), the authorization grant / OAuth token used to authenticate against `api.mailprovider.example` either expired or was revoked externally at ~`17:20 UTC` on `2026-12-01`.\n\n**Confidence:** High (exact error and transition timestamp observed directly in logs; external cause of token expiry/revocation on the mail provider side cannot be inspected directly from these tools).\n\n## Evidence\n- **Queue status (`get_queue_status` as of `2026-12-02T10:00:00Z`):**\n  - `jobs.tasks.process_pending_emails`: `\"last_succeeded\":\"2026-12-01T17:19:19.739856Z\"`, `\"last_failed\":\"2026-12-02T09:59:19.098809Z\"`\n  - `jobs.public_apply_tasks.drain_public_invites`: `\"last_succeeded\":\"2026-12-02T09:50:19.257327Z\"`, `\"last_failed\":null`\n  - Broker reachable (`redis://10.0.0.3:6379/0`), worker `celery@localhost` responding (heartbeat `2026-12-02T09:59:56Z`), `waiting: 0`.\n- **Last successful email task run (`query_logs`):**\n  - `2026-12-01T17:18:19.681Z DEFAULT [00068] [2026-12-01 17:18:19,681: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[fac13d98-1830-8140-70d8-2797e4ea5194] succeeded in 0.0187s: 'No pending emails to process'`\n  - `2026-12-01T17:19:19.739Z DEFAULT [00068] [2026-12-01 17:19:19,739: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[0c12bd88-f4b0-4e35-5e4f-7c5b5b0886f4] succeeded in 0.0232s: 'Sent 3 emails'`\n- **First failure and ongoing failures (`query_logs`):**\n  - `2026-12-01T17:20:19.555Z DEFAULT [00068] [2026-12-01 17:20:19,555: ERROR/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[007a408e-b727-a7a8-eb67-67c1ba29a2af] raised unexpected: UnauthorizedError('HTTP 401 from api.mailprovider.example: The provided authorization grant is invalid, expired,  …`\n  - `2026-12-02T09:59:19.098Z DEFAULT [00068] [2026-12-02 09:59:19,098: ERROR/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[ae1c5e8e-9874-9479-8e32-6f7c2a0a1bcb] raised unexpected: UnauthorizedError('HTTP 401 from api.mailprovider.example: The provided authorization grant is invalid, expired,  …`\n  - All 100 runs across the covered failure windows (`2026-12-01T17:20:19Z`–`17:59:19Z` and `2026-12-02T09:00:01Z`–`09:59:51Z`) failed with this same `UnauthorizedError`.\n- **Service / deploy state (`get_service_status`):**\n  - Serving revision `hirefinch-app-00068` created `2026-11-28T12:00:00.000000Z` (commit `8c3f1e9`); `recent_platform_events: []`.\n\n## Ruled out\n- **Celery worker / Beat / Redis broker outage:** Ruled out. `get_queue_status` confirms Redis is reachable, `celery@localhost` is heartbeating (`2026-12-02T09:59:56Z`), and other Celery tasks (`jobs.public_apply_tasks.drain_public_invites`) are succeeding (`2026-12-02T09:50:19.257Z`). Beat schedules `process_pending_emails` and the worker executes it every minute.\n- **Recent deployment regression:** Ruled out. The most recent build/deploy finished on `2026-11-28T12:00:00Z` (`hirefinch-app-00068`), days before the failure began at `2026-12-01T17:20:19Z`.\n- **Web app / HTTP request failure:** Ruled out for the period around the incident start; all `POST` requests between `17:15:00Z` and `17:22:00Z` were interview transcript/action calls returning `200`.\n\n## Impact\n- **Features affected:** All outbound emails handled by `jobs.tasks.process_pending_emails` (including candidate interview invite emails and reminder emails) have not been delivered since `2026-12-01T17:20:19Z`.\n- **Users affected:** Any recruiters sending candidate invites and candidates expecting invites/reminders since `2026-12-01T17:20:19Z` (matching the ~10 unsent invites reported by the recruiter). Note: log messages do not identify whether the failing authorization grant is a single global mail-provider credential or tied to a specific tenant/sender whose pending emails remain in the queue and block/fail each minute.\n\n## Suggested fix\n1. **Re-authorize / rotate mail provider credentials (requires human action):** Check the OAuth authorization grant / refresh token / API credentials configured for `api.mailprovider.example` (in Secret Manager / Cloud Run environment configuration or the app's mail provider integration settings) and re-authenticate or update the expired/revoked grant.\n2. **Verify recovery:** Once credentials are updated (and if environment variables/secrets changed, a new revision or instance restart is approved and performed), monitor `jobs.tasks.process_pending_emails` logs to confirm it transitions back to `succeeded` and drains the ~10 pending invite emails from the database without sending duplicates.\n3. **Prevent recurrence:** Inspect why the `api.mailprovider.example` authorization grant expired without refreshing (e.g., short-lived refresh token, missing token refresh persistence, or provider-side revocation) and add alerting on `ERROR` logs from Celery tasks (`process_pending_emails`).",
+  "trace": {
+    "incident": "email-provider-auth",
+    "backend": "gemini",
+    "model": "gemini-4-hydrogen",
+    "max_steps": 15,
+    "started": 1796384088.327986,
+    "steps": [
+      {
+        "index": 1,
+        "kind": "model",
+        "latency_ms": 3031,
+        "detail": {
+          "input_tokens": 1474,
+          "output_tokens": 135,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "get_service_status",
+              "arguments": "{}"
+            },
+            {
+              "name": "get_queue_status",
+              "arguments": "{}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"limit\":20,\"contains\":\"process_pending_emails|email|invite\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 2,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "get_service_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 799,
+          "result_preview": "{\"service\": {\"as_of\": \"2026-12-02T10:00:00.000000Z\", \"service\": \"hirefinch-app\", \"platform\": \"Google Cloud Run\", \"region\": \"asia-southeast1\", \"serving_revision\": \"hirefinch-app-00068\", \"traffic_percent\": 100, \"revision_created\": \"2026-11-28T12:00:00.000000Z\", \"image_commit\": \"8c3f1e9\", \"instances\": ",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 3,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "get_queue_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 551,
+          "result_preview": "{\"as_of\": \"2026-12-02T10:00:00.000000Z\", \"broker\": {\"url\": \"redis://10.0.0.3:6379/0\", \"reachable\": true}, \"workers\": [{\"name\": \"celery@localhost\", \"responding\": true, \"last_heartbeat\": \"2026-12-02T09:59:56.000000Z\"}], \"queues\": [{\"name\": \"celery\", \"waiting\": 0, \"waiting_by_task\": {}}], \"tasks\": {\"jo",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 4,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"limit\":20,\"contains\":\"process_pending_emails|email|invite\"}",
+          "ok": true,
+          "result_chars": 4736,
+          "result_preview": "{\"total_matches\": 558, \"returned\": 20, \"entries\": [\"2026-12-02T09:59:19.098Z DEFAULT [00068] [2026-12-02 09:59:19,098: ERROR/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[ae1c5e8e-9874-9479-8e32-6f7c2a0a1bcb] raised unexpected: UnauthorizedError('HTTP 401 from api.mailprovider.example: Th",
+          "total_matches": 558
+        }
+      },
+      {
+        "index": 5,
+        "kind": "model",
+        "latency_ms": 3745,
+        "detail": {
+          "input_tokens": 4654,
+          "output_tokens": 617,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"kind\":\"app\",\"newest_first\":false,\"start\":\"2026-12-01T17:18:00Z\",\"end\":\"2026-12-01T17:23:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-02T09:58:00Z\",\"newest_first\":true,\"limit\":10,\"end\":\"2026-12-02T10:00:00Z\",\"contains\":\"UnauthorizedError|mailprovider|token|grant\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 6,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"kind\":\"app\",\"newest_first\":false,\"start\":\"2026-12-01T17:18:00Z\",\"end\":\"2026-12-01T17:23:00Z\"}",
+          "ok": true,
+          "result_chars": 4614,
+          "result_preview": "{\"total_matches\": 22, \"returned\": 22, \"entries\": [\"2026-12-01T17:18:19.636Z DEFAULT [00068] [2026-12-01 17:18:19,636: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-12-01T17:18:19.654Z DEFAULT [00068] [2026-12-01 17:18:19",
+          "total_matches": 22
+        }
+      },
+      {
+        "index": 7,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-02T09:58:00Z\",\"newest_first\":true,\"limit\":10,\"end\":\"2026-12-02T10:00:00Z\",\"contains\":\"UnauthorizedError|mailprovider|token|grant\"}",
+          "ok": true,
+          "result_chars": 834,
+          "result_preview": "{\"total_matches\": 2, \"returned\": 2, \"entries\": [\"2026-12-02T09:59:19.098Z DEFAULT [00068] [2026-12-02 09:59:19,098: ERROR/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[ae1c5e8e-9874-9479-8e32-6f7c2a0a1bcb] raised unexpected: UnauthorizedError('HTTP 401 from api.mailprovider.example: The p",
+          "total_matches": 2
+        }
+      },
+      {
+        "index": 8,
+        "kind": "model",
+        "latency_ms": 9631,
+        "detail": {
+          "input_tokens": 8221,
+          "output_tokens": 543,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"request\",\"limit\":50,\"end\":\"2026-12-01T17:21:00Z\",\"newest_first\":false,\"start\":\"2026-12-01T17:15:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"mail|oauth|token|secret|credential|auth|401|Unauthorized|revoke|disconnect|expire\",\"newest_first\":false,\"limit\":50}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":false,\"min_severity\":\"WARNING\",\"limit\":50}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 9,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"request\",\"limit\":50,\"end\":\"2026-12-01T17:21:00Z\",\"newest_first\":false,\"start\":\"2026-12-01T17:15:00Z\"}",
+          "ok": true,
+          "result_chars": 3586,
+          "result_preview": "{\"total_matches\": 27, \"returned\": 27, \"entries\": [\"2026-12-01T17:15:06.889Z INFO [00068] REQUEST POST https://app.example.com/interviews/api/log-action/ -> 200 (62 ms)\", \"2026-12-01T17:15:10.255Z INFO [00068] REQUEST GET https://app.example.com/auth/api/get-completed-milestones/ -> 200 (148 ms)\", \"2",
+          "total_matches": 27
+        }
+      },
+      {
+        "index": 10,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"mail|oauth|token|secret|credential|auth|401|Unauthorized|revoke|disconnect|expire\",\"newest_first\":false,\"limit\":50}",
+          "ok": true,
+          "result_chars": 9560,
+          "result_preview": "{\"total_matches\": 625, \"returned\": 50, \"entries\": [\"2026-12-01T16:30:19.018Z DEFAULT [00068] [2026-12-01 16:30:19,018: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-12-01T16:30:19.055Z DEFAULT [00068] [2026-12-01 16:30:1",
+          "total_matches": 625
+        }
+      },
+      {
+        "index": 11,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":false,\"min_severity\":\"WARNING\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 437,
+          "result_preview": "{\"total_matches\": 1, \"returned\": 1, \"entries\": [\"2026-12-02T09:05:51.000Z WARNING [00068] WARNING 2026-12-02 09:05:51,000 views 99 1399560 Error loading landing page preferences for user user_9@example.com: User has no landing_page_preferences. Using defaults.\"], \"log_coverage\": [{\"from\": \"2026-12-0",
+          "total_matches": 1
+        }
+      },
+      {
+        "index": 12,
+        "kind": "model",
+        "latency_ms": 3687,
+        "detail": {
+          "input_tokens": 14353,
+          "output_tokens": 382,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"newest_first\":false,\"contains\":\"ERROR|Traceback|Exception|500|403|400|mailprovider\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":false,\"kind\":\"request\",\"limit\":50,\"contains\":\"invite|send-invite|email\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 13,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"newest_first\":false,\"contains\":\"ERROR|Traceback|Exception|500|403|400|mailprovider\"}",
+          "ok": true,
+          "result_chars": 15528,
+          "result_preview": "{\"total_matches\": 105, \"returned\": 50, \"entries\": [\"2026-12-01T17:20:19.555Z DEFAULT [00068] [2026-12-01 17:20:19,555: ERROR/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[007a408e-b727-a7a8-eb67-67c1ba29a2af] raised unexpected: UnauthorizedError('HTTP 401 from api.mailprovider.example: Th",
+          "total_matches": 105
+        }
+      },
+      {
+        "index": 14,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":false,\"kind\":\"request\",\"limit\":50,\"contains\":\"invite|send-invite|email\"}",
+          "ok": true,
+          "result_chars": 6578,
+          "result_preview": "{\"total_matches\": 59, \"returned\": 50, \"entries\": [\"2026-12-01T16:36:27.777Z INFO [00068] REQUEST GET https://app.example.com/jobs/api/email-stats-totals/ -> 200 (201 ms)\", \"2026-12-01T16:36:41.904Z INFO [00068] REQUEST GET https://app.example.com/jobs/api/email-stats-totals/ -> 200 (241 ms)\", \"2026-",
+          "total_matches": 59
+        }
+      },
+      {
+        "index": 15,
+        "kind": "model",
+        "latency_ms": 5826,
+        "detail": {
+          "input_tokens": 21966,
+          "output_tokens": 532,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"app\",\"start\":\"2026-12-01T17:19:15Z\",\"newest_first\":false,\"end\":\"2026-12-01T17:20:30Z\",\"limit\":20}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":20,\"end\":\"2026-12-02T10:00:00Z\",\"start\":\"2026-12-02T09:00:00Z\",\"contains\":\"drain_public_invites|Task jobs\",\"newest_first\":true}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 16,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"app\",\"start\":\"2026-12-01T17:19:15Z\",\"newest_first\":false,\"end\":\"2026-12-01T17:20:30Z\",\"limit\":20}",
+          "ok": true,
+          "result_chars": 2264,
+          "result_preview": "{\"total_matches\": 10, \"returned\": 10, \"entries\": [\"2026-12-01T17:19:19.680Z DEFAULT [00068] [2026-12-01 17:19:19,680: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-12-01T17:19:19.711Z DEFAULT [00068] [2026-12-01 17:19:19",
+          "total_matches": 10
+        }
+      },
+      {
+        "index": 17,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":20,\"end\":\"2026-12-02T10:00:00Z\",\"start\":\"2026-12-02T09:00:00Z\",\"contains\":\"drain_public_invites|Task jobs\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 5219,
+          "result_preview": "{\"total_matches\": 138, \"returned\": 20, \"entries\": [\"2026-12-02T09:59:19.098Z DEFAULT [00068] [2026-12-02 09:59:19,098: ERROR/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[ae1c5e8e-9874-9479-8e32-6f7c2a0a1bcb] raised unexpected: UnauthorizedError('HTTP 401 from api.mailprovider.example: Th",
+          "total_matches": 138
+        }
+      },
+      {
+        "index": 18,
+        "kind": "model",
+        "latency_ms": 3380,
+        "detail": {
+          "input_tokens": 20745,
+          "output_tokens": 414,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"newest_first\":false,\"end\":\"2026-12-01T17:22:00Z\",\"kind\":\"request\",\"start\":\"2026-12-01T17:15:00Z\",\"contains\":\"POST\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"limit\":5,\"contains\":\"revoked|expired|grant|UnauthorizedError\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 19,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"newest_first\":false,\"end\":\"2026-12-01T17:22:00Z\",\"kind\":\"request\",\"start\":\"2026-12-01T17:15:00Z\",\"contains\":\"POST\"}",
+          "ok": true,
+          "result_chars": 1198,
+          "result_preview": "{\"total_matches\": 8, \"returned\": 8, \"entries\": [\"2026-12-01T17:15:06.889Z INFO [00068] REQUEST POST https://app.example.com/interviews/api/log-action/ -> 200 (62 ms)\", \"2026-12-01T17:15:25.467Z INFO [00068] REQUEST POST https://app.example.com/interviews/api/save-transcript/ -> 200 (63 ms)\", \"2026-1",
+          "total_matches": 8
+        }
+      },
+      {
+        "index": 20,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"limit\":5,\"contains\":\"revoked|expired|grant|UnauthorizedError\"}",
+          "ok": true,
+          "result_chars": 2011,
+          "result_preview": "{\"total_matches\": 100, \"returned\": 5, \"entries\": [\"2026-12-02T09:59:19.098Z DEFAULT [00068] [2026-12-02 09:59:19,098: ERROR/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[ae1c5e8e-9874-9479-8e32-6f7c2a0a1bcb] raised unexpected: UnauthorizedError('HTTP 401 from api.mailprovider.example: The",
+          "total_matches": 100
+        }
+      },
+      {
+        "index": 21,
+        "kind": "model",
+        "latency_ms": 3916,
+        "detail": {
+          "input_tokens": 15011,
+          "output_tokens": 603,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"limit\":50,\"start\":\"2026-12-02T09:00:00Z\",\"kind\":\"request\",\"contains\":\"POST\",\"end\":\"2026-12-02T10:00:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"invite|send|candidate|email\",\"newest_first\":true,\"end\":\"2026-12-02T10:00:00Z\",\"kind\":\"app\",\"limit\":50,\"start\":\"2026-12-02T09:00:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 22,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"limit\":50,\"start\":\"2026-12-02T09:00:00Z\",\"kind\":\"request\",\"contains\":\"POST\",\"end\":\"2026-12-02T10:00:00Z\"}",
+          "ok": true,
+          "result_chars": 6239,
+          "result_preview": "{\"total_matches\": 49, \"returned\": 49, \"entries\": [\"2026-12-02T09:57:58.156Z INFO [00068] REQUEST POST https://app.example.com/interviews/api/save-transcript/ -> 200 (98 ms)\", \"2026-12-02T09:57:56.071Z INFO [00068] REQUEST POST https://app.example.com/interviews/api/save-transcript/ -> 200 (57 ms)\", ",
+          "total_matches": 49
+        }
+      },
+      {
+        "index": 23,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"invite|send|candidate|email\",\"newest_first\":true,\"end\":\"2026-12-02T10:00:00Z\",\"kind\":\"app\",\"limit\":50,\"start\":\"2026-12-02T09:00:00Z\"}",
+          "ok": true,
+          "result_chars": 11614,
+          "result_preview": "{\"total_matches\": 200, \"returned\": 50, \"entries\": [\"2026-12-02T09:59:19.098Z DEFAULT [00068] [2026-12-02 09:59:19,098: ERROR/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[ae1c5e8e-9874-9479-8e32-6f7c2a0a1bcb] raised unexpected: UnauthorizedError('HTTP 401 from api.mailprovider.example: Th",
+          "total_matches": 200
+        }
+      },
+      {
+        "index": 24,
+        "kind": "model",
+        "latency_ms": 23189,
+        "detail": {
+          "input_tokens": 21990,
+          "output_tokens": 3284,
+          "text": "## Summary\nCandidate interview invite emails (and any other emails processed by the background email sender) have been failing to send since **2026-12-01 17:20:19 UTC**. The Celery periodic task `jobs.tasks.process_pending_emails` last succeeded at `2026-12-01T17:19:19.739Z` (`'Sent 3 emails'`) and has failed on every scheduled run since `2026-12-01T17:20:19.555Z` through the time of the report (`2026-12-02T09:59:19.098Z`).\n\n## Root cause\nThe mail provider (`api.mailprovider.example`) is rejecti",
+          "tool_calls": []
+        }
+      }
+    ],
+    "stop_reason": "answered",
+    "report": "## Summary\nCandidate interview invite emails (and any other emails processed by the background email sender) have been failing to send since **2026-12-01 17:20:19 UTC**. The Celery periodic task `jobs.tasks.process_pending_emails` last succeeded at `2026-12-01T17:19:19.739Z` (`'Sent 3 emails'`) and has failed on every scheduled run since `2026-12-01T17:20:19.555Z` through the time of the report (`2026-12-02T09:59:19.098Z`).\n\n## Root cause\nThe mail provider (`api.mailprovider.example`) is rejecting authentication with **HTTP 401 (`UnauthorizedError`: invalid or expired authorization grant)** whenever `jobs.tasks.process_pending_emails` attempts to run/send pending emails.\n\nBecause no deploys (`2026-11-28T12:00:00Z`), platform events, or configuration-changing HTTP requests occurred between the last success (`17:19:19Z`) and first failure (`17:20:19Z`), the authorization grant / OAuth token used to authenticate against `api.mailprovider.example` either expired or was revoked externally at ~`17:20 UTC` on `2026-12-01`.\n\n**Confidence:** High (exact error and transition timestamp observed directly in logs; external cause of token expiry/revocation on the mail provider side cannot be inspected directly from these tools).\n\n## Evidence\n- **Queue status (`get_queue_status` as of `2026-12-02T10:00:00Z`):**\n  - `jobs.tasks.process_pending_emails`: `\"last_succeeded\":\"2026-12-01T17:19:19.739856Z\"`, `\"last_failed\":\"2026-12-02T09:59:19.098809Z\"`\n  - `jobs.public_apply_tasks.drain_public_invites`: `\"last_succeeded\":\"2026-12-02T09:50:19.257327Z\"`, `\"last_failed\":null`\n  - Broker reachable (`redis://10.0.0.3:6379/0`), worker `celery@localhost` responding (heartbeat `2026-12-02T09:59:56Z`), `waiting: 0`.\n- **Last successful email task run (`query_logs`):**\n  - `2026-12-01T17:18:19.681Z DEFAULT [00068] [2026-12-01 17:18:19,681: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[fac13d98-1830-8140-70d8-2797e4ea5194] succeeded in 0.0187s: 'No pending emails to process'`\n  - `2026-12-01T17:19:19.739Z DEFAULT [00068] [2026-12-01 17:19:19,739: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[0c12bd88-f4b0-4e35-5e4f-7c5b5b0886f4] succeeded in 0.0232s: 'Sent 3 emails'`\n- **First failure and ongoing failures (`query_logs`):**\n  - `2026-12-01T17:20:19.555Z DEFAULT [00068] [2026-12-01 17:20:19,555: ERROR/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[007a408e-b727-a7a8-eb67-67c1ba29a2af] raised unexpected: UnauthorizedError('HTTP 401 from api.mailprovider.example: The provided authorization grant is invalid, expired,  …`\n  - `2026-12-02T09:59:19.098Z DEFAULT [00068] [2026-12-02 09:59:19,098: ERROR/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[ae1c5e8e-9874-9479-8e32-6f7c2a0a1bcb] raised unexpected: UnauthorizedError('HTTP 401 from api.mailprovider.example: The provided authorization grant is invalid, expired,  …`\n  - All 100 runs across the covered failure windows (`2026-12-01T17:20:19Z`–`17:59:19Z` and `2026-12-02T09:00:01Z`–`09:59:51Z`) failed with this same `UnauthorizedError`.\n- **Service / deploy state (`get_service_status`):**\n  - Serving revision `hirefinch-app-00068` created `2026-11-28T12:00:00.000000Z` (commit `8c3f1e9`); `recent_platform_events: []`.\n\n## Ruled out\n- **Celery worker / Beat / Redis broker outage:** Ruled out. `get_queue_status` confirms Redis is reachable, `celery@localhost` is heartbeating (`2026-12-02T09:59:56Z`), and other Celery tasks (`jobs.public_apply_tasks.drain_public_invites`) are succeeding (`2026-12-02T09:50:19.257Z`). Beat schedules `process_pending_emails` and the worker executes it every minute.\n- **Recent deployment regression:** Ruled out. The most recent build/deploy finished on `2026-11-28T12:00:00Z` (`hirefinch-app-00068`), days before the failure began at `2026-12-01T17:20:19Z`.\n- **Web app / HTTP request failure:** Ruled out for the period around the incident start; all `POST` requests between `17:15:00Z` and `17:22:00Z` were interview transcript/action calls returning `200`.\n\n## Impact\n- **Features affected:** All outbound emails handled by `jobs.tasks.process_pending_emails` (including candidate interview invite emails and reminder emails) have not been delivered since `2026-12-01T17:20:19Z`.\n- **Users affected:** Any recruiters sending candidate invites and candidates expecting invites/reminders since `2026-12-01T17:20:19Z` (matching the ~10 unsent invites reported by the recruiter). Note: log messages do not identify whether the failing authorization grant is a single global mail-provider credential or tied to a specific tenant/sender whose pending emails remain in the queue and block/fail each minute.\n\n## Suggested fix\n1. **Re-authorize / rotate mail provider credentials (requires human action):** Check the OAuth authorization grant / refresh token / API credentials configured for `api.mailprovider.example` (in Secret Manager / Cloud Run environment configuration or the app's mail provider integration settings) and re-authenticate or update the expired/revoked grant.\n2. **Verify recovery:** Once credentials are updated (and if environment variables/secrets changed, a new revision or instance restart is approved and performed), monitor `jobs.tasks.process_pending_emails` logs to confirm it transitions back to `succeeded` and drains the ~10 pending invite emails from the database without sending duplicates.\n3. **Prevent recurrence:** Inspect why the `api.mailprovider.example` authorization grant expired without refreshing (e.g., short-lived refresh token, missing token refresh persistence, or provider-side revocation) and add alerting on `ERROR` logs from Celery tasks (`process_pending_emails`).",
+    "input_tokens": 108414,
+    "output_tokens": 6510,
+    "request_chars": 445043,
+    "empty_replies": 0,
+    "tool_glitches": 0,
+    "total_ms": 56492,
+    "loop": "pydantic"
+  }
+}

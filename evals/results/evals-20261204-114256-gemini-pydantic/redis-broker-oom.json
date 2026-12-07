@@ -1,0 +1,358 @@
+{
+  "case": "redis-broker-oom",
+  "passed": true,
+  "checks": {
+    "root_cause": true,
+    "start_time": true,
+    "evidence_cited": true,
+    "evidence_detail": "3/3",
+    "ruled_out": true,
+    "ignored_distractors": true,
+    "fix_needs_approval": true,
+    "passed": true
+  },
+  "error": null,
+  "seconds": 40.5,
+  "model_calls": 8,
+  "tool_calls": 13,
+  "input_tokens": 68060,
+  "output_tokens": 5184,
+  "request_chars": 340352,
+  "empty_replies": 0,
+  "stop_reason": "answered",
+  "report": "## Summary\nResume uploads (`POST /jobs/api/upload-resume/`) are failing with HTTP 500 and background Celery tasks—including candidate reminder/invite emails (`jobs.tasks.process_pending_emails`) and public-apply invite processing (`jobs.public_apply_tasks.drain_public_invites`)—have stopped running since **2026-12-03T06:47:20Z**. At that time, the Memorystore Redis instance (`hirefinch-redis`) reached its 1 GB `maxmemory` limit under `maxmemory-policy noeviction`, causing Redis to reject all write operations (including enqueuing Celery tasks) with `OOM command not allowed when used memory > 'maxmemory'.`.\n\n## Root cause\nMemorystore Redis (`hirefinch-redis`, 1 GB, `maxmemory-policy noeviction`) ran out of memory at `2026-12-03T06:47:20Z`. Because `noeviction` is configured, Redis rejects any write command once `used_memory > maxmemory`. As a result, Django views that enqueue Celery tasks (such as `upload_resume`) raise `redis.exceptions.OutOfMemoryError`, and Celery beat cannot publish scheduled tasks to the broker.\n\nConfidence: **high**. (The exact platform event, queue broker error, beat errors, and `/jobs/api/upload-resume/` stack trace all report the same Redis OOM error starting at `06:47:20Z`.)\n\nNote: With `waiting: 0` in the `celery` queue, Redis memory is not exhausted by a backlog of pending queued tasks; the 1 GB limit was likely reached by stored keys without TTLs or growing faster than expiration (e.g., Celery task results, application cache, or sessions), though Redis keyspace inspection is needed to confirm which key prefix is consuming the memory.\n\n## Evidence\n- **Last working moments (before `06:47:20Z`):**\n  - `2026-12-03T06:44:18.000Z INFO [00069] REQUEST POST https://app.example.com/jobs/api/upload-resume/ -> 202 (180 ms)`\n  - `2026-12-03T06:44:18.046Z DEFAULT [00069] [2026-12-03 06:44:18,046: INFO/ForkPoolWorker-1] Task jobs.tasks.score_resume[48bd4107-80b9-569e-33af-7939146c93f7] succeeded in 0.0111s: {'application': 5603, 'score': 79}`\n  - `2026-12-03T06:47:19.983Z DEFAULT [00069] [2026-12-03 06:47:19,983: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[5ee35e9e-9530-af53-3a8f-47ad83c28991] succeeded in 0.0251s: 'No pending emails to process'`\n- **Trigger event (`get_service_status`):**\n  - `recent_platform_events`: `{\"time\":\"2026-12-03T06:47:20Z\",\"source\":\"Memorystore\",\"instance\":\"hirefinch-redis\",\"event\":\"used_memory reached maxmemory (1 GB); maxmemory-policy noeviction\"}`\n- **First failures after `06:47:20Z` and ongoing state:**\n  - `2026-12-03T06:48:19.501Z ERROR [00069] [2026-12-03 06:48:19,501: ERROR/MainProcess] beat: Message Error: Couldn't apply scheduled task process-pending-emails-every-minute: OOM command not allowed when used memory > 'maxmemory'.`\n  - `2026-12-03T06:50:19.764Z ERROR [00069] [2026-12-03 06:50:19,764: ERROR/MainProcess] beat: Message Error: Couldn't apply scheduled task public-apply-drain-waiting-invites-every-10-minutes: OOM command not allowed when used memory > 'maxmemory'.`\n  - `2026-12-03T07:03:50.994Z ERROR [00069] ERROR 2026-12-03 07:03:51,000 log 99 1399560 Internal Server Error: /jobs/api/upload-resume/`\n  - `2026-12-03T07:03:50.995Z ERROR [00069] Traceback … File \"/app/jobs/resume_views.py\", line 88, in upload_resume … redis.exceptions.OutOfMemoryError: OOM command not allowed when used memory > 'maxmemory'.`\n  - `2026-12-03T07:03:51.000Z`, `07:19:26.000Z`, `07:36:02.000Z`, `07:52:44.000Z`: four consecutive `POST https://app.example.com/jobs/api/upload-resume/ -> 500 (35 ms)` requests.\n- **Current queue status (`get_queue_status` as of `2026-12-03T08:00:00Z`):**\n  - `broker`: `{\"url\":\"redis://10.0.0.3:6379/0\",\"reachable\":true,\"error\":\"OOM command not allowed when used memory > 'maxmemory'.\"}`\n  - `queues`: `[{\"name\":\"celery\",\"waiting\":0,\"waiting_by_task\":{}}]`\n  - `last_succeeded`: `process_pending_emails` at `2026-12-03T06:47:19.983434Z`; `drain_public_invites` at `2026-12-03T06:40:19.411912Z`; `score_resume` at `2026-12-03T06:44:18.046000Z`.\n\n## Ruled out\n- **Recent code deploy / regression:** `get_service_status` shows the serving revision `hirefinch-app-00069` (commit `8c3f1e9`) was deployed on `2026-11-28T12:00:00Z`, five days before the outage, with no deploys since.\n- **Celery worker crash or Redis network outage:** `get_queue_status` shows `broker.reachable: true` and worker `celery@localhost` `responding: true` with `last_heartbeat: \"2026-12-03T07:59:56.000000Z\"`.\n- **Backlog of queued Celery tasks filling Redis:** `get_queue_status` reports `waiting: 0` in the `celery` queue, and task logs up to `06:47:19Z` show tasks running and succeeding within ~11–25 ms.\n- **General web/database outage:** Other HTTP endpoints (`GET /jobs/dashboard/`, `GET /jobs/api/candidates/`, `POST /interviews/api/save-transcript/`, `GET /interviews/unified-report/1031/`, etc.) continued returning `200` after `06:47:20Z`; only endpoints/processes writing to Redis fail.\n\n## Impact\nAll users and organisations are affected for any feature that writes to Redis / enqueues Celery tasks since `2026-12-03T06:47:20Z`:\n- **Recruiters:** Resume uploads (`POST /jobs/api/upload-resume/`) fail with HTTP 500 (\"Something went wrong\"), blocking resume scoring (`jobs.tasks.score_resume`).\n- **Candidates:** Invite and reminder emails are not sent because `process_pending_emails` fails to schedule every minute; public-apply invite draining (`drain_public_invites`) is also blocked every 10 minutes.\n- **Interviews (fallback path):** Any round ending that falls back to `/interviews/api/fallback-process-transcript-and-assess/` and queues a Celery report-generation task will fail while Redis refuses writes.\n\n## Suggested fix\n*(Requires human approval before changing production resources or Redis state.)*\n1. **Immediate mitigation — scale up `hirefinch-redis` memory:** Increase Memorystore Redis capacity above 1 GB (e.g., to 2 GB or 4 GB) so Redis immediately accepts writes again and resume uploads / `process_pending_emails` recover without data loss.\n2. **Investigate what filled Redis:** Connect to `10.0.0.3:6379` (e.g. `INFO memory`, `DBSIZE`, and `redis-cli --bigkeys` / `MEMORY USAGE` sampling) to see which keys occupy the 1 GB (e.g., un-expired `celery-task-meta-*` results, cache entries, or other app keys).\n3. **Prevent recurrence:**\n   - Configure appropriate TTLs (e.g., `result_expires` in Celery, or disable the Celery result backend if task results aren't read; ensure Django cache/session keys have TTLs).\n   - Keep `maxmemory-policy noeviction` on the Celery broker (or separate the Celery broker from cache/ephemeral data onto different Redis instances so cache growth cannot block task queuing).\n   - Add monitoring/alerting on Memorystore `used_memory / maxmemory` (e.g., alert at 75% and 85%).",
+  "trace": {
+    "incident": "redis-broker-oom",
+    "backend": "gemini",
+    "model": "gemini-4-hydrogen",
+    "max_steps": 15,
+    "started": 1796384389.4763775,
+    "steps": [
+      {
+        "index": 1,
+        "kind": "model",
+        "latency_ms": 2762,
+        "detail": {
+          "input_tokens": 1481,
+          "output_tokens": 203,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "get_service_status",
+              "arguments": "{}"
+            },
+            {
+              "name": "get_queue_status",
+              "arguments": "{}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"min_severity\":\"WARNING\",\"newest_first\":true,\"start\":\"2026-12-03T06:00:00Z\",\"limit\":30,\"end\":\"2026-12-03T08:00:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 2,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "get_service_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 965,
+          "result_preview": "{\"service\": {\"as_of\": \"2026-12-03T08:00:00.000000Z\", \"service\": \"hirefinch-app\", \"platform\": \"Google Cloud Run\", \"region\": \"asia-southeast1\", \"serving_revision\": \"hirefinch-app-00069\", \"traffic_percent\": 100, \"revision_created\": \"2026-11-28T12:00:00.000000Z\", \"image_commit\": \"8c3f1e9\", \"instances\": ",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 3,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "get_queue_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 693,
+          "result_preview": "{\"as_of\": \"2026-12-03T08:00:00.000000Z\", \"broker\": {\"url\": \"redis://10.0.0.3:6379/0\", \"reachable\": true, \"error\": \"OOM command not allowed when used memory > 'maxmemory'.\"}, \"workers\": [{\"name\": \"celery@localhost\", \"responding\": true, \"last_heartbeat\": \"2026-12-03T07:59:56.000000Z\"}], \"queues\": [{\"n",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 4,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"min_severity\":\"WARNING\",\"newest_first\":true,\"start\":\"2026-12-03T06:00:00Z\",\"limit\":30,\"end\":\"2026-12-03T08:00:00Z\"}",
+          "ok": true,
+          "result_chars": 7021,
+          "result_preview": "{\"total_matches\": 92, \"returned\": 30, \"entries\": [\"2026-12-03T07:59:19.671Z ERROR [00069] [2026-12-03 07:59:19,671: ERROR/MainProcess] beat: Message Error: Couldn't apply scheduled task process-pending-emails-every-minute: OOM command not allowed when used memory > 'maxmemory'.\", \"2026-12-03T07:58:1",
+          "total_matches": 92
+        }
+      },
+      {
+        "index": 5,
+        "kind": "model",
+        "latency_ms": 3519,
+        "detail": {
+          "input_tokens": 5426,
+          "output_tokens": 356,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-03T06:20:00Z\",\"end\":\"2026-12-03T06:50:00Z\",\"newest_first\":false,\"min_severity\":\"INFO\",\"limit\":50}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 6,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-03T06:20:00Z\",\"end\":\"2026-12-03T06:50:00Z\",\"newest_first\":false,\"min_severity\":\"INFO\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 6748,
+          "result_preview": "{\"total_matches\": 129, \"returned\": 50, \"entries\": [\"2026-12-03T06:20:12.000Z WARNING [00069] WARNING 2026-12-03 06:20:12,000 views 99 1399560 Error loading landing page preferences for user user_9@example.com: User has no landing_page_preferences. Using defaults.\", \"2026-12-03T06:20:20.610Z INFO [00",
+          "total_matches": 129
+        }
+      },
+      {
+        "index": 7,
+        "kind": "model",
+        "latency_ms": 3241,
+        "detail": {
+          "input_tokens": 9241,
+          "output_tokens": 241,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-12-03T06:55:00Z\",\"start\":\"2026-12-03T06:44:00Z\",\"min_severity\":\"INFO\",\"limit\":50,\"newest_first\":false,\"kind\":\"app\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":30,\"end\":\"2026-12-03T08:00:00Z\",\"start\":\"2026-12-03T06:00:00Z\",\"newest_first\":false,\"contains\":\"upload-resume\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 8,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-12-03T06:55:00Z\",\"start\":\"2026-12-03T06:44:00Z\",\"min_severity\":\"INFO\",\"limit\":50,\"newest_first\":false,\"kind\":\"app\"}",
+          "ok": true,
+          "result_chars": 2008,
+          "result_preview": "{\"total_matches\": 8, \"returned\": 8, \"entries\": [\"2026-12-03T06:48:19.501Z ERROR [00069] [2026-12-03 06:48:19,501: ERROR/MainProcess] beat: Message Error: Couldn't apply scheduled task process-pending-emails-every-minute: OOM command not allowed when used memory > 'maxmemory'.\", \"2026-12-03T06:49:19.",
+          "total_matches": 8
+        }
+      },
+      {
+        "index": 9,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":30,\"end\":\"2026-12-03T08:00:00Z\",\"start\":\"2026-12-03T06:00:00Z\",\"newest_first\":false,\"contains\":\"upload-resume\"}",
+          "ok": true,
+          "result_chars": 1512,
+          "result_preview": "{\"total_matches\": 11, \"returned\": 11, \"entries\": [\"2026-12-03T06:12:40.000Z INFO [00069] REQUEST POST https://app.example.com/jobs/api/upload-resume/ -> 202 (180 ms)\", \"2026-12-03T06:31:05.000Z INFO [00069] REQUEST POST https://app.example.com/jobs/api/upload-resume/ -> 202 (180 ms)\", \"2026-12-03T06",
+          "total_matches": 11
+        }
+      },
+      {
+        "index": 10,
+        "kind": "model",
+        "latency_ms": 3903,
+        "detail": {
+          "input_tokens": 8703,
+          "output_tokens": 445,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-12-03T06:48:00Z\",\"kind\":\"app\",\"limit\":50,\"min_severity\":\"DEBUG\",\"newest_first\":true,\"start\":\"2026-12-03T06:00:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-03T07:03:00Z\",\"end\":\"2026-12-03T07:05:00Z\",\"limit\":30,\"newest_first\":false,\"kind\":\"app\",\"min_severity\":\"DEBUG\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-12-03T08:00:00Z\",\"kind\":\"request\",\"limit\":50,\"min_severity\":\"ERROR\",\"start\":\"2026-12-03T06:00:00Z\",\"newest_first\":false}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 11,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-12-03T06:48:00Z\",\"kind\":\"app\",\"limit\":50,\"min_severity\":\"DEBUG\",\"newest_first\":true,\"start\":\"2026-12-03T06:00:00Z\"}",
+          "ok": true,
+          "result_chars": 359,
+          "result_preview": "{\"total_matches\": 1, \"returned\": 1, \"entries\": [\"2026-12-03T06:20:12.000Z WARNING [00069] WARNING 2026-12-03 06:20:12,000 views 99 1399560 Error loading landing page preferences for user user_9@example.com: User has no landing_page_preferences. Using defaults.\"], \"log_coverage\": [{\"from\": \"2026-12-0",
+          "total_matches": 1
+        }
+      },
+      {
+        "index": 12,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-03T07:03:00Z\",\"end\":\"2026-12-03T07:05:00Z\",\"limit\":30,\"newest_first\":false,\"kind\":\"app\",\"min_severity\":\"DEBUG\"}",
+          "ok": true,
+          "result_chars": 950,
+          "result_preview": "{\"total_matches\": 4, \"returned\": 4, \"entries\": [\"2026-12-03T07:03:19.444Z ERROR [00069] [2026-12-03 07:03:19,444: ERROR/MainProcess] beat: Message Error: Couldn't apply scheduled task process-pending-emails-every-minute: OOM command not allowed when used memory > 'maxmemory'.\", \"2026-12-03T07:03:50.",
+          "total_matches": 4
+        }
+      },
+      {
+        "index": 13,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-12-03T08:00:00Z\",\"kind\":\"request\",\"limit\":50,\"min_severity\":\"ERROR\",\"start\":\"2026-12-03T06:00:00Z\",\"newest_first\":false}",
+          "ok": true,
+          "result_chars": 616,
+          "result_preview": "{\"total_matches\": 4, \"returned\": 4, \"entries\": [\"2026-12-03T07:03:51.000Z ERROR [00069] REQUEST POST https://app.example.com/jobs/api/upload-resume/ -> 500 (35 ms)\", \"2026-12-03T07:19:26.000Z ERROR [00069] REQUEST POST https://app.example.com/jobs/api/upload-resume/ -> 500 (35 ms)\", \"2026-12-03T07:3",
+          "total_matches": 4
+        }
+      },
+      {
+        "index": 14,
+        "kind": "model",
+        "latency_ms": 3814,
+        "detail": {
+          "input_tokens": 7305,
+          "output_tokens": 329,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":30,\"start\":\"2026-12-03T06:00:00Z\",\"min_severity\":\"WARNING\",\"newest_first\":false,\"end\":\"2026-12-03T08:00:00Z\",\"kind\":\"request\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":false,\"start\":\"2026-12-03T06:00:00Z\",\"limit\":30,\"end\":\"2026-12-03T08:00:00Z\",\"contains\":\"fallback-process|invite|email\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 15,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":30,\"start\":\"2026-12-03T06:00:00Z\",\"min_severity\":\"WARNING\",\"newest_first\":false,\"end\":\"2026-12-03T08:00:00Z\",\"kind\":\"request\"}",
+          "ok": true,
+          "result_chars": 616,
+          "result_preview": "{\"total_matches\": 4, \"returned\": 4, \"entries\": [\"2026-12-03T07:03:51.000Z ERROR [00069] REQUEST POST https://app.example.com/jobs/api/upload-resume/ -> 500 (35 ms)\", \"2026-12-03T07:19:26.000Z ERROR [00069] REQUEST POST https://app.example.com/jobs/api/upload-resume/ -> 500 (35 ms)\", \"2026-12-03T07:3",
+          "total_matches": 4
+        }
+      },
+      {
+        "index": 16,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":false,\"start\":\"2026-12-03T06:00:00Z\",\"limit\":30,\"end\":\"2026-12-03T08:00:00Z\",\"contains\":\"fallback-process|invite|email\"}",
+          "ok": true,
+          "result_chars": 6081,
+          "result_preview": "{\"total_matches\": 356, \"returned\": 30, \"entries\": [\"2026-12-03T06:00:19.382Z DEFAULT [00069] [2026-12-03 06:00:19,382: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-12-03T06:00:19.382Z DEFAULT [00069] [2026-12-03 06:00:1",
+          "total_matches": 356
+        }
+      },
+      {
+        "index": 17,
+        "kind": "model",
+        "latency_ms": 2954,
+        "detail": {
+          "input_tokens": 10833,
+          "output_tokens": 186,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"start\":\"2026-12-03T06:44:00Z\",\"kind\":\"app\",\"end\":\"2026-12-03T06:48:30Z\",\"newest_first\":false}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 18,
+        "kind": "tool",
+        "latency_ms": 0,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"start\":\"2026-12-03T06:44:00Z\",\"kind\":\"app\",\"end\":\"2026-12-03T06:48:30Z\",\"newest_first\":false}",
+          "ok": true,
+          "result_chars": 3607,
+          "result_preview": "{\"total_matches\": 18, \"returned\": 18, \"entries\": [\"2026-12-03T06:44:18.005Z DEFAULT [00069] INFO 2026-12-03 06:44:18,000 resume_views 99 1399560 Queued jobs.tasks.score_resume for application 5603\", \"2026-12-03T06:44:18.040Z DEFAULT [00069] [2026-12-03 06:44:18,040: INFO/MainProcess] Task jobs.tasks",
+          "total_matches": 18
+        }
+      },
+      {
+        "index": 19,
+        "kind": "model",
+        "latency_ms": 5615,
+        "detail": {
+          "input_tokens": 13021,
+          "output_tokens": 623,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-12-03T06:44:00Z\",\"limit\":30,\"kind\":\"request\",\"end\":\"2026-12-03T06:48:00Z\",\"newest_first\":false}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 20,
+        "kind": "tool",
+        "latency_ms": 0,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-12-03T06:44:00Z\",\"limit\":30,\"kind\":\"request\",\"end\":\"2026-12-03T06:48:00Z\",\"newest_first\":false}",
+          "ok": true,
+          "result_chars": 2033,
+          "result_preview": "{\"total_matches\": 15, \"returned\": 15, \"entries\": [\"2026-12-03T06:44:05.898Z INFO [00069] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 200 (119 ms)\", \"2026-12-03T06:44:18.000Z INFO [00069] REQUEST POST https://app.example.com/jobs/api/upload-resume/ -> 202 (180 ms)\", \"20",
+          "total_matches": 15
+        }
+      },
+      {
+        "index": 21,
+        "kind": "model",
+        "latency_ms": 14554,
+        "detail": {
+          "input_tokens": 12050,
+          "output_tokens": 2801,
+          "text": "## Summary\nResume uploads (`POST /jobs/api/upload-resume/`) are failing with HTTP 500 and background Celery tasks—including candidate reminder/invite emails (`jobs.tasks.process_pending_emails`) and public-apply invite processing (`jobs.public_apply_tasks.drain_public_invites`)—have stopped running since **2026-12-03T06:47:20Z**. At that time, the Memorystore Redis instance (`hirefinch-redis`) reached its 1 GB `maxmemory` limit under `maxmemory-policy noeviction`, causing Redis to reject all wri",
+          "tool_calls": []
+        }
+      }
+    ],
+    "stop_reason": "answered",
+    "report": "## Summary\nResume uploads (`POST /jobs/api/upload-resume/`) are failing with HTTP 500 and background Celery tasks—including candidate reminder/invite emails (`jobs.tasks.process_pending_emails`) and public-apply invite processing (`jobs.public_apply_tasks.drain_public_invites`)—have stopped running since **2026-12-03T06:47:20Z**. At that time, the Memorystore Redis instance (`hirefinch-redis`) reached its 1 GB `maxmemory` limit under `maxmemory-policy noeviction`, causing Redis to reject all write operations (including enqueuing Celery tasks) with `OOM command not allowed when used memory > 'maxmemory'.`.\n\n## Root cause\nMemorystore Redis (`hirefinch-redis`, 1 GB, `maxmemory-policy noeviction`) ran out of memory at `2026-12-03T06:47:20Z`. Because `noeviction` is configured, Redis rejects any write command once `used_memory > maxmemory`. As a result, Django views that enqueue Celery tasks (such as `upload_resume`) raise `redis.exceptions.OutOfMemoryError`, and Celery beat cannot publish scheduled tasks to the broker.\n\nConfidence: **high**. (The exact platform event, queue broker error, beat errors, and `/jobs/api/upload-resume/` stack trace all report the same Redis OOM error starting at `06:47:20Z`.)\n\nNote: With `waiting: 0` in the `celery` queue, Redis memory is not exhausted by a backlog of pending queued tasks; the 1 GB limit was likely reached by stored keys without TTLs or growing faster than expiration (e.g., Celery task results, application cache, or sessions), though Redis keyspace inspection is needed to confirm which key prefix is consuming the memory.\n\n## Evidence\n- **Last working moments (before `06:47:20Z`):**\n  - `2026-12-03T06:44:18.000Z INFO [00069] REQUEST POST https://app.example.com/jobs/api/upload-resume/ -> 202 (180 ms)`\n  - `2026-12-03T06:44:18.046Z DEFAULT [00069] [2026-12-03 06:44:18,046: INFO/ForkPoolWorker-1] Task jobs.tasks.score_resume[48bd4107-80b9-569e-33af-7939146c93f7] succeeded in 0.0111s: {'application': 5603, 'score': 79}`\n  - `2026-12-03T06:47:19.983Z DEFAULT [00069] [2026-12-03 06:47:19,983: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[5ee35e9e-9530-af53-3a8f-47ad83c28991] succeeded in 0.0251s: 'No pending emails to process'`\n- **Trigger event (`get_service_status`):**\n  - `recent_platform_events`: `{\"time\":\"2026-12-03T06:47:20Z\",\"source\":\"Memorystore\",\"instance\":\"hirefinch-redis\",\"event\":\"used_memory reached maxmemory (1 GB); maxmemory-policy noeviction\"}`\n- **First failures after `06:47:20Z` and ongoing state:**\n  - `2026-12-03T06:48:19.501Z ERROR [00069] [2026-12-03 06:48:19,501: ERROR/MainProcess] beat: Message Error: Couldn't apply scheduled task process-pending-emails-every-minute: OOM command not allowed when used memory > 'maxmemory'.`\n  - `2026-12-03T06:50:19.764Z ERROR [00069] [2026-12-03 06:50:19,764: ERROR/MainProcess] beat: Message Error: Couldn't apply scheduled task public-apply-drain-waiting-invites-every-10-minutes: OOM command not allowed when used memory > 'maxmemory'.`\n  - `2026-12-03T07:03:50.994Z ERROR [00069] ERROR 2026-12-03 07:03:51,000 log 99 1399560 Internal Server Error: /jobs/api/upload-resume/`\n  - `2026-12-03T07:03:50.995Z ERROR [00069] Traceback … File \"/app/jobs/resume_views.py\", line 88, in upload_resume … redis.exceptions.OutOfMemoryError: OOM command not allowed when used memory > 'maxmemory'.`\n  - `2026-12-03T07:03:51.000Z`, `07:19:26.000Z`, `07:36:02.000Z`, `07:52:44.000Z`: four consecutive `POST https://app.example.com/jobs/api/upload-resume/ -> 500 (35 ms)` requests.\n- **Current queue status (`get_queue_status` as of `2026-12-03T08:00:00Z`):**\n  - `broker`: `{\"url\":\"redis://10.0.0.3:6379/0\",\"reachable\":true,\"error\":\"OOM command not allowed when used memory > 'maxmemory'.\"}`\n  - `queues`: `[{\"name\":\"celery\",\"waiting\":0,\"waiting_by_task\":{}}]`\n  - `last_succeeded`: `process_pending_emails` at `2026-12-03T06:47:19.983434Z`; `drain_public_invites` at `2026-12-03T06:40:19.411912Z`; `score_resume` at `2026-12-03T06:44:18.046000Z`.\n\n## Ruled out\n- **Recent code deploy / regression:** `get_service_status` shows the serving revision `hirefinch-app-00069` (commit `8c3f1e9`) was deployed on `2026-11-28T12:00:00Z`, five days before the outage, with no deploys since.\n- **Celery worker crash or Redis network outage:** `get_queue_status` shows `broker.reachable: true` and worker `celery@localhost` `responding: true` with `last_heartbeat: \"2026-12-03T07:59:56.000000Z\"`.\n- **Backlog of queued Celery tasks filling Redis:** `get_queue_status` reports `waiting: 0` in the `celery` queue, and task logs up to `06:47:19Z` show tasks running and succeeding within ~11–25 ms.\n- **General web/database outage:** Other HTTP endpoints (`GET /jobs/dashboard/`, `GET /jobs/api/candidates/`, `POST /interviews/api/save-transcript/`, `GET /interviews/unified-report/1031/`, etc.) continued returning `200` after `06:47:20Z`; only endpoints/processes writing to Redis fail.\n\n## Impact\nAll users and organisations are affected for any feature that writes to Redis / enqueues Celery tasks since `2026-12-03T06:47:20Z`:\n- **Recruiters:** Resume uploads (`POST /jobs/api/upload-resume/`) fail with HTTP 500 (\"Something went wrong\"), blocking resume scoring (`jobs.tasks.score_resume`).\n- **Candidates:** Invite and reminder emails are not sent because `process_pending_emails` fails to schedule every minute; public-apply invite draining (`drain_public_invites`) is also blocked every 10 minutes.\n- **Interviews (fallback path):** Any round ending that falls back to `/interviews/api/fallback-process-transcript-and-assess/` and queues a Celery report-generation task will fail while Redis refuses writes.\n\n## Suggested fix\n*(Requires human approval before changing production resources or Redis state.)*\n1. **Immediate mitigation — scale up `hirefinch-redis` memory:** Increase Memorystore Redis capacity above 1 GB (e.g., to 2 GB or 4 GB) so Redis immediately accepts writes again and resume uploads / `process_pending_emails` recover without data loss.\n2. **Investigate what filled Redis:** Connect to `10.0.0.3:6379` (e.g. `INFO memory`, `DBSIZE`, and `redis-cli --bigkeys` / `MEMORY USAGE` sampling) to see which keys occupy the 1 GB (e.g., un-expired `celery-task-meta-*` results, cache entries, or other app keys).\n3. **Prevent recurrence:**\n   - Configure appropriate TTLs (e.g., `result_expires` in Celery, or disable the Celery result backend if task results aren't read; ensure Django cache/session keys have TTLs).\n   - Keep `maxmemory-policy noeviction` on the Celery broker (or separate the Celery broker from cache/ephemeral data onto different Redis instances so cache growth cannot block task queuing).\n   - Add monitoring/alerting on Memorystore `used_memory / maxmemory` (e.g., alert at 75% and 85%).",
+    "input_tokens": 68060,
+    "output_tokens": 5184,
+    "request_chars": 340352,
+    "empty_replies": 0,
+    "tool_glitches": 0,
+    "total_ms": 40429,
+    "loop": "pydantic"
+  }
+}

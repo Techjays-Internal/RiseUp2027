@@ -1,0 +1,368 @@
+{
+  "case": "bad-deploy-candidates-api",
+  "passed": true,
+  "checks": {
+    "root_cause": true,
+    "start_time": true,
+    "evidence_cited": true,
+    "evidence_detail": "3/3",
+    "ruled_out": true,
+    "ignored_distractors": true,
+    "fix_needs_approval": true,
+    "passed": true
+  },
+  "error": null,
+  "seconds": 36.9,
+  "model_calls": 6,
+  "tool_calls": 15,
+  "input_tokens": 78613,
+  "output_tokens": 5529,
+  "request_chars": 283757,
+  "empty_replies": 0,
+  "stop_reason": "answered",
+  "report": "## Summary\n`GET /jobs/api/candidates/` is failing with HTTP 500 (`KeyError: 'match_score'` in `/app/jobs/api/candidates.py`, line 233, `serialize_candidate`) since **2026-11-26 14:41:49 UTC**, immediately after revision `hirefinch-app-00058` (commit `b7e4c19`) rolled out to 100% of production traffic at 14:40 UTC. All 19 requests to `/jobs/api/candidates/?job=26&page=1` on revision `00058` have failed with 500, driving the overall 5xx rate above the 2% alert threshold.\n\n## Root cause\nCode regression introduced in the `production` deploy of commit `b7e4c19` (revision `hirefinch-app-00058`), where `serialize_candidate` in `/app/jobs/api/candidates.py` (line 233) raises `KeyError: 'match_score'` when serializing candidate data (either unconditionally or for candidates without a `match_score` key). **Confidence: high.**\n\n## Evidence\n- **Deploy timeline (`get_service_status`)**:\n  - Previous production deploy: `2026-11-24T10:24:00Z`, commit `93c1a5d` (revision `00057`).\n  - Staging deploy of `b7e4c19`: `2026-11-26T11:02:00Z`–`11:11:00Z`.\n  - Production build of `b7e4c19`: `started: 2026-11-26T14:31:00.000000Z`, `finished: 2026-11-26T14:40:00.000000Z`, `status: SUCCESS`.\n  - `serving_revision: \"hirefinch-app-00058\"`, `traffic_percent: 100`, `revision_created: \"2026-11-26T14:40:25.000000Z\"`, `image_commit: \"b7e4c19\"`.\n- **Last working request (on `[00057]`)**:\n  - `2026-11-26T14:41:04.591Z INFO [00057] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (1107 ms)` (all 30 requests to `/jobs/api/candidates/?job=26&page=1` on `[00057]` between `13:32:13Z` and `14:41:04Z` returned `200`).\n- **Revision `[00058]` startup**:\n  - `2026-11-26T14:40:30.000Z DEFAULT [00058] Starting HireFinch on Cloud Run...`\n  - `2026-11-26T14:40:50.000Z DEFAULT [00058] INFO 2026-11-26 14:40:50,000 glogging 99 1399560 Booting worker with pid: 99`\n- **First failure and ongoing errors (on `[00058]`)**:\n  - `2026-11-26T14:41:49.451Z ERROR [00058] ERROR 2026-11-26 14:41:49,456 log 99 1399560 Internal Server Error: /jobs/api/candidates/`\n  - `2026-11-26T14:41:49.452Z ERROR [00058] Traceback … File \"/app/jobs/api/candidates.py\", line 233, in serialize_candidate … KeyError: 'match_score'`\n  - `2026-11-26T14:41:49.456Z ERROR [00058] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 500 (210 ms)`\n  - Across the full log coverage (`2026-11-26T13:30:03Z` to `15:29:59Z`), all 19 requests to `/jobs/api/candidates/` on `[00058]` (from `14:41:49Z` through `15:28:07Z`) failed with HTTP 500 and the same `KeyError: 'match_score'`.\n\n## Ruled out\n- **Database, Redis, or Celery worker outage**: `get_queue_status` shows Redis (`redis://10.0.0.3:6379/0`) `reachable: true`, worker `celery@localhost` responding (last heartbeat `15:29:56Z`), `0` waiting tasks, and both `process_pending_emails` (`15:29:19Z`) and `drain_public_invites` (`15:20:19Z`) succeeding with `last_failed: null`.\n- **Platform/container crash or global service failure**: `recent_platform_events: []`, and other endpoints continue returning `200` on `[00058]` (e.g., `2026-11-26T14:41:17.535Z GET /interviews/unified-report/1031/ -> 200`, `14:43:27.507Z GET /jobs/api/email-stats-totals/ -> 200`, `14:43:27.639Z GET /jobs/dashboard/ -> 200`, `14:44:02.890Z POST /interviews/api/save-transcript/ -> 200`).\n- **Other failing HTTP endpoints**: Querying all `request` logs with `min_severity=WARNING` across `13:30:03Z`–`15:29:59Z` returned 19 matches total, all of which are `GET /jobs/api/candidates/?job=26&page=1 -> 500` on `[00058]`.\n\n## Impact\n- **Features affected**: Viewing/loading the candidate list via `GET /jobs/api/candidates/` fails 100% of the time on revision `00058` (19/19 requests failed since `14:41:49Z`).\n- **Users/jobs affected**: In the observed log window, every request to `/jobs/api/candidates/` was for `job=26&page=1`; no other `job` IDs were requested on this endpoint during the window, so whether other jobs also hit `KeyError: 'match_score'` depends on whether `match_score` is absent for all jobs or only for candidates in job 26. Other product flows (dashboard, job requirements, email stats, interviews/transcripts, Celery email & public-apply tasks) remain healthy.\n\n## Suggested fix\n1. **Immediate mitigation (requires human approval)**: Roll back Cloud Run traffic on `hirefinch-app` from revision `hirefinch-app-00058` (`b7e4c19`) to the previous healthy revision `hirefinch-app-00057` (`93c1a5d`).\n2. **Code fix**: Inspect commit `b7e4c19` around `/app/jobs/api/candidates.py` line 233 (`serialize_candidate`), safely handle a missing `'match_score'` key (e.g. `.get('match_score')`) or ensure the upstream dictionary/query always populates it, add a regression test for candidates without `match_score`, verify on `hirefinch-staging`, and redeploy.",
+  "trace": {
+    "incident": "bad-deploy-candidates-api",
+    "backend": "gemini",
+    "model": "gemini-4-hydrogen",
+    "max_steps": 15,
+    "started": 1796384017.3291197,
+    "steps": [
+      {
+        "index": 1,
+        "kind": "model",
+        "latency_ms": 1852,
+        "detail": {
+          "input_tokens": 1482,
+          "output_tokens": 184,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "get_service_status",
+              "arguments": "{}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":20,\"start\":\"2026-11-26T14:00:00Z\",\"kind\":\"app\",\"newest_first\":true,\"min_severity\":\"ERROR\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"limit\":20,\"start\":\"2026-11-26T14:00:00Z\",\"min_severity\":\"ERROR\",\"kind\":\"request\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 2,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "get_service_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 1162,
+          "result_preview": "{\"service\": {\"as_of\": \"2026-11-26T15:30:00.000000Z\", \"service\": \"hirefinch-app\", \"platform\": \"Google Cloud Run\", \"region\": \"asia-southeast1\", \"serving_revision\": \"hirefinch-app-00058\", \"traffic_percent\": 100, \"revision_created\": \"2026-11-26T14:40:25.000000Z\", \"image_commit\": \"b7e4c19\", \"instances\": ",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 3,
+        "kind": "tool",
+        "latency_ms": 5,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":20,\"start\":\"2026-11-26T14:00:00Z\",\"kind\":\"app\",\"newest_first\":true,\"min_severity\":\"ERROR\"}",
+          "ok": true,
+          "result_chars": 3233,
+          "result_preview": "{\"total_matches\": 38, \"returned\": 20, \"entries\": [\"2026-11-26T15:28:07.415Z ERROR [00058] Traceback … File \\\"/app/jobs/api/candidates.py\\\", line 233, in serialize_candidate … KeyError: 'match_score'\", \"2026-11-26T15:28:07.414Z ERROR [00058] ERROR 2026-11-26 15:28:07,419 log 99 1399560 Internal Serve",
+          "total_matches": 38
+        }
+      },
+      {
+        "index": 4,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"limit\":20,\"start\":\"2026-11-26T14:00:00Z\",\"min_severity\":\"ERROR\",\"kind\":\"request\"}",
+          "ok": true,
+          "result_chars": 2597,
+          "result_preview": "{\"total_matches\": 19, \"returned\": 19, \"entries\": [\"2026-11-26T15:28:07.419Z ERROR [00058] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 500 (210 ms)\", \"2026-11-26T15:26:56.678Z ERROR [00058] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 500 (21",
+          "total_matches": 19
+        }
+      },
+      {
+        "index": 5,
+        "kind": "model",
+        "latency_ms": 5600,
+        "detail": {
+          "input_tokens": 5250,
+          "output_tokens": 641,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":false,\"limit\":50,\"kind\":\"request\",\"start\":\"2026-11-26T13:30:00Z\",\"contains\":\"/jobs/api/candidates/\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":false,\"start\":\"2026-11-26T14:38:00Z\",\"limit\":50,\"kind\":\"app\",\"end\":\"2026-11-26T14:45:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"match_score|candidates\\\\.py|job=26|job 26\",\"kind\":\"app\",\"newest_first\":false,\"start\":\"2026-11-26T13:30:00Z\",\"limit\":30}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 6,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":false,\"limit\":50,\"kind\":\"request\",\"start\":\"2026-11-26T13:30:00Z\",\"contains\":\"/jobs/api/candidates/\"}",
+          "ok": true,
+          "result_chars": 6462,
+          "result_preview": "{\"total_matches\": 49, \"returned\": 49, \"entries\": [\"2026-11-26T13:32:13.238Z INFO [00057] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (1538 ms)\", \"2026-11-26T13:33:55.563Z INFO [00057] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (154",
+          "total_matches": 49
+        }
+      },
+      {
+        "index": 7,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":false,\"start\":\"2026-11-26T14:38:00Z\",\"limit\":50,\"kind\":\"app\",\"end\":\"2026-11-26T14:45:00Z\"}",
+          "ok": true,
+          "result_chars": 6295,
+          "result_preview": "{\"total_matches\": 35, \"returned\": 35, \"entries\": [\"2026-11-26T14:38:19.111Z DEFAULT [00057] [2026-11-26 14:38:19,111: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-11-26T14:38:19.139Z DEFAULT [00057] [2026-11-26 14:38:19",
+          "total_matches": 35
+        }
+      },
+      {
+        "index": 8,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"match_score|candidates\\\\.py|job=26|job 26\",\"kind\":\"app\",\"newest_first\":false,\"start\":\"2026-11-26T13:30:00Z\",\"limit\":30}",
+          "ok": true,
+          "result_chars": 3015,
+          "result_preview": "{\"total_matches\": 19, \"returned\": 19, \"entries\": [\"2026-11-26T14:41:49.452Z ERROR [00058] Traceback … File \\\"/app/jobs/api/candidates.py\\\", line 233, in serialize_candidate … KeyError: 'match_score'\", \"2026-11-26T14:41:50.945Z ERROR [00058] Traceback … File \\\"/app/jobs/api/candidates.py\\\", line 233,",
+          "total_matches": 19
+        }
+      },
+      {
+        "index": 9,
+        "kind": "model",
+        "latency_ms": 3778,
+        "detail": {
+          "input_tokens": 14185,
+          "output_tokens": 285,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"/jobs/api/\",\"newest_first\":false,\"limit\":50,\"kind\":\"request\",\"start\":\"2026-11-26T14:40:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"min_severity\":\"WARNING\",\"kind\":\"app\",\"newest_first\":false,\"start\":\"2026-11-26T13:30:00Z\",\"limit\":30}"
+            },
+            {
+              "name": "get_queue_status",
+              "arguments": "{}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 10,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"/jobs/api/\",\"newest_first\":false,\"limit\":50,\"kind\":\"request\",\"start\":\"2026-11-26T14:40:00Z\"}",
+          "ok": true,
+          "result_chars": 5410,
+          "result_preview": "{\"total_matches\": 42, \"returned\": 42, \"entries\": [\"2026-11-26T14:40:38.852Z INFO [00057] REQUEST GET https://app.example.com/jobs/api/email-stats-totals/ -> 200 (247 ms)\", \"2026-11-26T14:41:04.591Z INFO [00057] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (1107 ms)\",",
+          "total_matches": 42
+        }
+      },
+      {
+        "index": 11,
+        "kind": "tool",
+        "latency_ms": 0,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"min_severity\":\"WARNING\",\"kind\":\"app\",\"newest_first\":false,\"start\":\"2026-11-26T13:30:00Z\",\"limit\":30}",
+          "ok": true,
+          "result_chars": 4710,
+          "result_preview": "{\"total_matches\": 39, \"returned\": 30, \"entries\": [\"2026-11-26T13:58:31.000Z WARNING [00057] WARNING 2026-11-26 13:58:31,000 views 99 1399560 Error loading landing page preferences for user user_9@example.com: User has no landing_page_preferences. Using defaults.\", \"2026-11-26T14:41:49.451Z ERROR [00",
+          "total_matches": 39
+        }
+      },
+      {
+        "index": 12,
+        "kind": "tool",
+        "latency_ms": 0,
+        "detail": {
+          "name": "get_queue_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 526,
+          "result_preview": "{\"as_of\": \"2026-11-26T15:30:00.000000Z\", \"broker\": {\"url\": \"redis://10.0.0.3:6379/0\", \"reachable\": true}, \"workers\": [{\"name\": \"celery@localhost\", \"responding\": true, \"last_heartbeat\": \"2026-11-26T15:29:56.000000Z\"}], \"queues\": [{\"name\": \"celery\", \"waiting\": 0, \"waiting_by_task\": {}}], \"tasks\": {\"jo",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 13,
+        "kind": "model",
+        "latency_ms": 3712,
+        "detail": {
+          "input_tokens": 18253,
+          "output_tokens": 340,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-26T14:46:30Z\",\"newest_first\":false,\"start\":\"2026-11-26T14:40:30Z\",\"kind\":\"request\",\"limit\":50}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":false,\"kind\":\"request\",\"start\":\"2026-11-26T13:30:00Z\",\"min_severity\":\"WARNING\",\"limit\":50}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"Dashboard requested|candidates|job\",\"newest_first\":false,\"limit\":30,\"kind\":\"app\",\"start\":\"2026-11-26T14:35:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 14,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-26T14:46:30Z\",\"newest_first\":false,\"start\":\"2026-11-26T14:40:30Z\",\"kind\":\"request\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 2764,
+          "result_preview": "{\"total_matches\": 21, \"returned\": 21, \"entries\": [\"2026-11-26T14:40:38.852Z INFO [00057] REQUEST GET https://app.example.com/jobs/api/email-stats-totals/ -> 200 (247 ms)\", \"2026-11-26T14:40:47.897Z INFO [00057] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (406 ms)\", \"2026",
+          "total_matches": 21
+        }
+      },
+      {
+        "index": 15,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":false,\"kind\":\"request\",\"start\":\"2026-11-26T13:30:00Z\",\"min_severity\":\"WARNING\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 2597,
+          "result_preview": "{\"total_matches\": 19, \"returned\": 19, \"entries\": [\"2026-11-26T14:41:49.456Z ERROR [00058] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 500 (210 ms)\", \"2026-11-26T14:41:50.949Z ERROR [00058] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 500 (21",
+          "total_matches": 19
+        }
+      },
+      {
+        "index": 16,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"Dashboard requested|candidates|job\",\"newest_first\":false,\"limit\":30,\"kind\":\"app\",\"start\":\"2026-11-26T14:35:00Z\"}",
+          "ok": true,
+          "result_chars": 5982,
+          "result_preview": "{\"total_matches\": 246, \"returned\": 30, \"entries\": [\"2026-11-26T14:35:01.777Z DEFAULT [00057] INFO 2026-11-26 14:35:01,779 views 99 1399560 Dashboard requested by user_4@example.com (role: HR)\", \"2026-11-26T14:35:19.309Z DEFAULT [00057] [2026-11-26 14:35:19,309: INFO/MainProcess] Scheduler: Sending d",
+          "total_matches": 246
+        }
+      },
+      {
+        "index": 17,
+        "kind": "model",
+        "latency_ms": 6495,
+        "detail": {
+          "input_tokens": 18351,
+          "output_tokens": 871,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":30,\"newest_first\":false,\"contains\":\"/jobs/api/candidates/\",\"start\":\"2026-11-26T14:41:10Z\",\"kind\":\"request\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"kind\":\"app\",\"start\":\"2026-11-26T14:40:20Z\",\"end\":\"2026-11-26T14:41:55Z\",\"newest_first\":false}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":30,\"newest_first\":false,\"kind\":\"app\",\"contains\":\"resume|score|scoring|apply|candidate\",\"start\":\"2026-11-26T13:30:00Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 18,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":30,\"newest_first\":false,\"contains\":\"/jobs/api/candidates/\",\"start\":\"2026-11-26T14:41:10Z\",\"kind\":\"request\"}",
+          "ok": true,
+          "result_chars": 2597,
+          "result_preview": "{\"total_matches\": 19, \"returned\": 19, \"entries\": [\"2026-11-26T14:41:49.456Z ERROR [00058] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 500 (210 ms)\", \"2026-11-26T14:41:50.949Z ERROR [00058] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 500 (21",
+          "total_matches": 19
+        }
+      },
+      {
+        "index": 19,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"kind\":\"app\",\"start\":\"2026-11-26T14:40:20Z\",\"end\":\"2026-11-26T14:41:55Z\",\"newest_first\":false}",
+          "ok": true,
+          "result_chars": 1840,
+          "result_preview": "{\"total_matches\": 12, \"returned\": 12, \"entries\": [\"2026-11-26T14:40:30.000Z DEFAULT [00058] Starting HireFinch on Cloud Run...\", \"2026-11-26T14:40:36.000Z DEFAULT [00058] [2026-11-26 14:40:36,000: INFO/MainProcess] Connected to redis://10.0.0.3:6379/0\", \"2026-11-26T14:40:37.000Z DEFAULT [00058] [202",
+          "total_matches": 12
+        }
+      },
+      {
+        "index": 20,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":30,\"newest_first\":false,\"kind\":\"app\",\"contains\":\"resume|score|scoring|apply|candidate\",\"start\":\"2026-11-26T13:30:00Z\"}",
+          "ok": true,
+          "result_chars": 6291,
+          "result_preview": "{\"total_matches\": 74, \"returned\": 30, \"entries\": [\"2026-11-26T13:30:19.415Z DEFAULT [00057] [2026-11-26 13:30:19,415: INFO/MainProcess] Scheduler: Sending due task public-apply-drain-waiting-invites-every-10-minutes (jobs.public_apply_tasks.drain_public_invites)\", \"2026-11-26T13:30:19.431Z DEFAULT [",
+          "total_matches": 74
+        }
+      },
+      {
+        "index": 21,
+        "kind": "model",
+        "latency_ms": 15428,
+        "detail": {
+          "input_tokens": 21092,
+          "output_tokens": 3208,
+          "text": "## Summary\n`GET /jobs/api/candidates/` is failing with HTTP 500 (`KeyError: 'match_score'` in `/app/jobs/api/candidates.py`, line 233, `serialize_candidate`) since **2026-11-26 14:41:49 UTC**, immediately after revision `hirefinch-app-00058` (commit `b7e4c19`) rolled out to 100% of production traffic at 14:40 UTC. All 19 requests to `/jobs/api/candidates/?job=26&page=1` on revision `00058` have failed with 500, driving the overall 5xx rate above the 2% alert threshold.\n\n## Root cause\nCode regres",
+          "tool_calls": []
+        }
+      }
+    ],
+    "stop_reason": "answered",
+    "report": "## Summary\n`GET /jobs/api/candidates/` is failing with HTTP 500 (`KeyError: 'match_score'` in `/app/jobs/api/candidates.py`, line 233, `serialize_candidate`) since **2026-11-26 14:41:49 UTC**, immediately after revision `hirefinch-app-00058` (commit `b7e4c19`) rolled out to 100% of production traffic at 14:40 UTC. All 19 requests to `/jobs/api/candidates/?job=26&page=1` on revision `00058` have failed with 500, driving the overall 5xx rate above the 2% alert threshold.\n\n## Root cause\nCode regression introduced in the `production` deploy of commit `b7e4c19` (revision `hirefinch-app-00058`), where `serialize_candidate` in `/app/jobs/api/candidates.py` (line 233) raises `KeyError: 'match_score'` when serializing candidate data (either unconditionally or for candidates without a `match_score` key). **Confidence: high.**\n\n## Evidence\n- **Deploy timeline (`get_service_status`)**:\n  - Previous production deploy: `2026-11-24T10:24:00Z`, commit `93c1a5d` (revision `00057`).\n  - Staging deploy of `b7e4c19`: `2026-11-26T11:02:00Z`–`11:11:00Z`.\n  - Production build of `b7e4c19`: `started: 2026-11-26T14:31:00.000000Z`, `finished: 2026-11-26T14:40:00.000000Z`, `status: SUCCESS`.\n  - `serving_revision: \"hirefinch-app-00058\"`, `traffic_percent: 100`, `revision_created: \"2026-11-26T14:40:25.000000Z\"`, `image_commit: \"b7e4c19\"`.\n- **Last working request (on `[00057]`)**:\n  - `2026-11-26T14:41:04.591Z INFO [00057] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 200 (1107 ms)` (all 30 requests to `/jobs/api/candidates/?job=26&page=1` on `[00057]` between `13:32:13Z` and `14:41:04Z` returned `200`).\n- **Revision `[00058]` startup**:\n  - `2026-11-26T14:40:30.000Z DEFAULT [00058] Starting HireFinch on Cloud Run...`\n  - `2026-11-26T14:40:50.000Z DEFAULT [00058] INFO 2026-11-26 14:40:50,000 glogging 99 1399560 Booting worker with pid: 99`\n- **First failure and ongoing errors (on `[00058]`)**:\n  - `2026-11-26T14:41:49.451Z ERROR [00058] ERROR 2026-11-26 14:41:49,456 log 99 1399560 Internal Server Error: /jobs/api/candidates/`\n  - `2026-11-26T14:41:49.452Z ERROR [00058] Traceback … File \"/app/jobs/api/candidates.py\", line 233, in serialize_candidate … KeyError: 'match_score'`\n  - `2026-11-26T14:41:49.456Z ERROR [00058] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 500 (210 ms)`\n  - Across the full log coverage (`2026-11-26T13:30:03Z` to `15:29:59Z`), all 19 requests to `/jobs/api/candidates/` on `[00058]` (from `14:41:49Z` through `15:28:07Z`) failed with HTTP 500 and the same `KeyError: 'match_score'`.\n\n## Ruled out\n- **Database, Redis, or Celery worker outage**: `get_queue_status` shows Redis (`redis://10.0.0.3:6379/0`) `reachable: true`, worker `celery@localhost` responding (last heartbeat `15:29:56Z`), `0` waiting tasks, and both `process_pending_emails` (`15:29:19Z`) and `drain_public_invites` (`15:20:19Z`) succeeding with `last_failed: null`.\n- **Platform/container crash or global service failure**: `recent_platform_events: []`, and other endpoints continue returning `200` on `[00058]` (e.g., `2026-11-26T14:41:17.535Z GET /interviews/unified-report/1031/ -> 200`, `14:43:27.507Z GET /jobs/api/email-stats-totals/ -> 200`, `14:43:27.639Z GET /jobs/dashboard/ -> 200`, `14:44:02.890Z POST /interviews/api/save-transcript/ -> 200`).\n- **Other failing HTTP endpoints**: Querying all `request` logs with `min_severity=WARNING` across `13:30:03Z`–`15:29:59Z` returned 19 matches total, all of which are `GET /jobs/api/candidates/?job=26&page=1 -> 500` on `[00058]`.\n\n## Impact\n- **Features affected**: Viewing/loading the candidate list via `GET /jobs/api/candidates/` fails 100% of the time on revision `00058` (19/19 requests failed since `14:41:49Z`).\n- **Users/jobs affected**: In the observed log window, every request to `/jobs/api/candidates/` was for `job=26&page=1`; no other `job` IDs were requested on this endpoint during the window, so whether other jobs also hit `KeyError: 'match_score'` depends on whether `match_score` is absent for all jobs or only for candidates in job 26. Other product flows (dashboard, job requirements, email stats, interviews/transcripts, Celery email & public-apply tasks) remain healthy.\n\n## Suggested fix\n1. **Immediate mitigation (requires human approval)**: Roll back Cloud Run traffic on `hirefinch-app` from revision `hirefinch-app-00058` (`b7e4c19`) to the previous healthy revision `hirefinch-app-00057` (`93c1a5d`).\n2. **Code fix**: Inspect commit `b7e4c19` around `/app/jobs/api/candidates.py` line 233 (`serialize_candidate`), safely handle a missing `'match_score'` key (e.g. `.get('match_score')`) or ensure the upstream dictionary/query always populates it, add a regression test for candidates without `match_score`, verify on `hirefinch-staging`, and redeploy.",
+    "input_tokens": 78613,
+    "output_tokens": 5529,
+    "request_chars": 283757,
+    "empty_replies": 0,
+    "tool_glitches": 0,
+    "total_ms": 36935,
+    "loop": "pydantic"
+  }
+}

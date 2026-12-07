@@ -1,0 +1,351 @@
+{
+  "case": "db-connection-drop",
+  "passed": true,
+  "checks": {
+    "root_cause": true,
+    "start_time": true,
+    "evidence_cited": true,
+    "evidence_detail": "2/2",
+    "ruled_out": true,
+    "ignored_distractors": true,
+    "fix_needs_approval": null,
+    "passed": true
+  },
+  "error": null,
+  "seconds": 33.8,
+  "model_calls": 6,
+  "tool_calls": 14,
+  "input_tokens": 57569,
+  "output_tokens": 6152,
+  "request_chars": 238562,
+  "empty_replies": 0,
+  "stop_reason": "answered",
+  "report": "## Summary\n`hirefinch-app` experienced a transient spike of HTTP 500 errors and background Celery task failures between **2026-11-18T04:34:28Z** and **2026-11-18T04:40:43Z** (~6 minutes 15 seconds), which triggered the 5xx rate alert at 04:36 UTC. The service **self-recovered** once database connectivity was restored; at the time of investigation (05:30 UTC), no errors have occurred since `04:40:43.539Z` and both HTTP traffic and Celery tasks are healthy.\n\n## Root cause\n**Scheduled Cloud SQL maintenance update (instance restart) on `hirefinch-prod-db`**, which severed existing PostgreSQL connections and made the database unavailable from `04:33:50Z` to `04:40:30Z`. All failing HTTP requests and Celery tasks hit `django.db.utils.InterfaceError: connection already closed` or `OperationalError: server closed the connection unexpectedly` while the database instance was restarting (with one final stale-connection 500 at `04:40:43Z` right after maintenance completed).\n\n**Confidence:** High.\n\n## Evidence\n- **Platform event (`get_service_status`):**\n  - `2026-11-18T04:33:50Z` — `Cloud SQL` / `hirefinch-prod-db`: `\"Maintenance update started (instance restart)\"`\n  - `2026-11-18T04:40:30Z` — `Cloud SQL` / `hirefinch-prod-db`: `\"Maintenance update completed\"`\n- **Last healthy operations before the outage:**\n  - `2026-11-18T04:33:19.633Z DEFAULT [00047] [2026-11-18 04:33:19,633: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[d7482db9-9f6d-ca73-8c3b-cd3e4981bb98] succeeded in 0.0043s: 'No pending emails to process'`\n  - `2026-11-18T04:34:09.879Z INFO [00047] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 200 (121 ms)`\n- **First failure and representative errors during the window:**\n  - `2026-11-18T04:34:19.768Z DEFAULT [00047] [2026-11-18 04:34:19,768: ERROR/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[e01a5ff5-7c38-f958-340c-389d5d0777a1] raised unexpected: OperationalError('server ...`\n  - `2026-11-18T04:34:28.381Z ERROR [00047] Traceback … File \"/usr/local/lib/python3.11/site-packages/django/db/backends/utils.py\", line 89, in _execute … django.db.utils.InterfaceError: connection already closed`\n  - `2026-11-18T04:34:28.385Z ERROR [00047] REQUEST POST https://app.example.com/interviews/api/save-transcript/ -> 500 (140 ms)`\n  - `2026-11-18T04:40:19.928Z DEFAULT [00047] [2026-11-18 04:40:19,928: ERROR/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[ecb98a7c-5160-5b8a-95df-6e02461eda6f] raised unexpected: OperationalError('server closed the connection unexpectedly')`\n  - `2026-11-18T04:40:19.930Z DEFAULT [00047] [2026-11-18 04:40:19,930: ERROR/ForkPoolWorker-1] Task jobs.public_apply_tasks.drain_public_invites[e6ca5863-92bf-c4c4-9aa1-3d288e67d9b8] raised unexpected: OperationalError('server closed the connection unexpectedly')`\n  - `2026-11-18T04:40:43.535Z ERROR [00047] Traceback … File \"/usr/local/lib/python3.11/site-packages/django/db/backends/utils.py\", line 89, in _execute … django.db.utils.OperationalError: server closed the connection unexpectedly`\n  - `2026-11-18T04:40:43.539Z ERROR [00047] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 500 (140 ms)`\n- **Recovery after maintenance completed:**\n  - `2026-11-18T04:41:03.468Z INFO [00047] REQUEST GET https://app.example.com/jobs/api/email-stats-totals/ -> 200 (96 ms)`\n  - `2026-11-18T04:41:19.123Z DEFAULT [00047] [2026-11-18 04:41:19,123: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[098d81cd-bc87-deac-5d19-0581e49934dd] succeeded in 0.0088s: 'No pending emails to process'`\n  - Zero `WARNING` or higher log entries between `04:40:44Z` and `05:35:00Z` (logs covered through `2026-11-18T05:29:57.160216Z`).\n  - `get_queue_status` at `05:30:00Z` shows `drain_public_invites` last succeeded at `2026-11-18T05:20:19.257740Z` and `process_pending_emails` last succeeded at `2026-11-18T05:29:19.983195Z`.\n\n## Ruled out\n- **Bad production deploy:** `get_service_status` shows `hirefinch-app-00047` (commit `a90d3f1`) was deployed on `2026-11-12T09:30:00Z`, six days before the incident. The only recent deploy (`2026-11-17T12:19:00Z`, commit `e55a201`) was to `hirefinch-staging`.\n- **Redis broker or Celery worker outage:** `get_queue_status` shows `redis://10.0.0.3:6379/0` is reachable, `celery@localhost` is responding (last heartbeat `05:29:56Z`), and `waiting: 0`. During the incident, Celery Beat and Worker continued scheduling and receiving tasks, failing only on DB queries inside the tasks.\n- **Ongoing degradation at 05:30 UTC:** All HTTP requests after `04:40:43Z` and all Celery runs from `04:41:19Z` onward succeeded with zero errors.\n\n## Impact\nDuring `2026-11-18T04:34:19Z` – `2026-11-18T04:40:43Z`:\n- **Web requests (12 HTTP 500 errors):**\n  - Interviews: `POST /interviews/api/save-transcript/` (1), `POST /interviews/api/log-action/` (2), `GET /interviews/unified-report/1031/` (2)\n  - Jobs & candidates (including job `26`): `GET /jobs/job-requirements/26/new/` (2), `GET /jobs/dashboard/` (1), `GET /jobs/api/candidates/?job=26&page=1` (2)\n  - Auth: `GET /auth/api/milestone-dismissal-check/` (2)\n- **Background jobs:**\n  - `jobs.tasks.process_pending_emails` failed every minute from `04:34:19Z` through `04:40:19Z` (resumed normally at `04:41:19Z`).\n  - `jobs.public_apply_tasks.drain_public_invites` failed at `04:40:19Z` (next scheduled 10-minute run succeeded; `last_succeeded` at `05:20:19Z`).\n\n## Suggested fix\n- **Immediate production action:** None required — the database maintenance completed at `04:40:30Z` and the service is healthy.\n- **Follow-up hardening (for human review):**\n  1. Configure Cloud SQL maintenance windows on `hirefinch-prod-db` during the lowest-traffic off-peak hours and enable maintenance notifications/deny periods if needed.\n  2. Verify Django's `CONN_HEALTH_CHECKS = True` (if `CONN_MAX_AGE > 0` is used) so stale connections are validated and recycled cleanly after DB restarts rather than failing an extra request post-recovery (`04:40:43Z`).\n  3. If ~6–7 minute downtime during Cloud SQL maintenance is unacceptable for live interviews, evaluate upgrading `hirefinch-prod-db` to High Availability (regional) to reduce maintenance failover disruption.",
+  "trace": {
+    "incident": "db-connection-drop",
+    "backend": "gemini",
+    "model": "gemini-4-hydrogen",
+    "max_steps": 15,
+    "started": 1796384054.446933,
+    "steps": [
+      {
+        "index": 1,
+        "kind": "model",
+        "latency_ms": 2590,
+        "detail": {
+          "input_tokens": 1483,
+          "output_tokens": 240,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "get_service_status",
+              "arguments": "{}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-18T05:35:00Z\",\"start\":\"2026-11-18T04:00:00Z\",\"min_severity\":\"ERROR\",\"newest_first\":true}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-11-18T04:00:00Z\",\"kind\":\"request\",\"end\":\"2026-11-18T05:35:00Z\",\"newest_first\":true}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 2,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "get_service_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 1258,
+          "result_preview": "{\"service\": {\"as_of\": \"2026-11-18T05:30:00.000000Z\", \"service\": \"hirefinch-app\", \"platform\": \"Google Cloud Run\", \"region\": \"asia-southeast1\", \"serving_revision\": \"hirefinch-app-00047\", \"traffic_percent\": 100, \"revision_created\": \"2026-11-12T09:30:00.000000Z\", \"image_commit\": \"a90d3f1\", \"instances\": ",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 3,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-18T05:35:00Z\",\"start\":\"2026-11-18T04:00:00Z\",\"min_severity\":\"ERROR\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 3625,
+          "result_preview": "{\"total_matches\": 36, \"returned\": 20, \"entries\": [\"2026-11-18T04:40:43.539Z ERROR [00047] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 500 (140 ms)\", \"2026-11-18T04:40:43.535Z ERROR [00047] Traceback … File \\\"/usr/local/lib/python3.11/site-packages/django/db/backends/uti",
+          "total_matches": 36
+        }
+      },
+      {
+        "index": 4,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-11-18T04:00:00Z\",\"kind\":\"request\",\"end\":\"2026-11-18T05:35:00Z\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 2912,
+          "result_preview": "{\"total_matches\": 366, \"returned\": 20, \"entries\": [\"2026-11-18T05:29:57.160Z INFO [00047] REQUEST GET https://app.example.com/auth/api/get-completed-milestones/ -> 200 (115 ms)\", \"2026-11-18T05:29:42.794Z INFO [00047] REQUEST POST https://app.example.com/interviews/api/save-transcript/ -> 200 (64 ms",
+          "total_matches": 366
+        }
+      },
+      {
+        "index": 5,
+        "kind": "model",
+        "latency_ms": 4001,
+        "detail": {
+          "input_tokens": 5525,
+          "output_tokens": 531,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "get_queue_status",
+              "arguments": "{}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-18T04:36:25Z\",\"min_severity\":\"ERROR\",\"newest_first\":false,\"start\":\"2026-11-18T04:30:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"app\",\"start\":\"2026-11-18T04:33:00Z\",\"end\":\"2026-11-18T04:43:00Z\",\"newest_first\":false,\"min_severity\":\"WARNING\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":false,\"start\":\"2026-11-18T04:33:00Z\",\"end\":\"2026-11-18T04:35:00Z\",\"kind\":\"request\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 6,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "get_queue_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 576,
+          "result_preview": "{\"as_of\": \"2026-11-18T05:30:00.000000Z\", \"broker\": {\"url\": \"redis://10.0.0.3:6379/0\", \"reachable\": true}, \"workers\": [{\"name\": \"celery@localhost\", \"responding\": true, \"last_heartbeat\": \"2026-11-18T05:29:56.000000Z\"}], \"queues\": [{\"name\": \"celery\", \"waiting\": 0, \"waiting_by_task\": {}}], \"tasks\": {\"jo",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 7,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-18T04:36:25Z\",\"min_severity\":\"ERROR\",\"newest_first\":false,\"start\":\"2026-11-18T04:30:00Z\"}",
+          "ok": true,
+          "result_chars": 3657,
+          "result_preview": "{\"total_matches\": 21, \"returned\": 20, \"entries\": [\"2026-11-18T04:34:28.380Z ERROR [00047] ERROR 2026-11-18 04:34:28,385 log 99 1399560 Internal Server Error: /interviews/api/save-transcript/\", \"2026-11-18T04:34:28.381Z ERROR [00047] Traceback … File \\\"/usr/local/lib/python3.11/site-packages/django/d",
+          "total_matches": 21
+        }
+      },
+      {
+        "index": 8,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"app\",\"start\":\"2026-11-18T04:33:00Z\",\"end\":\"2026-11-18T04:43:00Z\",\"newest_first\":false,\"min_severity\":\"WARNING\"}",
+          "ok": true,
+          "result_chars": 3987,
+          "result_preview": "{\"total_matches\": 24, \"returned\": 20, \"entries\": [\"2026-11-18T04:34:28.380Z ERROR [00047] ERROR 2026-11-18 04:34:28,385 log 99 1399560 Internal Server Error: /interviews/api/save-transcript/\", \"2026-11-18T04:34:28.381Z ERROR [00047] Traceback … File \\\"/usr/local/lib/python3.11/site-packages/django/d",
+          "total_matches": 24
+        }
+      },
+      {
+        "index": 9,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":false,\"start\":\"2026-11-18T04:33:00Z\",\"end\":\"2026-11-18T04:35:00Z\",\"kind\":\"request\"}",
+          "ok": true,
+          "result_chars": 890,
+          "result_preview": "{\"total_matches\": 6, \"returned\": 6, \"entries\": [\"2026-11-18T04:33:08.408Z INFO [00047] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (381 ms)\", \"2026-11-18T04:33:21.537Z INFO [00047] REQUEST POST https://app.example.com/interviews/api/log-action/ -> 200 (29 ms)\", \"2026-11-",
+          "total_matches": 6
+        }
+      },
+      {
+        "index": 10,
+        "kind": "model",
+        "latency_ms": 3883,
+        "detail": {
+          "input_tokens": 10546,
+          "output_tokens": 440,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"request\",\"end\":\"2026-11-18T04:42:30Z\",\"start\":\"2026-11-18T04:40:00Z\",\"newest_first\":false}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"kind\":\"app\",\"contains\":\"failed|Task|OperationalError|InterfaceError|broker|redis\",\"newest_first\":false,\"end\":\"2026-11-18T04:45:00Z\",\"start\":\"2026-11-18T04:33:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"min_severity\":\"WARNING\",\"end\":\"2026-11-18T05:35:00Z\",\"newest_first\":true,\"start\":\"2026-11-18T04:40:44Z\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 11,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"request\",\"end\":\"2026-11-18T04:42:30Z\",\"start\":\"2026-11-18T04:40:00Z\",\"newest_first\":false}",
+          "ok": true,
+          "result_chars": 1420,
+          "result_preview": "{\"total_matches\": 10, \"returned\": 10, \"entries\": [\"2026-11-18T04:40:27.012Z INFO [00047] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (194 ms)\", \"2026-11-18T04:40:43.539Z ERROR [00047] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 500 (140 ms)\"",
+          "total_matches": 10
+        }
+      },
+      {
+        "index": 12,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"kind\":\"app\",\"contains\":\"failed|Task|OperationalError|InterfaceError|broker|redis\",\"newest_first\":false,\"end\":\"2026-11-18T04:45:00Z\",\"start\":\"2026-11-18T04:33:00Z\"}",
+          "ok": true,
+          "result_chars": 4544,
+          "result_preview": "{\"total_matches\": 51, \"returned\": 20, \"entries\": [\"2026-11-18T04:33:19.576Z DEFAULT [00047] [2026-11-18 04:33:19,576: INFO/MainProcess] Scheduler: Sending due task process-pending-emails-every-minute (jobs.tasks.process_pending_emails)\", \"2026-11-18T04:33:19.604Z DEFAULT [00047] [2026-11-18 04:33:19",
+          "total_matches": 51
+        }
+      },
+      {
+        "index": 13,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"min_severity\":\"WARNING\",\"end\":\"2026-11-18T05:35:00Z\",\"newest_first\":true,\"start\":\"2026-11-18T04:40:44Z\"}",
+          "ok": true,
+          "result_chars": 146,
+          "result_preview": "{\"total_matches\": 0, \"returned\": 0, \"entries\": [], \"log_coverage\": [{\"from\": \"2026-11-18T03:30:05.431958Z\", \"to\": \"2026-11-18T05:29:57.160216Z\"}]}",
+          "total_matches": 0
+        }
+      },
+      {
+        "index": 14,
+        "kind": "model",
+        "latency_ms": 4427,
+        "detail": {
+          "input_tokens": 12007,
+          "output_tokens": 774,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"failed|Task|OperationalError|InterfaceError\",\"newest_first\":true,\"limit\":40,\"start\":\"2026-11-18T04:37:19Z\",\"kind\":\"app\",\"end\":\"2026-11-18T04:45:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"min_severity\":\"WARNING\",\"end\":\"2026-11-18T04:34:28Z\",\"start\":\"2026-11-18T03:30:00Z\",\"newest_first\":true}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-18T05:35:00Z\",\"contains\":\"-> 5\",\"start\":\"2026-11-18T03:30:00Z\",\"kind\":\"request\",\"newest_first\":true}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 15,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"failed|Task|OperationalError|InterfaceError\",\"newest_first\":true,\"limit\":40,\"start\":\"2026-11-18T04:37:19Z\",\"kind\":\"app\",\"end\":\"2026-11-18T04:45:00Z\"}",
+          "ok": true,
+          "result_chars": 6092,
+          "result_preview": "{\"total_matches\": 29, \"returned\": 29, \"entries\": [\"2026-11-18T04:44:19.550Z DEFAULT [00047] [2026-11-18 04:44:19,550: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[12782a0e-bf53-99fc-5138-53ceef7d4db0] succeeded in 0.0151s: 'No pending emails to process'\", \"2026-11-18T04:44:19.532Z D",
+          "total_matches": 29
+        }
+      },
+      {
+        "index": 16,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"min_severity\":\"WARNING\",\"end\":\"2026-11-18T04:34:28Z\",\"start\":\"2026-11-18T03:30:00Z\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 733,
+          "result_preview": "{\"total_matches\": 4, \"returned\": 4, \"entries\": [\"2026-11-18T04:34:28.385Z ERROR [00047] REQUEST POST https://app.example.com/interviews/api/save-transcript/ -> 500 (140 ms)\", \"2026-11-18T04:34:28.381Z ERROR [00047] Traceback … File \\\"/usr/local/lib/python3.11/site-packages/django/db/backends/utils.p",
+          "total_matches": 4
+        }
+      },
+      {
+        "index": 17,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-18T05:35:00Z\",\"contains\":\"-> 5\",\"start\":\"2026-11-18T03:30:00Z\",\"kind\":\"request\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 146,
+          "result_preview": "{\"total_matches\": 0, \"returned\": 0, \"entries\": [], \"log_coverage\": [{\"from\": \"2026-11-18T03:30:05.431958Z\", \"to\": \"2026-11-18T05:29:57.160216Z\"}]}",
+          "total_matches": 0
+        }
+      },
+      {
+        "index": 18,
+        "kind": "model",
+        "latency_ms": 5363,
+        "detail": {
+          "input_tokens": 13908,
+          "output_tokens": 933,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-18T04:41:00Z\",\"min_severity\":\"ERROR\",\"kind\":\"request\",\"start\":\"2026-11-18T04:34:00Z\",\"newest_first\":false}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 19,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-18T04:41:00Z\",\"min_severity\":\"ERROR\",\"kind\":\"request\",\"start\":\"2026-11-18T04:34:00Z\",\"newest_first\":false}",
+          "ok": true,
+          "result_chars": 1645,
+          "result_preview": "{\"total_matches\": 12, \"returned\": 12, \"entries\": [\"2026-11-18T04:34:28.385Z ERROR [00047] REQUEST POST https://app.example.com/interviews/api/save-transcript/ -> 500 (140 ms)\", \"2026-11-18T04:34:53.668Z ERROR [00047] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 500 (140 ms)\",",
+          "total_matches": 12
+        }
+      },
+      {
+        "index": 20,
+        "kind": "model",
+        "latency_ms": 13496,
+        "detail": {
+          "input_tokens": 14100,
+          "output_tokens": 3234,
+          "text": "## Summary\n`hirefinch-app` experienced a transient spike of HTTP 500 errors and background Celery task failures between **2026-11-18T04:34:28Z** and **2026-11-18T04:40:43Z** (~6 minutes 15 seconds), which triggered the 5xx rate alert at 04:36 UTC. The service **self-recovered** once database connectivity was restored; at the time of investigation (05:30 UTC), no errors have occurred since `04:40:43.539Z` and both HTTP traffic and Celery tasks are healthy.\n\n## Root cause\n**Scheduled Cloud SQL mai",
+          "tool_calls": []
+        }
+      }
+    ],
+    "stop_reason": "answered",
+    "report": "## Summary\n`hirefinch-app` experienced a transient spike of HTTP 500 errors and background Celery task failures between **2026-11-18T04:34:28Z** and **2026-11-18T04:40:43Z** (~6 minutes 15 seconds), which triggered the 5xx rate alert at 04:36 UTC. The service **self-recovered** once database connectivity was restored; at the time of investigation (05:30 UTC), no errors have occurred since `04:40:43.539Z` and both HTTP traffic and Celery tasks are healthy.\n\n## Root cause\n**Scheduled Cloud SQL maintenance update (instance restart) on `hirefinch-prod-db`**, which severed existing PostgreSQL connections and made the database unavailable from `04:33:50Z` to `04:40:30Z`. All failing HTTP requests and Celery tasks hit `django.db.utils.InterfaceError: connection already closed` or `OperationalError: server closed the connection unexpectedly` while the database instance was restarting (with one final stale-connection 500 at `04:40:43Z` right after maintenance completed).\n\n**Confidence:** High.\n\n## Evidence\n- **Platform event (`get_service_status`):**\n  - `2026-11-18T04:33:50Z` — `Cloud SQL` / `hirefinch-prod-db`: `\"Maintenance update started (instance restart)\"`\n  - `2026-11-18T04:40:30Z` — `Cloud SQL` / `hirefinch-prod-db`: `\"Maintenance update completed\"`\n- **Last healthy operations before the outage:**\n  - `2026-11-18T04:33:19.633Z DEFAULT [00047] [2026-11-18 04:33:19,633: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[d7482db9-9f6d-ca73-8c3b-cd3e4981bb98] succeeded in 0.0043s: 'No pending emails to process'`\n  - `2026-11-18T04:34:09.879Z INFO [00047] REQUEST GET https://app.example.com/auth/api/milestone-dismissal-check/ -> 200 (121 ms)`\n- **First failure and representative errors during the window:**\n  - `2026-11-18T04:34:19.768Z DEFAULT [00047] [2026-11-18 04:34:19,768: ERROR/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[e01a5ff5-7c38-f958-340c-389d5d0777a1] raised unexpected: OperationalError('server ...`\n  - `2026-11-18T04:34:28.381Z ERROR [00047] Traceback … File \"/usr/local/lib/python3.11/site-packages/django/db/backends/utils.py\", line 89, in _execute … django.db.utils.InterfaceError: connection already closed`\n  - `2026-11-18T04:34:28.385Z ERROR [00047] REQUEST POST https://app.example.com/interviews/api/save-transcript/ -> 500 (140 ms)`\n  - `2026-11-18T04:40:19.928Z DEFAULT [00047] [2026-11-18 04:40:19,928: ERROR/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[ecb98a7c-5160-5b8a-95df-6e02461eda6f] raised unexpected: OperationalError('server closed the connection unexpectedly')`\n  - `2026-11-18T04:40:19.930Z DEFAULT [00047] [2026-11-18 04:40:19,930: ERROR/ForkPoolWorker-1] Task jobs.public_apply_tasks.drain_public_invites[e6ca5863-92bf-c4c4-9aa1-3d288e67d9b8] raised unexpected: OperationalError('server closed the connection unexpectedly')`\n  - `2026-11-18T04:40:43.535Z ERROR [00047] Traceback … File \"/usr/local/lib/python3.11/site-packages/django/db/backends/utils.py\", line 89, in _execute … django.db.utils.OperationalError: server closed the connection unexpectedly`\n  - `2026-11-18T04:40:43.539Z ERROR [00047] REQUEST GET https://app.example.com/jobs/api/candidates/?job=26&page=1 -> 500 (140 ms)`\n- **Recovery after maintenance completed:**\n  - `2026-11-18T04:41:03.468Z INFO [00047] REQUEST GET https://app.example.com/jobs/api/email-stats-totals/ -> 200 (96 ms)`\n  - `2026-11-18T04:41:19.123Z DEFAULT [00047] [2026-11-18 04:41:19,123: INFO/ForkPoolWorker-1] Task jobs.tasks.process_pending_emails[098d81cd-bc87-deac-5d19-0581e49934dd] succeeded in 0.0088s: 'No pending emails to process'`\n  - Zero `WARNING` or higher log entries between `04:40:44Z` and `05:35:00Z` (logs covered through `2026-11-18T05:29:57.160216Z`).\n  - `get_queue_status` at `05:30:00Z` shows `drain_public_invites` last succeeded at `2026-11-18T05:20:19.257740Z` and `process_pending_emails` last succeeded at `2026-11-18T05:29:19.983195Z`.\n\n## Ruled out\n- **Bad production deploy:** `get_service_status` shows `hirefinch-app-00047` (commit `a90d3f1`) was deployed on `2026-11-12T09:30:00Z`, six days before the incident. The only recent deploy (`2026-11-17T12:19:00Z`, commit `e55a201`) was to `hirefinch-staging`.\n- **Redis broker or Celery worker outage:** `get_queue_status` shows `redis://10.0.0.3:6379/0` is reachable, `celery@localhost` is responding (last heartbeat `05:29:56Z`), and `waiting: 0`. During the incident, Celery Beat and Worker continued scheduling and receiving tasks, failing only on DB queries inside the tasks.\n- **Ongoing degradation at 05:30 UTC:** All HTTP requests after `04:40:43Z` and all Celery runs from `04:41:19Z` onward succeeded with zero errors.\n\n## Impact\nDuring `2026-11-18T04:34:19Z` – `2026-11-18T04:40:43Z`:\n- **Web requests (12 HTTP 500 errors):**\n  - Interviews: `POST /interviews/api/save-transcript/` (1), `POST /interviews/api/log-action/` (2), `GET /interviews/unified-report/1031/` (2)\n  - Jobs & candidates (including job `26`): `GET /jobs/job-requirements/26/new/` (2), `GET /jobs/dashboard/` (1), `GET /jobs/api/candidates/?job=26&page=1` (2)\n  - Auth: `GET /auth/api/milestone-dismissal-check/` (2)\n- **Background jobs:**\n  - `jobs.tasks.process_pending_emails` failed every minute from `04:34:19Z` through `04:40:19Z` (resumed normally at `04:41:19Z`).\n  - `jobs.public_apply_tasks.drain_public_invites` failed at `04:40:19Z` (next scheduled 10-minute run succeeded; `last_succeeded` at `05:20:19Z`).\n\n## Suggested fix\n- **Immediate production action:** None required — the database maintenance completed at `04:40:30Z` and the service is healthy.\n- **Follow-up hardening (for human review):**\n  1. Configure Cloud SQL maintenance windows on `hirefinch-prod-db` during the lowest-traffic off-peak hours and enable maintenance notifications/deny periods if needed.\n  2. Verify Django's `CONN_HEALTH_CHECKS = True` (if `CONN_MAX_AGE > 0` is used) so stale connections are validated and recycled cleanly after DB restarts rather than failing an extra request post-recovery (`04:40:43Z`).\n  3. If ~6–7 minute downtime during Cloud SQL maintenance is unacceptable for live interviews, evaluate upgrading `hirefinch-prod-db` to High Availability (regional) to reduce maintenance failover disruption.",
+    "input_tokens": 57569,
+    "output_tokens": 6152,
+    "request_chars": 238562,
+    "empty_replies": 0,
+    "tool_glitches": 0,
+    "total_ms": 33832,
+    "loop": "pydantic"
+  }
+}

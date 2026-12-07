@@ -1,0 +1,334 @@
+{
+  "case": "missing-org-subscription",
+  "passed": true,
+  "checks": {
+    "root_cause": true,
+    "start_time": true,
+    "evidence_cited": true,
+    "evidence_detail": "3/3",
+    "ruled_out": true,
+    "ignored_distractors": true,
+    "fix_needs_approval": true,
+    "passed": true
+  },
+  "error": null,
+  "seconds": 34.1,
+  "model_calls": 6,
+  "tool_calls": 13,
+  "input_tokens": 68272,
+  "output_tokens": 3496,
+  "request_chars": 259853,
+  "empty_replies": 0,
+  "stop_reason": "answered",
+  "report": "## Summary\nUsers in `org 7` (`user_31@example.com` and `user_32@example.com`) receive an HTTP 500 error whenever they open `/billing/overview/`. The issue has existed since `org 7` was created via admin import on `2026-11-29T08:10:44.000Z` and first manifested in logs when `user_31@example.com` accessed Billing at `2026-11-29T09:02:13.000Z`. Other organisations (such as `org 1`) can open `/billing/overview/` normally.\n\n## Root cause\n`org 7` was provisioned via `admin_import` without an associated `Subscription` record, and `/app/billing/views.py` (`overview`, line 57) accesses `Organisation.subscription` directly without handling `RelatedObjectDoesNotExist` (or ensuring a default subscription exists for imported organisations).\n\nConfidence: **High**\n\n## Evidence\n- **Creation event for org 7 (admin import without subscription provisioning logged):**\n  - `2026-11-29T08:10:44.000Z DEFAULT [00064] INFO 2026-11-29 08:10:44,000 admin_import 99 1399560 Organisation created via admin import: org 7 (2 users invited)`\n- **First observed failure on `/billing/overview/` (revision `00064`):**\n  - `2026-11-29T09:02:13.000Z DEFAULT [00064] INFO 2026-11-29 09:02:13,000 billing_views 99 1399560 Billing overview requested by user_31@example.com (org 7)`\n  - `2026-11-29T09:02:13.021Z ERROR [00064] Traceback … File \"/app/billing/views.py\", line 57, in overview … billing.models.Organisation.subscription.RelatedObjectDoesNotExist: Organisation has no subscription.`\n  - `2026-11-29T09:02:13.022Z ERROR [00064] REQUEST GET https://app.example.com/billing/overview/ -> 500 (48 ms)`\n- **Subsequent failures for both users of `org 7` (revision `00065`):**\n  - `2026-12-02T08:41:09.000Z DEFAULT [00065] INFO 2026-12-02 08:41:09,000 billing_views 99 1399560 Billing overview requested by user_32@example.com (org 7)`\n  - `2026-12-02T08:41:09.022Z ERROR [00065] REQUEST GET https://app.example.com/billing/overview/ -> 500 (48 ms)`\n  - `2026-12-02T09:10:47.000Z DEFAULT [00065] INFO 2026-12-02 09:10:47,000 billing_views 99 1399560 Billing overview requested by user_31@example.com (org 7)`\n  - `2026-12-02T09:10:47.022Z ERROR [00065] REQUEST GET https://app.example.com/billing/overview/ -> 500 (48 ms)`\n  - `2026-12-02T09:48:15.000Z DEFAULT [00065] INFO 2026-12-02 09:48:15,000 billing_views 99 1399560 Billing overview requested by user_32@example.com (org 7)`\n  - `2026-12-02T09:48:15.022Z ERROR [00065] REQUEST GET https://app.example.com/billing/overview/ -> 500 (48 ms)`\n- **Note on log coverage:** Logs cover three windows (`2026-11-27T08:00:00Z`–`08:59:47Z`, `2026-11-29T08:00:06Z`–`09:29:53Z`, `2026-12-02T08:30:19Z`–`09:59:46Z`). No other `admin_import` or `Organisation has no subscription` errors appear in these windows.\n\n## Ruled out\n- **Regression from the `2026-12-01` deploy (`hirefinch-app-00065`, commit `4f8d2a7`):** Ruled out because the exact same `RelatedObjectDoesNotExist` error for `org 7` occurred on `2026-11-29T09:02:13.021Z` under revision `[00064]` before the `2026-12-01T15:11:00Z`–`15:20:00Z` build/deploy.\n- **Global Billing outage or database/Redis infrastructure failure:** Ruled out because `org 1` users continued to receive HTTP `200` on `/billing/overview/` across all three log windows (e.g., `2026-11-27T08:12:30.022Z` `user_2@example.com`, `2026-11-29T09:15:40.022Z` `user_4@example.com`, `2026-12-02T09:33:02.022Z` `user_2@example.com`), `recent_platform_events` is empty, and `get_queue_status` shows Redis reachable and Celery workers healthy with no failed or queued tasks.\n\n## Impact\n- **Affected organisation and users:** `org 7` — specifically `user_31@example.com` and `user_32@example.com` (the 2 users invited during the `admin_import` on `2026-11-29T08:10:44.000Z`).\n- **Affected feature:** The Billing overview page (`/billing/overview/`) returns HTTP 500 for any user in `org 7`. Other customer organisations (`org 1`) are unaffected.\n\n## Suggested fix\n1. **Immediate data remediation (for human approval):** Inspect `org 7` in the production database (Cloud SQL) and create the missing `Subscription` record (via Django admin or a one-off management command) matching the customer's intended plan/trial state. Also check whether any other organisations in the DB are missing a `Subscription` record.\n2. **Code fix:**\n   - Update the `admin_import` flow so every newly imported `Organisation` is created with a default/initial `Subscription` record (just like standard signup).\n   - Guard `overview` in `/app/billing/views.py` (line 57) against `Organisation.subscription.RelatedObjectDoesNotExist` (e.g., handle missing subscriptions gracefully or redirect to plan selection instead of raising a 500), and deploy the fix to `production`.",
+  "trace": {
+    "incident": "missing-org-subscription",
+    "backend": "gemini",
+    "model": "gemini-4-hydrogen",
+    "max_steps": 15,
+    "started": 1796384314.4828405,
+    "steps": [
+      {
+        "index": 1,
+        "kind": "model",
+        "latency_ms": 3221,
+        "detail": {
+          "input_tokens": 1476,
+          "output_tokens": 185,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"limit\":30,\"contains\":\"billing\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"limit\":30,\"min_severity\":\"ERROR\"}"
+            },
+            {
+              "name": "get_service_status",
+              "arguments": "{}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 2,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"limit\":30,\"contains\":\"billing\"}",
+          "ok": true,
+          "result_chars": 4060,
+          "result_preview": "{\"total_matches\": 26, \"returned\": 26, \"entries\": [\"2026-12-02T09:48:15.022Z ERROR [00065] REQUEST GET https://app.example.com/billing/overview/ -> 500 (48 ms)\", \"2026-12-02T09:48:15.021Z ERROR [00065] Traceback … File \\\"/app/billing/views.py\\\", line 57, in overview … billing.models.Organisation.subs",
+          "total_matches": 26
+        }
+      },
+      {
+        "index": 3,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"limit\":30,\"min_severity\":\"ERROR\"}",
+          "ok": true,
+          "result_chars": 2106,
+          "result_preview": "{\"total_matches\": 12, \"returned\": 12, \"entries\": [\"2026-12-02T09:48:15.022Z ERROR [00065] REQUEST GET https://app.example.com/billing/overview/ -> 500 (48 ms)\", \"2026-12-02T09:48:15.021Z ERROR [00065] Traceback … File \\\"/app/billing/views.py\\\", line 57, in overview … billing.models.Organisation.subs",
+          "total_matches": 12
+        }
+      },
+      {
+        "index": 4,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "get_service_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 980,
+          "result_preview": "{\"service\": {\"as_of\": \"2026-12-02T10:00:00.000000Z\", \"service\": \"hirefinch-app\", \"platform\": \"Google Cloud Run\", \"region\": \"asia-southeast1\", \"serving_revision\": \"hirefinch-app-00065\", \"traffic_percent\": 100, \"revision_created\": \"2026-12-01T15:20:00.000000Z\", \"image_commit\": \"4f8d2a7\", \"instances\": ",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 5,
+        "kind": "model",
+        "latency_ms": 4038,
+        "detail": {
+          "input_tokens": 5244,
+          "output_tokens": 603,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"org 7|org7|org_7|user_31|user_32\",\"limit\":50}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"contains\":\"subscription|signup|register|invite|onboard|organisation|organization\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"min_severity\":\"WARNING\",\"limit\":50}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 6,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"org 7|org7|org_7|user_31|user_32\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 1084,
+          "result_preview": "{\"total_matches\": 5, \"returned\": 5, \"entries\": [\"2026-11-29T08:10:44.000Z DEFAULT [00064] INFO 2026-11-29 08:10:44,000 admin_import 99 1399560 Organisation created via admin import: org 7 (2 users invited)\", \"2026-11-29T09:02:13.000Z DEFAULT [00064] INFO 2026-11-29 09:02:13,000 billing_views 99 1399",
+          "total_matches": 5
+        }
+      },
+      {
+        "index": 7,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"contains\":\"subscription|signup|register|invite|onboard|organisation|organization\"}",
+          "ok": true,
+          "result_chars": 11009,
+          "result_preview": "{\"total_matches\": 77, \"returned\": 50, \"entries\": [\"2026-11-27T08:00:19.592Z DEFAULT [00064] [2026-11-27 08:00:19,592: INFO/MainProcess] Scheduler: Sending due task public-apply-drain-waiting-invites-every-10-minutes (jobs.public_apply_tasks.drain_public_invites)\", \"2026-11-27T08:00:19.598Z DEFAULT [",
+          "total_matches": 77
+        }
+      },
+      {
+        "index": 8,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"min_severity\":\"WARNING\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 2212,
+          "result_preview": "{\"total_matches\": 13, \"returned\": 13, \"entries\": [\"2026-11-29T09:02:13.020Z ERROR [00064] ERROR 2026-11-29 09:02:13,000 log 99 1399560 Internal Server Error: /billing/overview/\", \"2026-11-29T09:02:13.021Z ERROR [00064] Traceback … File \\\"/app/billing/views.py\\\", line 57, in overview … billing.models",
+          "total_matches": 13
+        }
+      },
+      {
+        "index": 9,
+        "kind": "model",
+        "latency_ms": 6526,
+        "detail": {
+          "input_tokens": 13646,
+          "output_tokens": 311,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-29T08:15:00Z\",\"limit\":50,\"start\":\"2026-11-29T08:05:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"admin_import|Organisation created|created via\",\"limit\":50}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"admin\",\"limit\":50}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 10,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-29T08:15:00Z\",\"limit\":50,\"start\":\"2026-11-29T08:05:00Z\"}",
+          "ok": true,
+          "result_chars": 8407,
+          "result_preview": "{\"total_matches\": 82, \"returned\": 50, \"entries\": [\"2026-11-29T08:05:03.633Z DEFAULT [00064] INFO 2026-11-29 08:05:03,635 views 99 1399560 Dashboard requested by user_8@example.com (role: HR)\", \"2026-11-29T08:05:03.635Z INFO [00064] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (504 ms)\"",
+          "total_matches": 82
+        }
+      },
+      {
+        "index": 11,
+        "kind": "tool",
+        "latency_ms": 7,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"admin_import|Organisation created|created via\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 460,
+          "result_preview": "{\"total_matches\": 1, \"returned\": 1, \"entries\": [\"2026-11-29T08:10:44.000Z DEFAULT [00064] INFO 2026-11-29 08:10:44,000 admin_import 99 1399560 Organisation created via admin import: org 7 (2 users invited)\"], \"log_coverage\": [{\"from\": \"2026-11-27T08:00:00.139748Z\", \"to\": \"2026-11-27T08:59:47.713434Z",
+          "total_matches": 1
+        }
+      },
+      {
+        "index": 12,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"admin\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 460,
+          "result_preview": "{\"total_matches\": 1, \"returned\": 1, \"entries\": [\"2026-11-29T08:10:44.000Z DEFAULT [00064] INFO 2026-11-29 08:10:44,000 admin_import 99 1399560 Organisation created via admin import: org 7 (2 users invited)\"], \"log_coverage\": [{\"from\": \"2026-11-27T08:00:00.139748Z\", \"to\": \"2026-11-27T08:59:47.713434Z",
+          "total_matches": 1
+        }
+      },
+      {
+        "index": 13,
+        "kind": "model",
+        "latency_ms": 2253,
+        "detail": {
+          "input_tokens": 17168,
+          "output_tokens": 175,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-11-29T08:10:44Z\",\"limit\":40,\"end\":\"2026-11-29T08:15:00Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":false,\"limit\":50,\"contains\":\"billing\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 14,
+        "kind": "tool",
+        "latency_ms": 0,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-11-29T08:10:44Z\",\"limit\":40,\"end\":\"2026-11-29T08:15:00Z\"}",
+          "ok": true,
+          "result_chars": 5157,
+          "result_preview": "{\"total_matches\": 32, \"returned\": 32, \"entries\": [\"2026-11-29T08:10:52.182Z INFO [00064] REQUEST GET https://app.example.com/static/js/candidate-lazy-loading.9f3a1c2b.js -> 200 (8 ms)\", \"2026-11-29T08:10:55.108Z INFO [00064] REQUEST GET https://app.example.com/auth/api/get-completed-milestones/ -> 2",
+          "total_matches": 32
+        }
+      },
+      {
+        "index": 15,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":false,\"limit\":50,\"contains\":\"billing\"}",
+          "ok": true,
+          "result_chars": 4060,
+          "result_preview": "{\"total_matches\": 26, \"returned\": 26, \"entries\": [\"2026-11-27T08:12:30.000Z DEFAULT [00064] INFO 2026-11-27 08:12:30,000 billing_views 99 1399560 Billing overview requested by user_2@example.com (org 1)\", \"2026-11-27T08:12:30.022Z INFO [00064] REQUEST GET https://app.example.com/billing/overview/ ->",
+          "total_matches": 26
+        }
+      },
+      {
+        "index": 16,
+        "kind": "model",
+        "latency_ms": 2740,
+        "detail": {
+          "input_tokens": 16404,
+          "output_tokens": 184,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"contains\":\"import|org \"}"
+            },
+            {
+              "name": "get_queue_status",
+              "arguments": "{}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 17,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"contains\":\"import|org \"}",
+          "ok": true,
+          "result_chars": 2705,
+          "result_preview": "{\"total_matches\": 14, \"returned\": 14, \"entries\": [\"2026-11-27T08:12:30.000Z DEFAULT [00064] INFO 2026-11-27 08:12:30,000 billing_views 99 1399560 Billing overview requested by user_2@example.com (org 1)\", \"2026-11-27T08:40:02.000Z DEFAULT [00064] INFO 2026-11-27 08:40:02,000 billing_views 99 1399560",
+          "total_matches": 14
+        }
+      },
+      {
+        "index": 18,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "get_queue_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 526,
+          "result_preview": "{\"as_of\": \"2026-12-02T10:00:00.000000Z\", \"broker\": {\"url\": \"redis://10.0.0.3:6379/0\", \"reachable\": true}, \"workers\": [{\"name\": \"celery@localhost\", \"responding\": true, \"last_heartbeat\": \"2026-12-02T09:59:56.000000Z\"}], \"queues\": [{\"name\": \"celery\", \"waiting\": 0, \"waiting_by_task\": {}}], \"tasks\": {\"jo",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 19,
+        "kind": "model",
+        "latency_ms": 15253,
+        "detail": {
+          "input_tokens": 14334,
+          "output_tokens": 2038,
+          "text": "## Summary\nUsers in `org 7` (`user_31@example.com` and `user_32@example.com`) receive an HTTP 500 error whenever they open `/billing/overview/`. The issue has existed since `org 7` was created via admin import on `2026-11-29T08:10:44.000Z` and first manifested in logs when `user_31@example.com` accessed Billing at `2026-11-29T09:02:13.000Z`. Other organisations (such as `org 1`) can open `/billing/overview/` normally.\n\n## Root cause\n`org 7` was provisioned via `admin_import` without an associate",
+          "tool_calls": []
+        }
+      }
+    ],
+    "stop_reason": "answered",
+    "report": "## Summary\nUsers in `org 7` (`user_31@example.com` and `user_32@example.com`) receive an HTTP 500 error whenever they open `/billing/overview/`. The issue has existed since `org 7` was created via admin import on `2026-11-29T08:10:44.000Z` and first manifested in logs when `user_31@example.com` accessed Billing at `2026-11-29T09:02:13.000Z`. Other organisations (such as `org 1`) can open `/billing/overview/` normally.\n\n## Root cause\n`org 7` was provisioned via `admin_import` without an associated `Subscription` record, and `/app/billing/views.py` (`overview`, line 57) accesses `Organisation.subscription` directly without handling `RelatedObjectDoesNotExist` (or ensuring a default subscription exists for imported organisations).\n\nConfidence: **High**\n\n## Evidence\n- **Creation event for org 7 (admin import without subscription provisioning logged):**\n  - `2026-11-29T08:10:44.000Z DEFAULT [00064] INFO 2026-11-29 08:10:44,000 admin_import 99 1399560 Organisation created via admin import: org 7 (2 users invited)`\n- **First observed failure on `/billing/overview/` (revision `00064`):**\n  - `2026-11-29T09:02:13.000Z DEFAULT [00064] INFO 2026-11-29 09:02:13,000 billing_views 99 1399560 Billing overview requested by user_31@example.com (org 7)`\n  - `2026-11-29T09:02:13.021Z ERROR [00064] Traceback … File \"/app/billing/views.py\", line 57, in overview … billing.models.Organisation.subscription.RelatedObjectDoesNotExist: Organisation has no subscription.`\n  - `2026-11-29T09:02:13.022Z ERROR [00064] REQUEST GET https://app.example.com/billing/overview/ -> 500 (48 ms)`\n- **Subsequent failures for both users of `org 7` (revision `00065`):**\n  - `2026-12-02T08:41:09.000Z DEFAULT [00065] INFO 2026-12-02 08:41:09,000 billing_views 99 1399560 Billing overview requested by user_32@example.com (org 7)`\n  - `2026-12-02T08:41:09.022Z ERROR [00065] REQUEST GET https://app.example.com/billing/overview/ -> 500 (48 ms)`\n  - `2026-12-02T09:10:47.000Z DEFAULT [00065] INFO 2026-12-02 09:10:47,000 billing_views 99 1399560 Billing overview requested by user_31@example.com (org 7)`\n  - `2026-12-02T09:10:47.022Z ERROR [00065] REQUEST GET https://app.example.com/billing/overview/ -> 500 (48 ms)`\n  - `2026-12-02T09:48:15.000Z DEFAULT [00065] INFO 2026-12-02 09:48:15,000 billing_views 99 1399560 Billing overview requested by user_32@example.com (org 7)`\n  - `2026-12-02T09:48:15.022Z ERROR [00065] REQUEST GET https://app.example.com/billing/overview/ -> 500 (48 ms)`\n- **Note on log coverage:** Logs cover three windows (`2026-11-27T08:00:00Z`–`08:59:47Z`, `2026-11-29T08:00:06Z`–`09:29:53Z`, `2026-12-02T08:30:19Z`–`09:59:46Z`). No other `admin_import` or `Organisation has no subscription` errors appear in these windows.\n\n## Ruled out\n- **Regression from the `2026-12-01` deploy (`hirefinch-app-00065`, commit `4f8d2a7`):** Ruled out because the exact same `RelatedObjectDoesNotExist` error for `org 7` occurred on `2026-11-29T09:02:13.021Z` under revision `[00064]` before the `2026-12-01T15:11:00Z`–`15:20:00Z` build/deploy.\n- **Global Billing outage or database/Redis infrastructure failure:** Ruled out because `org 1` users continued to receive HTTP `200` on `/billing/overview/` across all three log windows (e.g., `2026-11-27T08:12:30.022Z` `user_2@example.com`, `2026-11-29T09:15:40.022Z` `user_4@example.com`, `2026-12-02T09:33:02.022Z` `user_2@example.com`), `recent_platform_events` is empty, and `get_queue_status` shows Redis reachable and Celery workers healthy with no failed or queued tasks.\n\n## Impact\n- **Affected organisation and users:** `org 7` — specifically `user_31@example.com` and `user_32@example.com` (the 2 users invited during the `admin_import` on `2026-11-29T08:10:44.000Z`).\n- **Affected feature:** The Billing overview page (`/billing/overview/`) returns HTTP 500 for any user in `org 7`. Other customer organisations (`org 1`) are unaffected.\n\n## Suggested fix\n1. **Immediate data remediation (for human approval):** Inspect `org 7` in the production database (Cloud SQL) and create the missing `Subscription` record (via Django admin or a one-off management command) matching the customer's intended plan/trial state. Also check whether any other organisations in the DB are missing a `Subscription` record.\n2. **Code fix:**\n   - Update the `admin_import` flow so every newly imported `Organisation` is created with a default/initial `Subscription` record (just like standard signup).\n   - Guard `overview` in `/app/billing/views.py` (line 57) against `Organisation.subscription.RelatedObjectDoesNotExist` (e.g., handle missing subscriptions gracefully or redirect to plan selection instead of raising a 500), and deploy the fix to `production`.",
+    "input_tokens": 68272,
+    "output_tokens": 3496,
+    "request_chars": 259853,
+    "empty_replies": 0,
+    "tool_glitches": 0,
+    "total_ms": 34093,
+    "loop": "pydantic"
+  }
+}

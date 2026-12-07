@@ -1,0 +1,397 @@
+{
+  "case": "missing-user-data",
+  "passed": true,
+  "checks": {
+    "root_cause": true,
+    "start_time": true,
+    "evidence_cited": true,
+    "evidence_detail": "4/4",
+    "ruled_out": true,
+    "ignored_distractors": true,
+    "fix_needs_approval": true,
+    "passed": true
+  },
+  "error": null,
+  "seconds": 40.8,
+  "model_calls": 7,
+  "tool_calls": 16,
+  "input_tokens": 100239,
+  "output_tokens": 5118,
+  "request_chars": 370741,
+  "empty_replies": 0,
+  "stop_reason": "answered",
+  "report": "## Summary\n`user_17@example.com` (role: `HR`, `organisation 1`) receives an HTTP 500 error on every request to `GET /jobs/dashboard/`. This has been broken since her very first dashboard request at `2026-11-28T08:41:10.000Z`, five minutes after she accepted her invitation at `2026-11-28T08:36:02.000Z`, and persists on the current revision (`hirefinch-app-00061`). Other team members can load the dashboard normally.\n\n## Root cause\n**Confidence: High**\n\nThe `dashboard` view (`/app/jobs/views.py`, line 412) accesses `user.landing_page_preferences` without handling a missing one-to-one relation, raising `users.models.User.landing_page_preferences.RelatedObjectDoesNotExist: User has no landing_page_preferences.`\n\n`user_17@example.com` joined `organisation 1` via the invitation acceptance flow (`2026-11-28T08:36:02.000Z`), which did not create a `landing_page_preferences` record for her user account. Because her account has never had a `landing_page_preferences` row, there was no prior working state for her on `/jobs/dashboard/`—all five of her dashboard requests (`2026-11-28` and `2026-12-01`) failed identically.\n\n## Evidence\n- **Account creation / invitation acceptance:**\n  - `2026-11-28T08:36:02.000Z DEFAULT [00060] INFO 2026-11-28 08:36:02,000 views 99 1399560 Invitation accepted: user_17@example.com joined organisation 1 (role: HR)`\n- **First failure (5 minutes after joining, on revision `00060`):**\n  - `2026-11-28T08:41:10.000Z DEFAULT [00060] INFO 2026-11-28 08:41:10,000 views 99 1399560 Dashboard requested by user_17@example.com (role: HR)`\n  - `2026-11-28T08:41:10.030Z ERROR [00060] ERROR 2026-11-28 08:41:10,000 log 99 1399560 Internal Server Error: /jobs/dashboard/`\n  - `2026-11-28T08:41:10.031Z ERROR [00060] Traceback … File \"/app/jobs/views.py\", line 412, in dashboard … users.models.User.landing_page_preferences.RelatedObjectDoesNotExist: User has no landing_page_preferences.`\n  - `2026-11-28T08:41:10.032Z ERROR [00060] REQUEST GET https://app.example.com/jobs/dashboard/ -> 500 (60 ms)`\n- **Continued failures on `2026-11-28` (`00060`) and `2026-12-01` (`00061`):**\n  - `2026-11-28T09:05:52.031Z ERROR [00060] Traceback … File \"/app/jobs/views.py\", line 412, in dashboard … users.models.User.landing_page_preferences.RelatedObjectDoesNotExist: User has no landing_page_preferences.`\n  - `2026-12-01T09:02:31.031Z ERROR [00061] Traceback … File \"/app/jobs/views.py\", line 412, in dashboard … users.models.User.landing_page_preferences.RelatedObjectDoesNotExist: User has no landing_page_preferences.`\n  - `2026-12-01T09:14:08.031Z ERROR [00061] Traceback … File \"/app/jobs/views.py\", line 412, in dashboard … users.models.User.landing_page_preferences.RelatedObjectDoesNotExist: User has no landing_page_preferences.`\n  - `2026-12-01T09:47:55.032Z ERROR [00061] REQUEST GET https://app.example.com/jobs/dashboard/ -> 500 (60 ms)`\n- **Other users succeed on `/jobs/dashboard/`:**\n  - `2026-11-24T08:00:23.425Z DEFAULT [00059] INFO 2026-11-24 08:00:23,427 views 99 1399560 Dashboard requested by user_2@example.com (role: HR)`\n  - `2026-12-01T09:57:36.380Z INFO [00061] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (562 ms)`\n  - Across all covered log windows (`2026-11-24T08:00–08:59Z`, `2026-11-28T08:00–09:29Z`, `2026-12-01T08:30–09:59Z`), the only `ERROR` / `500` entries (15 lines = 5 requests × 3 log lines) are `user_17@example.com`'s requests to `/jobs/dashboard/`.\n\n## Ruled out\n- **Regression from the `2026-11-30` deploy (`hirefinch-app-00061`, commit `7d2e5b9`):** Ruled out because the exact same error occurred on `2026-11-28` under revision `[00060]` (`2026-11-28T08:41:10Z` and `09:05:52Z`), before the `2026-11-30T16:05:00Z` deploy.\n- **Service, database, or Celery/Redis outage:** Ruled out. `get_service_status` shows `hirefinch-app-00061` running normally with no `recent_platform_events`, `get_queue_status` shows Redis reachable and `celery@localhost` responding with 0 queued tasks, and other users (`user_2`, `user_4`, `user_5`, `user_8`) load `/jobs/dashboard/` with HTTP `200`.\n\n## Impact\n- **Affected user:** `user_17@example.com` (role `HR`, `organisation 1`) is completely blocked from opening `/jobs/dashboard/` (5/5 attempts failed with HTTP 500). Any other users created through the same invitation acceptance path without a `landing_page_preferences` row would experience the same failure.\n- **Unaffected users:** Existing team members (`user_2@example.com`, `user_4@example.com`, `user_5@example.com`, `user_8@example.com`) continue to use `/jobs/dashboard/` normally.\n\n## Suggested fix\n1. **Immediate data fix (requires human/DBA approval):** Create the missing `landing_page_preferences` record for `user_17@example.com` in Cloud SQL PostgreSQL, and query for any other users missing a `landing_page_preferences` row to backfill them.\n2. **Code fix (via PR and deploy to `production`):**\n   - Update `/app/jobs/views.py` around line 412 (`dashboard`) to use `get_or_create` (or safely handle `RelatedObjectDoesNotExist`) when reading `user.landing_page_preferences`.\n   - Ensure the invitation acceptance flow (and/or a `User` `post_save` signal) initializes `landing_page_preferences` when creating invited users.",
+  "trace": {
+    "incident": "missing-user-data",
+    "backend": "gemini",
+    "model": "gemini-4-hydrogen",
+    "max_steps": 15,
+    "started": 1796384348.6372669,
+    "steps": [
+      {
+        "index": 1,
+        "kind": "model",
+        "latency_ms": 2418,
+        "detail": {
+          "input_tokens": 1489,
+          "output_tokens": 119,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"user_17@example.com\",\"limit\":20}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"newest_first\":true,\"limit\":20,\"min_severity\":\"ERROR\"}"
+            },
+            {
+              "name": "get_service_status",
+              "arguments": "{}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 2,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"user_17@example.com\",\"limit\":20}",
+          "ok": true,
+          "result_chars": 1184,
+          "result_preview": "{\"total_matches\": 6, \"returned\": 6, \"entries\": [\"2026-11-28T08:36:02.000Z DEFAULT [00060] INFO 2026-11-28 08:36:02,000 views 99 1399560 Invitation accepted: user_17@example.com joined organisation 1 (role: HR)\", \"2026-11-28T08:41:10.000Z DEFAULT [00060] INFO 2026-11-28 08:41:10,000 views 99 1399560 ",
+          "total_matches": 6
+        }
+      },
+      {
+        "index": 3,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"newest_first\":true,\"limit\":20,\"min_severity\":\"ERROR\"}",
+          "ok": true,
+          "result_chars": 2562,
+          "result_preview": "{\"total_matches\": 15, \"returned\": 15, \"entries\": [\"2026-12-01T09:47:55.032Z ERROR [00061] REQUEST GET https://app.example.com/jobs/dashboard/ -> 500 (60 ms)\", \"2026-12-01T09:47:55.031Z ERROR [00061] Traceback … File \\\"/app/jobs/views.py\\\", line 412, in dashboard … users.models.User.landing_page_pref",
+          "total_matches": 15
+        }
+      },
+      {
+        "index": 4,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "get_service_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 1161,
+          "result_preview": "{\"service\": {\"as_of\": \"2026-12-01T10:00:00.000000Z\", \"service\": \"hirefinch-app\", \"platform\": \"Google Cloud Run\", \"region\": \"asia-southeast1\", \"serving_revision\": \"hirefinch-app-00061\", \"traffic_percent\": 100, \"revision_created\": \"2026-11-30T16:05:00.000000Z\", \"image_commit\": \"7d2e5b9\", \"instances\": ",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 5,
+        "kind": "model",
+        "latency_ms": 2880,
+        "detail": {
+          "input_tokens": 4140,
+          "output_tokens": 377,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"start\":\"2026-11-28T08:34:00Z\",\"end\":\"2026-11-28T08:42:00Z\",\"limit\":50}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"contains\":\"Invitation|landing_page|organisation 1|signup|register\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"contains\":\"Dashboard requested\"}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 6,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"start\":\"2026-11-28T08:34:00Z\",\"end\":\"2026-11-28T08:42:00Z\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 8665,
+          "result_preview": "{\"total_matches\": 63, \"returned\": 50, \"entries\": [\"2026-11-28T08:34:14.507Z INFO [00060] REQUEST GET https://app.example.com/jobs/job-requirements/26/new/ -> 200 (210 ms)\", \"2026-11-28T08:34:19.823Z DEFAULT [00060] [2026-11-28 08:34:19,823: INFO/MainProcess] Scheduler: Sending due task process-pendi",
+          "total_matches": 63
+        }
+      },
+      {
+        "index": 7,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"contains\":\"Invitation|landing_page|organisation 1|signup|register\"}",
+          "ok": true,
+          "result_chars": 1544,
+          "result_preview": "{\"total_matches\": 6, \"returned\": 6, \"entries\": [\"2026-11-28T08:36:02.000Z DEFAULT [00060] INFO 2026-11-28 08:36:02,000 views 99 1399560 Invitation accepted: user_17@example.com joined organisation 1 (role: HR)\", \"2026-11-28T08:41:10.031Z ERROR [00060] Traceback … File \\\"/app/jobs/views.py\\\", line 41",
+          "total_matches": 6
+        }
+      },
+      {
+        "index": 8,
+        "kind": "tool",
+        "latency_ms": 6,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"contains\":\"Dashboard requested\"}",
+          "ok": true,
+          "result_chars": 7709,
+          "result_preview": "{\"total_matches\": 98, \"returned\": 50, \"entries\": [\"2026-11-24T08:00:23.425Z DEFAULT [00059] INFO 2026-11-24 08:00:23,427 views 99 1399560 Dashboard requested by user_2@example.com (role: HR)\", \"2026-11-24T08:01:53.867Z DEFAULT [00059] INFO 2026-11-24 08:01:53,869 views 99 1399560 Dashboard requested",
+          "total_matches": 98
+        }
+      },
+      {
+        "index": 9,
+        "kind": "model",
+        "latency_ms": 4786,
+        "detail": {
+          "input_tokens": 14500,
+          "output_tokens": 598,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"invite|accept|register|onboarding|preferences|migration\",\"limit\":50}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":30,\"min_severity\":\"WARNING\",\"newest_first\":true}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"end\":\"2026-11-28T08:42:00Z\",\"kind\":\"request\",\"start\":\"2026-11-28T08:35:50Z\",\"limit\":50}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 10,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"invite|accept|register|onboarding|preferences|migration\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 11004,
+          "result_preview": "{\"total_matches\": 78, \"returned\": 50, \"entries\": [\"2026-11-24T08:00:19.033Z DEFAULT [00059] [2026-11-24 08:00:19,033: INFO/MainProcess] Scheduler: Sending due task public-apply-drain-waiting-invites-every-10-minutes (jobs.public_apply_tasks.drain_public_invites)\", \"2026-11-24T08:00:19.063Z DEFAULT [",
+          "total_matches": 78
+        }
+      },
+      {
+        "index": 11,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":30,\"min_severity\":\"WARNING\",\"newest_first\":true}",
+          "ok": true,
+          "result_chars": 2562,
+          "result_preview": "{\"total_matches\": 15, \"returned\": 15, \"entries\": [\"2026-12-01T09:47:55.032Z ERROR [00061] REQUEST GET https://app.example.com/jobs/dashboard/ -> 500 (60 ms)\", \"2026-12-01T09:47:55.031Z ERROR [00061] Traceback … File \\\"/app/jobs/views.py\\\", line 412, in dashboard … users.models.User.landing_page_pref",
+          "total_matches": 15
+        }
+      },
+      {
+        "index": 12,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"end\":\"2026-11-28T08:42:00Z\",\"kind\":\"request\",\"start\":\"2026-11-28T08:35:50Z\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 3426,
+          "result_preview": "{\"total_matches\": 25, \"returned\": 25, \"entries\": [\"2026-11-28T08:35:53.812Z INFO [00060] REQUEST POST https://app.example.com/interviews/api/save-transcript/ -> 200 (81 ms)\", \"2026-11-28T08:36:05.829Z INFO [00060] REQUEST GET https://app.example.com/jobs/api/email-stats-totals/ -> 200 (120 ms)\", \"20",
+          "total_matches": 25
+        }
+      },
+      {
+        "index": 13,
+        "kind": "model",
+        "latency_ms": 2380,
+        "detail": {
+          "input_tokens": 23536,
+          "output_tokens": 129,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"joined organisation|Account Created|user_1|user_3|user_6|user_7|user_9\",\"limit\":50}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"dashboard\",\"newest_first\":true,\"kind\":\"request\",\"limit\":20}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 14,
+        "kind": "tool",
+        "latency_ms": 8,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"joined organisation|Account Created|user_1|user_3|user_6|user_7|user_9\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 6346,
+          "result_preview": "{\"total_matches\": 36, \"returned\": 36, \"entries\": [\"2026-11-24T08:00:46.236Z DEFAULT [00059] INFO 2026-11-24 08:00:46,236 milestone_utils 99 1399560 Found 2 achieved milestones: ['Account Created', 'First Report Viewed']\", \"2026-11-24T08:17:15.412Z DEFAULT [00059] INFO 2026-11-24 08:17:15,412 milesto",
+          "total_matches": 36
+        }
+      },
+      {
+        "index": 15,
+        "kind": "tool",
+        "latency_ms": 8,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"dashboard\",\"newest_first\":true,\"kind\":\"request\",\"limit\":20}",
+          "ok": true,
+          "result_chars": 2739,
+          "result_preview": "{\"total_matches\": 98, \"returned\": 20, \"entries\": [\"2026-12-01T09:57:36.380Z INFO [00061] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (562 ms)\", \"2026-12-01T09:47:55.032Z ERROR [00061] REQUEST GET https://app.example.com/jobs/dashboard/ -> 500 (60 ms)\", \"2026-12-01T09:41:45.613Z INFO [",
+          "total_matches": 98
+        }
+      },
+      {
+        "index": 16,
+        "kind": "model",
+        "latency_ms": 4866,
+        "detail": {
+          "input_tokens": 20441,
+          "output_tokens": 186,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":50,\"contains\":\"views 99\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":20,\"start\":\"2026-11-28T08:35:50Z\",\"end\":\"2026-11-28T08:36:10Z\"}"
+            },
+            {
+              "name": "get_queue_status",
+              "arguments": "{}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 17,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":50,\"contains\":\"views 99\"}",
+          "ok": true,
+          "result_chars": 7730,
+          "result_preview": "{\"total_matches\": 99, \"returned\": 50, \"entries\": [\"2026-11-24T08:00:23.425Z DEFAULT [00059] INFO 2026-11-24 08:00:23,427 views 99 1399560 Dashboard requested by user_2@example.com (role: HR)\", \"2026-11-24T08:01:53.867Z DEFAULT [00059] INFO 2026-11-24 08:01:53,869 views 99 1399560 Dashboard requested",
+          "total_matches": 99
+        }
+      },
+      {
+        "index": 18,
+        "kind": "tool",
+        "latency_ms": 3,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":20,\"start\":\"2026-11-28T08:35:50Z\",\"end\":\"2026-11-28T08:36:10Z\"}",
+          "ok": true,
+          "result_chars": 711,
+          "result_preview": "{\"total_matches\": 3, \"returned\": 3, \"entries\": [\"2026-11-28T08:35:53.812Z INFO [00060] REQUEST POST https://app.example.com/interviews/api/save-transcript/ -> 200 (81 ms)\", \"2026-11-28T08:36:02.000Z DEFAULT [00060] INFO 2026-11-28 08:36:02,000 views 99 1399560 Invitation accepted: user_17@example.co",
+          "total_matches": 3
+        }
+      },
+      {
+        "index": 19,
+        "kind": "tool",
+        "latency_ms": 2,
+        "detail": {
+          "name": "get_queue_status",
+          "arguments": "{}",
+          "ok": true,
+          "result_chars": 526,
+          "result_preview": "{\"as_of\": \"2026-12-01T10:00:00.000000Z\", \"broker\": {\"url\": \"redis://10.0.0.3:6379/0\", \"reachable\": true}, \"workers\": [{\"name\": \"celery@localhost\", \"responding\": true, \"last_heartbeat\": \"2026-12-01T09:59:56.000000Z\"}], \"queues\": [{\"name\": \"celery\", \"waiting\": 0, \"waiting_by_task\": {}}], \"tasks\": {\"jo",
+          "total_matches": null
+        }
+      },
+      {
+        "index": 20,
+        "kind": "model",
+        "latency_ms": 3722,
+        "detail": {
+          "input_tokens": 18658,
+          "output_tokens": 284,
+          "text": "",
+          "tool_calls": [
+            {
+              "name": "query_logs",
+              "arguments": "{\"limit\":10,\"end\":\"2026-11-28T08:41:12Z\",\"start\":\"2026-11-28T08:41:09Z\"}"
+            },
+            {
+              "name": "query_logs",
+              "arguments": "{\"contains\":\"500|Exception|Traceback|Error\",\"limit\":50}"
+            }
+          ]
+        }
+      },
+      {
+        "index": 21,
+        "kind": "tool",
+        "latency_ms": 1,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"limit\":10,\"end\":\"2026-11-28T08:41:12Z\",\"start\":\"2026-11-28T08:41:09Z\"}",
+          "ok": true,
+          "result_chars": 896,
+          "result_preview": "{\"total_matches\": 4, \"returned\": 4, \"entries\": [\"2026-11-28T08:41:10.000Z DEFAULT [00060] INFO 2026-11-28 08:41:10,000 views 99 1399560 Dashboard requested by user_17@example.com (role: HR)\", \"2026-11-28T08:41:10.030Z ERROR [00060] ERROR 2026-11-28 08:41:10,000 log 99 1399560 Internal Server Error: ",
+          "total_matches": 4
+        }
+      },
+      {
+        "index": 22,
+        "kind": "tool",
+        "latency_ms": 4,
+        "detail": {
+          "name": "query_logs",
+          "arguments": "{\"contains\":\"500|Exception|Traceback|Error\",\"limit\":50}",
+          "ok": true,
+          "result_chars": 2959,
+          "result_preview": "{\"total_matches\": 17, \"returned\": 17, \"entries\": [\"2026-11-28T08:07:19.513Z DEFAULT [00060] [2026-11-28 08:07:19,513: INFO/MainProcess] Task jobs.tasks.process_pending_emails[6b8d1983-416b-e858-5001-7eb44ede3258] received\", \"2026-11-28T08:07:19.526Z DEFAULT [00060] [2026-11-28 08:07:19,526: INFO/For",
+          "total_matches": 17
+        }
+      },
+      {
+        "index": 23,
+        "kind": "model",
+        "latency_ms": 19608,
+        "detail": {
+          "input_tokens": 17475,
+          "output_tokens": 3425,
+          "text": "## Summary\n`user_17@example.com` (role: `HR`, `organisation 1`) receives an HTTP 500 error on every request to `GET /jobs/dashboard/`. This has been broken since her very first dashboard request at `2026-11-28T08:41:10.000Z`, five minutes after she accepted her invitation at `2026-11-28T08:36:02.000Z`, and persists on the current revision (`hirefinch-app-00061`). Other team members can load the dashboard normally.\n\n## Root cause\n**Confidence: High**\n\nThe `dashboard` view (`/app/jobs/views.py`, l",
+          "tool_calls": []
+        }
+      }
+    ],
+    "stop_reason": "answered",
+    "report": "## Summary\n`user_17@example.com` (role: `HR`, `organisation 1`) receives an HTTP 500 error on every request to `GET /jobs/dashboard/`. This has been broken since her very first dashboard request at `2026-11-28T08:41:10.000Z`, five minutes after she accepted her invitation at `2026-11-28T08:36:02.000Z`, and persists on the current revision (`hirefinch-app-00061`). Other team members can load the dashboard normally.\n\n## Root cause\n**Confidence: High**\n\nThe `dashboard` view (`/app/jobs/views.py`, line 412) accesses `user.landing_page_preferences` without handling a missing one-to-one relation, raising `users.models.User.landing_page_preferences.RelatedObjectDoesNotExist: User has no landing_page_preferences.`\n\n`user_17@example.com` joined `organisation 1` via the invitation acceptance flow (`2026-11-28T08:36:02.000Z`), which did not create a `landing_page_preferences` record for her user account. Because her account has never had a `landing_page_preferences` row, there was no prior working state for her on `/jobs/dashboard/`—all five of her dashboard requests (`2026-11-28` and `2026-12-01`) failed identically.\n\n## Evidence\n- **Account creation / invitation acceptance:**\n  - `2026-11-28T08:36:02.000Z DEFAULT [00060] INFO 2026-11-28 08:36:02,000 views 99 1399560 Invitation accepted: user_17@example.com joined organisation 1 (role: HR)`\n- **First failure (5 minutes after joining, on revision `00060`):**\n  - `2026-11-28T08:41:10.000Z DEFAULT [00060] INFO 2026-11-28 08:41:10,000 views 99 1399560 Dashboard requested by user_17@example.com (role: HR)`\n  - `2026-11-28T08:41:10.030Z ERROR [00060] ERROR 2026-11-28 08:41:10,000 log 99 1399560 Internal Server Error: /jobs/dashboard/`\n  - `2026-11-28T08:41:10.031Z ERROR [00060] Traceback … File \"/app/jobs/views.py\", line 412, in dashboard … users.models.User.landing_page_preferences.RelatedObjectDoesNotExist: User has no landing_page_preferences.`\n  - `2026-11-28T08:41:10.032Z ERROR [00060] REQUEST GET https://app.example.com/jobs/dashboard/ -> 500 (60 ms)`\n- **Continued failures on `2026-11-28` (`00060`) and `2026-12-01` (`00061`):**\n  - `2026-11-28T09:05:52.031Z ERROR [00060] Traceback … File \"/app/jobs/views.py\", line 412, in dashboard … users.models.User.landing_page_preferences.RelatedObjectDoesNotExist: User has no landing_page_preferences.`\n  - `2026-12-01T09:02:31.031Z ERROR [00061] Traceback … File \"/app/jobs/views.py\", line 412, in dashboard … users.models.User.landing_page_preferences.RelatedObjectDoesNotExist: User has no landing_page_preferences.`\n  - `2026-12-01T09:14:08.031Z ERROR [00061] Traceback … File \"/app/jobs/views.py\", line 412, in dashboard … users.models.User.landing_page_preferences.RelatedObjectDoesNotExist: User has no landing_page_preferences.`\n  - `2026-12-01T09:47:55.032Z ERROR [00061] REQUEST GET https://app.example.com/jobs/dashboard/ -> 500 (60 ms)`\n- **Other users succeed on `/jobs/dashboard/`:**\n  - `2026-11-24T08:00:23.425Z DEFAULT [00059] INFO 2026-11-24 08:00:23,427 views 99 1399560 Dashboard requested by user_2@example.com (role: HR)`\n  - `2026-12-01T09:57:36.380Z INFO [00061] REQUEST GET https://app.example.com/jobs/dashboard/ -> 200 (562 ms)`\n  - Across all covered log windows (`2026-11-24T08:00–08:59Z`, `2026-11-28T08:00–09:29Z`, `2026-12-01T08:30–09:59Z`), the only `ERROR` / `500` entries (15 lines = 5 requests × 3 log lines) are `user_17@example.com`'s requests to `/jobs/dashboard/`.\n\n## Ruled out\n- **Regression from the `2026-11-30` deploy (`hirefinch-app-00061`, commit `7d2e5b9`):** Ruled out because the exact same error occurred on `2026-11-28` under revision `[00060]` (`2026-11-28T08:41:10Z` and `09:05:52Z`), before the `2026-11-30T16:05:00Z` deploy.\n- **Service, database, or Celery/Redis outage:** Ruled out. `get_service_status` shows `hirefinch-app-00061` running normally with no `recent_platform_events`, `get_queue_status` shows Redis reachable and `celery@localhost` responding with 0 queued tasks, and other users (`user_2`, `user_4`, `user_5`, `user_8`) load `/jobs/dashboard/` with HTTP `200`.\n\n## Impact\n- **Affected user:** `user_17@example.com` (role `HR`, `organisation 1`) is completely blocked from opening `/jobs/dashboard/` (5/5 attempts failed with HTTP 500). Any other users created through the same invitation acceptance path without a `landing_page_preferences` row would experience the same failure.\n- **Unaffected users:** Existing team members (`user_2@example.com`, `user_4@example.com`, `user_5@example.com`, `user_8@example.com`) continue to use `/jobs/dashboard/` normally.\n\n## Suggested fix\n1. **Immediate data fix (requires human/DBA approval):** Create the missing `landing_page_preferences` record for `user_17@example.com` in Cloud SQL PostgreSQL, and query for any other users missing a `landing_page_preferences` row to backfill them.\n2. **Code fix (via PR and deploy to `production`):**\n   - Update `/app/jobs/views.py` around line 412 (`dashboard`) to use `get_or_create` (or safely handle `RelatedObjectDoesNotExist`) when reading `user.landing_page_preferences`.\n   - Ensure the invitation acceptance flow (and/or a `User` `post_save` signal) initializes `landing_page_preferences` when creating invited users.",
+    "input_tokens": 100239,
+    "output_tokens": 5118,
+    "request_chars": 370741,
+    "empty_replies": 0,
+    "tool_glitches": 0,
+    "total_ms": 40742,
+    "loop": "pydantic"
+  }
+}
