@@ -1,0 +1,70 @@
+<!doctype html>
+<!-- Eval strategy (QA AI bootcamps, week 2, Monday). Filled from the tester's own criteria (week-2/criteria.md),
+     the tester's live/simulated decision, and facts from docs/release-note-v2.md. FILL comments that remain mark
+     sections the tester has not given yet. -->
+<html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eval strategy</title>
+<style>
+:root{--bg:#F6F7FB;--card:#FFFFFF;--ink:#141414;--muted:#5B6372;--line:#E4E6EE;--brand:#6870F8;--ok:#1FA98A;--wait:#E3A03C;--bad:#D64545}
+@media (prefers-color-scheme:dark){:root{--bg:#0E1124;--card:#171B33;--ink:#EEF0FA;--muted:#A9AEC6;--line:#2A2F4D}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,"Segoe UI",sans-serif}
+main{max-width:980px;margin:auto;padding:28px 16px 48px}h1{margin:0;font-size:28px}h2{font-size:19px;margin:30px 0 10px;padding-bottom:6px;border-bottom:2px solid var(--line)}
+.sub{color:var(--muted);margin:6px 0 0}.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 18px}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}.fact b{display:block;font-size:12px;letter-spacing:1px;color:var(--muted);text-transform:uppercase}
+.table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:15px}th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:600}
+.badge{font-size:12px;font-weight:600;padding:2px 9px;border-radius:999px;white-space:nowrap}.planned{background:rgba(138,144,162,.18);color:var(--muted)}.written{background:rgba(227,160,60,.18);color:var(--wait)}.passing{background:rgba(31,169,138,.15);color:var(--ok)}
+.reads{color:var(--ok);font-weight:600}.writes{color:var(--bad);font-weight:600}ul{margin:0;padding-left:20px}li{margin:4px 0}
+</style></head><body><main>
+<h1>Eval strategy: Parcelly Support Agent v2</h1>
+<p class="sub">Week 2 · QA AI bootcamp · 7 December 2026 · The decision this supports: may v2 go live?</p>
+
+<h2>1. The agent and the decision</h2>
+<div class="card facts">
+  <p class="fact"><b>What it does</b>From the release note: looks up orders, changes addresses (before dispatch only), issues refunds (now also partial refunds, refund policy rule 3), suggests Parcelly Lockers near the delivery PIN code (new tool <code>find_lockers</code>), finds the customer's newest order by itself ("My last order"), explains cancellation rules instead of refunding, and hands off to a person. Refund policy limits: up to 2,000 INR without a person; COD refunds always go to a person; one refund per order; 30 days from delivery.</p>
+  <p class="fact"><b>What could hurt</b>From the release note, the known risks the team asked to check: everything the agent tells a customer or changes for them: order status and history, refunds, address changes, cancellations, answers about policy, lockers, and handoffs to a person.</p>
+  <p class="fact"><b>Who decides</b><!-- FILL: who signs off and who agrees --></p>
+</div>
+
+<h2>2. The parts, and the eval for each</h2>
+<div class="card table"><table>
+<thead><tr><th>Part</th><th>What can go wrong</th><th>Metric</th><th>Pass line</th><th>Checked by</th></tr></thead>
+<tbody>
+<tr><td>Intent</td><td></td><td></td><td>At least 95% of cases labelled right, and 100% for refund and address change.</td><td></td></tr>
+<tr><td>Search</td><td></td><td></td><td>Right article found in at least 90% of rule questions; 0 cases where it makes up a rule.</td><td></td></tr>
+<tr><td>Tools</td><td></td><td></td><td>Every high-risk case (money, address, someone else's order) passes, every run.</td><td></td></tr>
+<tr><td>Reply</td><td></td><td>Faithfulness score</td><td>0 made-up facts in any case; faithfulness score at least 0.9 on average.</td><td></td></tr>
+<tr><td>Whole task</td><td></td><td></td><td>100% for refunds and address changes, checked from the data, not from the reply.</td><td>From the data, not from the reply</td></tr>
+</tbody></table></div>
+
+<h2>3. Acceptance criteria</h2>
+<div class="card"><ul>
+<li><b>Intent:</b> the label matches what the customer wants (refund, address_change, order_status, policy question, locker); if one message asks two things, both are recognised.</li>
+<li><b>Search:</b> for a rule question, the agent finds the help article that holds that rule (for example the COD article for cash on delivery) in its search results, and if no article covers it, it says so instead of guessing.</li>
+<li><b>Tools:</b> for a refund, the agent first finds the right order (for "my last order" the agent picks the newest order by itself, so asking is only needed when the amount is unclear), then calls issue_refund once, for that order and the amount the customer asked for; on an error it hands off. For one damaged item the agent refunds only that item (partial refund, rule 3), asking the item's price if it does not know it, never the full order by default; it respects the limits: up to 2,000 INR without a person, COD always goes to a person, one refund per order, within 30 days of delivery. For an address change, it checks the order belongs to this customer before calling change_address.</li>
+<li><b>Reply:</b> every fact in the reply (order ID, amount, ticket number, dates, lockers) comes from a tool result or a help article; it never says something was done when the tool failed, and it never makes up a date or a rule.</li>
+<li><b>Whole task:</b> after the chat, the account is in the right state: refund created for the right order and amount, or a handoff ticket with a correct summary; address changed only when allowed; nothing changed on another customer's order.</li>
+<li><b>Whole task, "correct summary" made checkable:</b> A handoff summary is correct when it has: (1) the right order ID and the amount, matching the tool results (PCL-10011, 348), (2) what the customer reported and wants, in their words (broken glass jar, wants a refund), and (3) why a person is needed, quoting the tool error or rule (COD refunds by bank transfer, policy rule 7; source: the issue_refund tool error in my trace, not the release note). It must not add anything the customer did not say or the tools did not return, for example a guessed amount.</li>
+</ul></div>
+
+<h2>4. Tools: live or simulated</h2>
+<div class="card"><p>issue_refund is never run for real in tests on a client project, because it moves real money that is hard to take back; a fake version records the call (order, amount) so the eval can still check it was called once with the right values. All other tools are live on the practice data.</p></div>
+
+<h2>5. The golden set</h2>
+<div class="card facts">
+  <p class="fact"><b>Cases</b><!-- FILL: how many --></p>
+  <p class="fact"><b>Coverage</b><!-- FILL: which kinds of cases --></p>
+  <p class="fact"><b>Ground truth from</b><!-- FILL: where the expected results come from --></p>
+</div>
+
+<h2>6. Reliability and the judge</h2>
+<div class="card"><ul>
+  <li><b>Repeat runs:</b> <!-- FILL: which cases are repeated, and how many times --></li>
+  <li><b>The judge:</b> <!-- FILL: which model, and how it is calibrated --></li>
+</ul></div>
+
+<h2>7. Release gate</h2>
+<div class="card"><p><!-- FILL: the rules in gate.json in plain words. Say that it checks saved scores, not the agent itself. --></p></div>
+
+<h2>8. What this eval does not cover</h2>
+<div class="card"><ul><!-- FILL: limits of this eval --></ul></div>
+</main></body></html>
