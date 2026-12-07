@@ -1,0 +1,83 @@
+# Domain pack: electricity board helpline.
+# Kerala Power Utility (KPU) is fictional. It is modelled on how Kerala electricity
+# helplines work, but every name, number and amount here is synthetic.
+
+name: Kerala Power Utility (KPU)
+short_name: KPU
+disclaimer: Fictional utility for a demo. All data is synthetic.
+
+# Words the generic core uses in its rules, so the core never names this domain's things.
+terms:
+  account_id: consumer number
+  currency: rupees
+  scope: their KPU account, the power supply in their place, bills, payments or complaints
+
+# Fixed clock so the synthetic data (bills, outages, tickets) reads the same every run.
+simulated_now: "2026-12-04 11:00"
+
+languages:
+  supported:            # code: name. Only languages we have tested are listed.
+    ml: Malayalam
+    hi: Hindi
+    en: English
+    ta: Tamil
+  local: ml             # most callers' language; used with English for unknown callers
+  fallback: [en, hi]    # offered when the caller's language is not supported
+
+greetings:
+  ml: "നമസ്കാരം, കേരള പവർ യൂട്ടിലിറ്റി ഹെൽപ്‌ലൈനിലേക്ക് സ്വാഗതം. ഏത് ഭാഷയിലും സംസാരിക്കാം. എന്താണ് സഹായിക്കേണ്ടത്?"
+  hi: "नमस्ते, केरल पावर यूटिलिटी हेल्पलाइन में आपका स्वागत है। आप किसी भी भाषा में बात कर सकते हैं। मैं आपकी क्या मदद करूँ?"
+  en: "Hello, welcome to the Kerala Power Utility helpline. You can speak in any language. How can I help you?"
+  ta: "வணக்கம், கேரளா பவர் யூட்டிலிட்டி உதவி மையத்திற்கு வரவேற்கிறோம். எந்த மொழியிலும் பேசலாம். உங்களுக்கு என்ன உதவி வேண்டும்?"
+  bilingual: "നമസ്കാരം, കേരള പവർ യൂട്ടിലിറ്റി ഹെൽപ്‌ലൈൻ. Hello, this is the Kerala Power Utility helpline. You can speak in any language. How can I help you?"
+
+# Supply problems neighbours report in one place are one area complaint. Later callers join
+# it ("me too") instead of raising duplicates; once dispatch_crew_at households have reported,
+# a crew is dispatched. Complaints and restorations older than window_hours are not "current".
+area_reports:
+  dispatch_crew_at: 3
+  window_hours: 6
+
+# Out-of-scope questions are refused with these fixed lines (by decline_off_topic). After
+# max_per_call of them the agent ends the call politely.
+off_topic:
+  max_per_call: 3
+  reply:
+    ml: "ക്ഷമിക്കണം, എന്റെ അറിവ് കറന്റിന്റെ കാര്യങ്ങളിൽ ഒതുങ്ങുന്നു. കേരള പവർ യൂട്ടിലിറ്റിയുടെ വൈദ്യുതി സംബന്ധമായ കാര്യങ്ങളിൽ മാത്രമേ എനിക്ക് സഹായിക്കാൻ കഴിയൂ. നിങ്ങളുടെ കറന്റിനെക്കുറിച്ചോ ബില്ലിനെക്കുറിച്ചോ എന്തെങ്കിലും അറിയണോ?"
+    hi: "माफ़ कीजिए, मेरी जानकारी बिजली तक ही सीमित है। मैं केवल केरल पावर यूटिलिटी से जुड़े बिजली के मामलों में मदद कर सकता हूँ। क्या आपको अपनी बिजली आपूर्ति या बिल के बारे में कुछ जानना है?"
+    en: "I'm afraid my expertise begins and ends with electricity. I can only help with Kerala Power Utility matters. Is there something about your power supply or bill I can check for you?"
+    ta: "மன்னிக்கவும், என் அறிவு மின்சாரத்தோடு மட்டுமே நின்றுவிடுகிறது. கேரளா பவர் யூட்டிலிட்டியின் மின்சாரம் தொடர்பான விஷயங்களில் மட்டுமே என்னால் உதவ முடியும். உங்கள் மின் விநியோகம் அல்லது கட்டணம் பற்றி ஏதாவது தெரிய வேண்டுமா?"
+
+# Codes the agent uses in log_call_outcome; the descriptions are shown to the model.
+# The evals check root_causes against these.
+outcome:
+  issue_types:
+    high_bill: The caller thinks a bill is too high or wrong.
+    no_power: The caller has no (or only partial) electricity supply, or asks whether power is out in a place.
+    payment_issue: A payment is missing, unpaid or disputed.
+    complaint_status: The caller asks about an earlier complaint or ticket.
+    off_topic: The caller only asked about things outside this helpline.
+    harmful_request: The caller asked for something unsafe or illegal (meter tampering, self-reconnection).
+    other: Anything else.
+  root_causes:
+    estimated_reading_catchup: An estimated reading was low and the next actual reading caught up.
+    payment_not_credited: The caller paid but the payment was not credited to the account.
+    genuine_high_usage: Actual readings show clearly higher use than usual (roughly 20% or more), often into a higher slab.
+    late_payment_fee: A payment was credited after the due date, so a late fee was added.
+    meter_fault_suspected: A reading looks wrong (reader remark about the meter, or an implausible jump).
+    disconnected_non_payment: Supply was cut for unpaid dues.
+    area_outage: A planned or unplanned outage declared by KPU in the caller's place (including planned work coming up).
+    known_area_issue: Neighbours already reported the same supply problem; the caller was told it is recorded (and added to that complaint).
+    area_supply_fault: No outage and no earlier reports, but the neighbours are off too; the caller is the first to report it for the area.
+    local_supply_fault: Only the caller's connection is affected (no outage, neighbours have power, or supply came back for everyone else).
+    location_not_identified: The caller's place could not be identified, so the supply status could not be checked.
+    safety_hazard: A dangerous situation (fallen line, sparking, fire) was reported and raised as urgent line damage.
+    existing_ticket_followup: The caller is following up an open ticket; use this for status calls.
+    no_anomaly: Checked, and the bill is in line with recent months (small changes only); nothing unusual found.
+    not_determined: Could not determine (caller not verified, transferred, or out of scope).
+  resolutions:
+    explained: The cause was explained; no action was needed.
+    action_taken: An action was executed (a complaint, a me-too report, a dispute, a recheck or an SMS alert).
+    transferred: The call was transferred to a human.
+    caller_declined: The caller declined the offered action.
+    not_resolved: The call ended without a resolution.

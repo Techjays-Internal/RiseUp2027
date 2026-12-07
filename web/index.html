@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice desk: browser call</title>
+<style>
+  :root { --ink:#1c2430; --muted:#5f6b7a; --line:#dde3ea; --bg:#f6f8fa; --accent:#0b6e4f; --warn:#a15c00; --bad:#b3261e; }
+  * { box-sizing: border-box; }
+  body { margin:0; font: 15px/1.45 system-ui, "Noto Sans", "Noto Sans Malayalam", "Noto Sans Devanagari", "Noto Sans Tamil", sans-serif; color:var(--ink); background:var(--bg); }
+  header { padding:14px 20px; border-bottom:1px solid var(--line); background:#fff; display:flex; gap:12px; align-items:baseline; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  header .note { color:var(--muted); font-size:13px; }
+  main { display:grid; grid-template-columns: 320px 1fr 1fr; gap:16px; padding:16px 20px; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+  section { background:#fff; border:1px solid var(--line); border-radius:10px; padding:14px; min-height:200px; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 10px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:8px 0 4px; }
+  select, input { width:100%; padding:8px; border:1px solid var(--line); border-radius:6px; font:inherit; }
+  button { font:inherit; border:1px solid var(--line); background:#fff; border-radius:8px; padding:10px; cursor:pointer; }
+  button:disabled { opacity:.45; cursor:default; }
+  .call { width:100%; margin-top:12px; background:var(--accent); color:#fff; border-color:var(--accent); font-weight:600; }
+  .call.end { background:var(--bad); border-color:var(--bad); }
+  .clear { width:100%; margin-top:8px; color:var(--muted); }
+  .keypad { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:14px; }
+  .keypad button { font-size:20px; padding:12px 0; }
+  .status { margin-top:10px; font-size:13px; color:var(--muted); min-height:1.4em; }
+  .log { height:62vh; overflow:auto; display:flex; flex-direction:column; gap:8px; }
+  .turn { padding:8px 10px; border-radius:8px; max-width:92%; white-space:pre-wrap; }
+  .turn.caller { background:#eef3ff; align-self:flex-end; }
+  .turn.agent { background:#eef8f2; align-self:flex-start; }
+  .turn.system { background:#fff6e5; align-self:center; font-size:13px; }
+  .meta { font-size:11.5px; color:var(--muted); margin-top:3px; }
+  .ev { font: 12.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; border-left:3px solid var(--line); padding:4px 8px; white-space:pre-wrap; word-break:break-word; }
+  .ev.tool_call { border-color:var(--accent); }
+  .ev.guard { border-color:var(--bad); background:#fff1f0; }
+  .ev.model_turn { border-color:#7a8ca3; }
+  .ev.keypad { border-color:var(--warn); }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Voice desk</h1>
+  <span class="note" id="disclaimer"></span>
+</header>
+<main>
+  <section>
+    <h2>Phone</h2>
+    <label for="caller">Calling from (caller ID)</label>
+    <select id="caller"></select>
+    <label for="custom">or type a number</label>
+    <input id="custom" placeholder="e.g. 9000012345" inputmode="tel">
+    <button class="call" id="callBtn">Call</button>
+    <button class="clear" id="clearBtn" title="Hang up if needed and clear the conversation and trace">Reset screen</button>
+    <div class="keypad" id="keypad"></div>
+    <div class="status" id="status">Not connected.</div>
+    <audio id="remote" autoplay></audio>
+  </section>
+  <section>
+    <h2>Conversation</h2>
+    <div class="log" id="conversation"></div>
+  </section>
+  <section>
+    <h2>Live trace</h2>
+    <div class="log" id="trace"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let pc = null, dc = null, pinger = null, mic = null;
+
+async function loadCallers() {
+  const r = await fetch("/api/callers"); const data = await r.json();
+  $("title").textContent = data.domain + " helpline";
+  $("disclaimer").textContent = data.disclaimer || "";
+  const sel = $("caller");
+  sel.innerHTML = '<option value="">Unknown / withheld number</option>';
+  for (const c of data.callers) {
+    const o = document.createElement("option");
+    o.value = c.phone; o.textContent = `${c.phone} · ${c.names} · ${c.places} · ${c.preferred_language}`;
+    sel.appendChild(o);
+  }
+}
+
+function buildKeypad() {
+  for (const k of ["1","2","3","4","5","6","7","8","9","*","0","#"]) {
+    const b = document.createElement("button"); b.textContent = k; b.disabled = true;
+    b.onclick = () => { if (dc && dc.readyState === "open") dc.send(JSON.stringify({type:"keypad", digit:k})); };
+    $("keypad").appendChild(b);
+  }
+}
+const setKeypad = (on) => document.querySelectorAll("#keypad button").forEach(b => b.disabled = !on);
+
+function add(container, cls, text, meta) {
+  const d = document.createElement("div"); d.className = cls; d.textContent = text;
+  if (meta) { const m = document.createElement("div"); m.className = "meta"; m.textContent = meta; d.appendChild(m); }
+  $(container).appendChild(d); $(container).scrollTop = $(container).scrollHeight;
+}
+
+let liveAgent = null;   // the agent bubble being filled while the agent speaks
+
+function onTrace(ev) {
+  const t = (ev.t_ms/1000).toFixed(1) + "s";
+  if (ev.type === "agent_text") {          // words as they are spoken; finalised by model_turn
+    if (!liveAgent) {
+      liveAgent = document.createElement("div"); liveAgent.className = "turn agent";
+      liveAgent.appendChild(document.createTextNode(""));
+      const m = document.createElement("div"); m.className = "meta"; m.textContent = "agent · speaking…";
+      liveAgent.appendChild(m); $("conversation").appendChild(liveAgent);
+    }
+    liveAgent.firstChild.nodeValue += ev.text;
+    $("conversation").scrollTop = $("conversation").scrollHeight;
+    return;
+  }
+  let finalised = false;
+  if (ev.type === "model_turn" && liveAgent) {   // replace the live bubble with the final turn
+    finalised = true;
+    liveAgent.firstChild.nodeValue = ev.text;
+    liveAgent.lastChild.textContent = `agent · first output ${ev.first_output_ms ?? "?"} ms · ${ev.tokens_in}/${ev.tokens_out} tokens · ${t}`;
+    liveAgent = null;
+  }
+  if (ev.type === "caller_turn") add("conversation", "turn caller", ev.text,
+      `caller · ${ev.source === "speech" ? "speech (transcript, approximate)" : ev.source} · ${t}`);
+  if (ev.type === "model_turn" && !finalised) add("conversation", "turn agent", ev.text,
+      `agent · first output ${ev.first_output_ms ?? "?"} ms · ${ev.tokens_in}/${ev.tokens_out} tokens · ${t}`);
+  if (ev.type === "greeting") add("conversation", "turn agent", ev.text, `greeting (recorded prompt) · ${t}`);
+  if (ev.type === "keypad") add("conversation", "turn system", `Keypad: ${ev.digits}`, t);
+  if (ev.type === "confirmation") add("conversation", "turn system", `Confirmation: ${ev.decision} (${ev.via}) for ${ev.tool}`, t);
+  let body;
+  if (ev.type === "tool_call") body = `${ev.name} [${ev.status}] ${ev.ms}ms\nargs ${JSON.stringify(ev.args)}\n→ ${JSON.stringify(ev.result)}`;
+  else if (ev.type === "guard") body = `GUARD ${ev.reason} ${ev.tool || ""} ${ev.detail || ""}`;
+  else if (ev.type === "model_turn") body = `model turn: first output ${ev.first_output_ms} ms, total ${ev.total_ms} ms, tokens ${ev.tokens_in} in / ${ev.tokens_out} out, script ${ev.script}`;
+  else if (ev.type === "call_start") body = `call start · ${ev.provider}:${ev.model} · caller ${ev.caller_number || "unknown"} ${JSON.stringify(ev.caller_profile)}`;
+  else if (ev.type === "call_end") body = `call end · ${JSON.stringify(ev.disposition)}`;
+  else if (ev.type === "keypad") body = `keypad ${ev.digits}${ev.pending ? " (confirms " + ev.pending + ")" : ""}`;
+  if (body) add("trace", "ev " + ev.type, `${t}  ${body}`);
+}
+
+async function startCall() {
+  liveAgent = null;
+  $("conversation").innerHTML = ""; $("trace").innerHTML = "";
+  $("status").textContent = "Starting microphone…";
+  mic = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation:true, noiseSuppression:true, autoGainControl:true}});
+  pc = new RTCPeerConnection();
+  pc.addTransceiver(mic.getAudioTracks()[0], {direction: "sendrecv"});   // audio must be the first transceiver
+  pc.ontrack = (e) => { $("remote").srcObject = e.streams[0] || new MediaStream([e.track]); };
+  dc = pc.createDataChannel("app");
+  dc.onopen = () => { pinger = setInterval(() => dc.readyState === "open" && dc.send("ping"), 1000); setKeypad(true); };
+  dc.onmessage = (m) => { try { const msg = JSON.parse(m.data); if (msg.type === "trace") onTrace(msg.event); } catch {} };
+  pc.onconnectionstatechange = () => {
+    $("status").textContent = "Connection: " + pc.connectionState;
+    if (["failed","closed","disconnected"].includes(pc.connectionState)) endCall(false);
+  };
+  await pc.setLocalDescription(await pc.createOffer());
+  await new Promise((res) => {                                        // send the offer with all ICE candidates
+    if (pc.iceGatheringState === "complete") return res();
+    pc.addEventListener("icegatheringstatechange", () => pc.iceGatheringState === "complete" && res());
+    setTimeout(res, 2000);
+  });
+  const caller = $("custom").value.trim() || $("caller").value;
+  $("status").textContent = "Calling…";
+  const r = await fetch("/api/offer", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({sdp: pc.localDescription.sdp, type: pc.localDescription.type, request_data: {caller_number: caller}})});
+  await pc.setRemoteDescription(await r.json());
+  $("callBtn").textContent = "Hang up"; $("callBtn").classList.add("end");
+}
+
+function endCall(userAction = true) {
+  clearInterval(pinger); pinger = null; setKeypad(false);
+  if (dc) try { dc.close(); } catch {}
+  if (pc) try { pc.close(); } catch {}
+  if (mic) mic.getTracks().forEach(t => t.stop());
+  pc = dc = mic = null;
+  $("callBtn").textContent = "Call"; $("callBtn").classList.remove("end");
+  if (userAction) $("status").textContent = "Call ended.";
+}
+
+$("clearBtn").onclick = () => {
+  if (pc) endCall(false);
+  liveAgent = null;
+  $("conversation").innerHTML = ""; $("trace").innerHTML = "";
+  $("custom").value = ""; $("caller").selectedIndex = 0;
+  $("status").textContent = "Ready. Each call starts from fresh demo data.";
+};
+$("callBtn").onclick = () => pc ? endCall() : startCall().catch(e => { $("status").textContent = "Error: " + e.message; endCall(false); });
+buildKeypad(); loadCallers();
+</script>
+</body>
+</html>
