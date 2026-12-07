@@ -1,0 +1,682 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Change Request Agent · Demo Studio</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+/* Layout: top bar · numbered slide rail · stage. Dark first (matches a projector), light on toggle. */
+:root{
+  --bg:#0d1214; --panel:#141b1e; --panel2:#1a2327; --line:#263236; --fg:#e6eeec; --muted:#8fa19d; --dim:#5f716d;
+  --accent:#3fbf9b; --accent-soft:#16332c; --model:#8b7cf6; --model-soft:#241f45; --tool:#3fbf9b;
+  --warn:#f2a93b; --warn-soft:#3a2a10; --bad:#ef6b6b; --bad-soft:#3a1717; --ok:#4fd18b; --ok-soft:#123323;
+  --display:"Space Grotesk",system-ui,sans-serif; --body:"Inter",system-ui,sans-serif; --mono:"IBM Plex Mono",ui-monospace,Menlo,monospace;
+  color-scheme:dark;
+}
+:root[data-theme="light"]{
+  --bg:#f4f6f5; --panel:#ffffff; --panel2:#f0f3f2; --line:#dbe2e0; --fg:#14201d; --muted:#56655f; --dim:#8a9893;
+  --accent:#1f8a6c; --accent-soft:#dff2ec; --model:#5b4bd6; --model-soft:#e9e6fb; --tool:#1f8a6c;
+  --warn:#a56208; --warn-soft:#fbefdc; --bad:#c43c3c; --bad-soft:#fbe3e3; --ok:#1f8a4c; --ok-soft:#dff4e7;
+  color-scheme:light;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font:15px/1.55 var(--body);display:grid;grid-template-rows:auto 1fr auto;overflow:hidden}
+button{font:inherit;color:inherit}
+h1,h2,h3{font-family:var(--display);margin:0;line-height:1.15;text-wrap:balance}
+p{margin:0}
+code,.mono{font-family:var(--mono);font-size:.88em}
+/* top bar */
+.top{display:flex;align-items:center;gap:1rem;padding:.8rem 1.25rem;border-bottom:1px solid var(--line);background:var(--panel)}
+.brand{display:flex;flex-direction:column}
+.brand b{font:600 1.05rem var(--display)}
+.brand span{color:var(--muted);font-size:.82rem}
+.top .sp{flex:1}
+.pill{display:inline-flex;align-items:center;gap:.45rem;border:1px solid var(--line);border-radius:999px;padding:.3rem .75rem;font-size:.8rem;color:var(--muted);background:var(--panel2);white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--dim)}
+.dot.up{background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)} .dot.down{background:var(--bad)}
+.iconbtn{border:1px solid var(--line);background:var(--panel2);border-radius:999px;width:34px;height:34px;cursor:pointer}
+/* main */
+.main{display:grid;grid-template-columns:230px 1fr;min-height:0}
+.rail{border-right:1px solid var(--line);padding:1rem .75rem;overflow:auto;display:flex;flex-direction:column;gap:.2rem;background:var(--panel)}
+.rail button{display:flex;gap:.7rem;align-items:baseline;text-align:left;border:0;background:transparent;padding:.55rem .7rem;border-radius:8px;cursor:pointer;color:var(--muted)}
+.rail button .n{font:600 .75rem var(--mono);color:var(--dim);min-width:1.4rem}
+.rail button:hover{background:var(--panel2);color:var(--fg)}
+.rail button.on{background:var(--accent-soft);color:var(--fg)}
+.rail button.on .n{color:var(--accent)}
+.rail .live{margin-left:auto;font:600 .65rem var(--mono);color:var(--accent);letter-spacing:.06em}
+.stage{overflow:auto;padding:2rem 2.25rem 3rem;min-width:0}
+.slide{display:none;max-width:1280px;margin:0 auto;flex-direction:column;gap:1.4rem}
+.slide.on{display:flex;animation:in .25s ease}
+@keyframes in{from{opacity:.4;transform:translateY(6px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.slide.on{animation:none}}
+.eyebrow{font:600 .72rem var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--accent)}
+.slide h2{font-size:2rem}
+.lede{color:var(--muted);font-size:1.05rem;max-width:70ch}
+/* footer */
+.foot{display:flex;align-items:center;gap:.75rem;padding:.6rem 1.25rem;border-top:1px solid var(--line);background:var(--panel);color:var(--muted);font-size:.82rem}
+.foot .sp{flex:1}
+#copyInfo{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40ch;direction:rtl;text-align:left}
+.btn{border:1px solid var(--line);background:var(--panel2);border-radius:8px;padding:.5rem .95rem;cursor:pointer;font-weight:500;display:inline-flex;align-items:center;gap:.5rem;white-space:nowrap}
+.btn:hover{border-color:var(--accent)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#04140f;font-weight:600}
+.btn.ok{background:var(--ok);border-color:var(--ok);color:#04140f;font-weight:600}
+.btn.bad{background:transparent;border-color:var(--bad);color:var(--bad);font-weight:600}
+.btn.small{padding:.3rem .65rem;font-size:.82rem}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* building blocks */
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1.1rem 1.2rem;display:flex;flex-direction:column;gap:.75rem;min-width:0}
+.card h3{font-size:1rem}
+.label{font:600 .7rem var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.row{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
+.grid2{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:1.2rem}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}
+.grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1rem}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1rem 1.1rem}
+.stat b{display:block;font:600 2rem var(--display);font-variant-numeric:tabular-nums}
+.stat span{color:var(--muted);font-size:.85rem}
+pre.box{margin:0;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:.9rem 1rem;font:.84rem/1.6 var(--mono);white-space:pre-wrap;word-break:break-word;max-height:340px;overflow:auto}
+.chip{display:inline-flex;align-items:center;gap:.3rem;border-radius:6px;padding:.08rem .5rem;font:600 .74rem var(--mono);white-space:nowrap}
+.chip.ok{background:var(--ok-soft);color:var(--ok)} .chip.warn{background:var(--warn-soft);color:var(--warn)}
+.chip.bad{background:var(--bad-soft);color:var(--bad)} .chip.acc{background:var(--accent-soft);color:var(--accent)}
+.chip.mod{background:var(--model-soft);color:var(--model)} .chip.dim{background:var(--panel2);color:var(--muted)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.seg button{border:0;background:transparent;padding:.4rem .8rem;cursor:pointer;color:var(--muted);font-size:.85rem}
+.seg button.on{background:var(--accent-soft);color:var(--fg);font-weight:600}
+select,input[type=text]{background:var(--panel2);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:.5rem .7rem;font:inherit;min-width:0}
+input[type=text]{flex:1}
+table{border-collapse:collapse;width:100%;font-size:.86rem}
+.tbl{overflow-x:auto;border:1px solid var(--line);border-radius:10px}
+th,td{text-align:left;padding:.55rem .7rem;border-bottom:1px solid var(--line);vertical-align:top}
+th{font:600 .68rem var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--muted);background:var(--panel2);position:sticky;top:0}
+tr:last-child td{border-bottom:0}
+tr.new td{background:var(--accent-soft)}
+tr.click{cursor:pointer} tr.click:hover td{background:var(--panel2)}
+.arrow{color:var(--dim);margin:0 .3rem}
+.old{color:var(--muted);text-decoration:line-through;text-decoration-color:var(--dim)}
+/* trace */
+.trace{display:flex;flex-direction:column;gap:2px}
+.trow{display:grid;grid-template-columns:minmax(150px,210px) 1fr 64px;gap:.7rem;align-items:center;padding:.22rem .4rem;border-radius:6px;cursor:pointer;font-size:.84rem}
+.trow:hover{background:var(--panel2)}
+.trow .nm{font-family:var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trow.model .nm{font-weight:600} .trow.tool .nm{color:var(--muted);padding-left:1rem}
+.trow.err .nm{color:var(--bad)}
+.track{position:relative;height:12px;background:var(--panel2);border-radius:4px}
+.bar{position:absolute;top:0;bottom:0;border-radius:4px;min-width:3px}
+.model .bar{background:var(--model)} .tool .bar{background:var(--tool)} .err .bar{background:var(--bad)}
+.trow .ms{text-align:right;font:.78rem var(--mono);color:var(--muted);font-variant-numeric:tabular-nums}
+.tdetail{margin:.1rem 0 .5rem 1rem}
+.tsum{display:flex;gap:1rem;flex-wrap:wrap;color:var(--muted);font-size:.82rem}
+.tsum b{color:var(--fg);font-variant-numeric:tabular-nums}
+/* gate */
+.gate{border:2px solid var(--warn);background:var(--warn-soft);border-radius:12px;padding:1rem 1.15rem;display:flex;flex-direction:column;gap:.6rem}
+.gate .big{font:600 1.15rem var(--display)}
+.kv{display:grid;grid-template-columns:130px 1fr;gap:.3rem .8rem;font-size:.88rem}
+.kv span:nth-child(odd){color:var(--muted)}
+.status{display:flex;align-items:center;gap:.6rem;font-size:.9rem;color:var(--muted)}
+.spin{width:14px;height:14px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--accent);animation:sp 1s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+/* phone */
+.phone{border:10px solid #000;border-radius:34px;overflow:hidden;background:#fff;aspect-ratio:9/17;width:100%;max-width:min(300px,calc((100vh - 260px) * 9 / 17));margin:0 auto;position:relative;box-shadow:0 10px 40px rgba(0,0,0,.35)}
+.phone iframe{border:0;width:100%;height:100%;display:block}
+.phone .ph{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.8rem;color:#56655f;background:#f4f6f5;padding:1.2rem;text-align:center;font-size:.88rem}
+/* diagram */
+.flow{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:.8rem;align-items:stretch}
+.node{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:.9rem;display:flex;flex-direction:column;gap:.35rem;position:relative}
+.node:not(:last-child)::after{content:"→";position:absolute;right:-.75rem;top:50%;transform:translateY(-50%);color:var(--dim);font-size:1.1rem}
+.node.m{border-color:var(--model)} .node.h{border-color:var(--warn)} .node.c{border-color:var(--accent)}
+.node b{font-family:var(--display)} .node span{color:var(--muted);font-size:.82rem}
+.hero{padding:2.5rem 0 1rem;display:flex;flex-direction:column;gap:1rem}
+.hero h1{font-size:3.4rem;letter-spacing:-.02em}
+.hero .lede{font-size:1.25rem}
+ul.clean{margin:0;padding-left:1.1rem;display:flex;flex-direction:column;gap:.4rem}
+.answer{font-size:1rem;line-height:1.65;white-space:pre-wrap}
+.cite{background:var(--accent-soft);color:var(--accent);border-radius:5px;padding:0 .3rem;font:600 .9em var(--mono)}
+.empty{color:var(--dim);font-size:.88rem;padding:.6rem 0}
+@media (max-width:1000px){.grid2,.grid3,.grid4,.flow{grid-template-columns:1fr}.main{grid-template-columns:1fr}.rail{display:none}.node::after{display:none}}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><b>Change Request Agent</b><span>Rise Up 2027 · Week 1 · Sankaran Rajendran</span></div>
+  <div class="sp"></div>
+  <span class="pill" id="modelPill">model …</span>
+  <span class="pill"><span class="dot" id="gwDot"></span><span id="gwText">gateway …</span></span>
+  <button class="iconbtn" id="themeBtn" title="Switch light / dark" aria-label="Switch light or dark theme">◐</button>
+</header>
+
+<div class="main">
+  <nav class="rail" id="rail" aria-label="Slides"></nav>
+  <main class="stage" id="stage">
+
+  <!-- 1 -->
+  <section class="slide" data-title="Title">
+    <div class="hero">
+      <span class="eyebrow">Week 1 · Frameworks</span>
+      <h1>Change Request Agent</h1>
+      <p class="lede">Turns client call notes into a traceable decision log and safe text edits in a Flutter app. It warns when a request reverses an earlier decision, and it never writes without a developer saying yes.</p>
+    </div>
+    <div class="grid4">
+      <div class="stat"><b>12 / 12</b><span>golden cases pass, on both engines</span></div>
+      <div class="stat"><b>47</b><span>offline unit tests, no model calls</span></div>
+      <div class="stat"><b>~17 s</b><span>per call note, ~17k tokens (Sonnet via SubAPI)</span></div>
+      <div class="stat"><b>96 / 100</b><span>Week 1 score</span></div>
+    </div>
+    <p class="lede" style="font-size:.9rem">All data is synthetic: a made-up wellness app called Pulse and invented call notes.</p>
+  </section>
+
+  <!-- 2 -->
+  <section class="slide" data-title="The problem">
+    <span class="eyebrow">The problem</span>
+    <h2>"Why does this screen say that, and who approved it?"</h2>
+    <p class="lede">On client projects, copy changes arrive on almost every call, and the same text often flips back and forth. Weeks later nobody can say why, who approved it, or when, and every edit risks a broken screen or a stale translation.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>#</th><th>The call notes say…</th><th>What the agent does</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Change "Unlock Pulse Plus" to "Feel better with Pulse Plus". Priya confirmed.</td><td>Records it as <span class="chip ok">confirmed</span> by Priya, edits the text, flags Spanish as stale.</td></tr>
+        <tr><td>2</td><td>Change the onboarding title back to "Welcome". Nobody signed off yet.</td><td><span class="chip warn">reverts D-0003</span> warning, status <span class="chip warn">pending</span>, edits only if the developer says yes.</td></tr>
+        <tr><td>3</td><td>Quick UAT check-in, no changes today.</td><td>No decisions, no edits.</td></tr>
+        <tr><td>4</td><td>Change the button text to "Let's go".</td><td>Several buttons match, so it's left <span class="chip dim">unresolved</span> instead of guessed.</td></tr>
+        <tr><td>5</td><td>"Hey" instead of "Hi" in the greeting, keep the name.</td><td>Keeps the <code>{name}</code> placeholder; code refuses an edit that drops it.</td></tr>
+      </tbody></table></div>
+  </section>
+
+  <!-- 3 -->
+  <section class="slide" data-title="How it works">
+    <span class="eyebrow">How it works</span>
+    <h2>The model proposes, code decides</h2>
+    <div class="flow">
+      <div class="node"><b>Call notes</b><span>Plain markdown from the call</span></div>
+      <div class="node m"><b>Model</b><span>Extracts each change, picks which tool to call next</span></div>
+      <div class="node c"><b>Tools</b><span>find_text · key_history · search_log · propose_change · apply_change</span></div>
+      <div class="node h"><b>Developer gate</b><span>Approve or reject each change before any file is touched</span></div>
+      <div class="node c"><b>App + log</b><span>.arb text edited; one line appended to decisions.jsonl</span></div>
+    </div>
+    <div class="grid2">
+      <div class="card"><h3>Decided by code, every time</h3>
+        <ul class="clean">
+          <li><b>Flip-flops:</b> a history lookup, not the model's memory.</li>
+          <li><b>Approvals:</b> <code>confirmed_by</code> only if a line of the notes names the person and says they approved. Otherwise <span class="chip warn">pending</span>.</li>
+          <li><b>Safety:</b> <code>{placeholders}</code> can't be dropped; hard-coded strings aren't auto-edited.</li>
+          <li><b>Ids:</b> allocated under a lock, so parallel tool calls can't collide.</li>
+        </ul></div>
+      <div class="card"><h3>Two engines, same tools</h3>
+        <ul class="clean">
+          <li><b>Pydantic AI</b> (default): typed tools, argument validation, retries.</li>
+          <li><b>Raw loop:</b> ~45 hand-written lines, kept for comparison.</li>
+          <li>Models through <b>SubAPI</b>: an OpenAI-compatible gateway to Claude.</li>
+          <li>Every run writes a <b>trace</b>: each model call, tool call, tokens and latency.</li>
+        </ul></div>
+    </div>
+  </section>
+
+  <!-- Tools -->
+  <section class="slide" data-title="Tools">
+    <span class="eyebrow">Tools</span>
+    <h2>Five tools: four only look things up, one writes, and only behind the gate</h2>
+    <p class="lede">The model never edits a file or the log directly. It can only call these. Every argument is validated in <code>agent/tools.py</code> before anything runs, and a failed tool returns an error message the model can act on.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Tool</th><th>What it does</th><th>Why the model can't do this alone</th><th>Access</th></tr></thead>
+      <tbody>
+        <tr><td><code>find_text(query)</code></td><td>Searches the <code>.arb</code> files and <code>.dart</code> widgets. Returns the l10n key, or "hard-coded in main.dart".</td><td>It hasn't seen the code. "The button text" could mean several buttons.</td><td><span class="chip ok">read</span></td></tr>
+        <tr><td><code>key_history(key, proposed)</code></td><td>Past decisions for that key. Flags a flip-flop if the new text matches an earlier value.</td><td>It has no memory of past calls. Flip-flop detection is a code comparison, not a guess.</td><td><span class="chip ok">read</span></td></tr>
+        <tr><td><code>search_log(query, since, until)</code></td><td>Searches the decision log. Used by <code>cra ask</code> to answer with cited D-ids.</td><td>The answer has to come from the record, or it says "No record".</td><td><span class="chip ok">read</span></td></tr>
+        <tr><td><code>propose_change(…)</code></td><td>Drafts a change: key, new text, reason, requested_by, source quote. Status is <span class="chip warn">pending</span> unless someone confirmed.</td><td>Code clears <code>confirmed_by</code> unless the notes name the approver, so approvals can't be invented.</td><td><span class="chip ok">read</span> drafts only</td></tr>
+        <tr><td><code>apply_change(proposal_id)</code></td><td>Refuses a dropped <code>{placeholder}</code>, then asks the developer. On yes: edits the <code>.arb</code> file and appends one line to <code>decisions.jsonl</code>.</td><td>Irreversible, so a human approves and ids are allocated under a lock.</td><td><span class="chip warn">write · gated</span></td></tr>
+      </tbody></table></div>
+    <p class="lede" style="margin-top:1rem"><code>cra ask</code> gets only the read tools, so a question can never change anything.</p>
+  </section>
+
+  <!-- Framework choice -->
+  <section class="slide" data-title="Framework choice">
+    <span class="eyebrow">Framework choice</span>
+    <h2>Why Pydantic AI</h2>
+    <p class="lede">SubAPI accepts tool calls but doesn't validate their arguments. Pydantic AI does that, and my safety rules stay in code I own: the same Toolbox is used by both engines.</p>
+    <div class="tbl"><table>
+      <thead><tr><th>Option</th><th>Good fit because</th><th>Cost for this project</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td><b>Pydantic AI</b></td><td>Typed Python tools become schemas automatically. Bad arguments are rejected and the model is asked to retry. <code>UsageLimits</code> gives a step cap. <code>FunctionModel</code> lets me test the loop offline.</td><td>Less explicit control flow than a graph. Per-step timing had to be rebuilt from message timestamps.</td><td><span class="chip ok">chosen · default</span></td></tr>
+        <tr><td>Raw loop</td><td>About 45 lines I fully control. A baseline for comparison.</td><td>Hand-written JSON schemas and argument checks.</td><td><span class="chip dim">kept · --engine raw</span></td></tr>
+        <tr><td>LangGraph</td><td>Explicit graph, and <code>interrupt()</code> fits a human approval step. Durable state.</td><td>More boilerplate for a straight loop. My gate already lives in the Toolbox.</td><td><span class="chip dim">compared on paper</span></td></tr>
+        <tr><td>OpenAI Agents SDK</td><td>Clean tool decorators, built-in tracing.</td><td>Uses the Responses API, which SubAPI doesn't support (501).</td><td><span class="chip bad">ruled out</span></td></tr>
+      </tbody></table></div>
+    <div class="grid2" style="margin-top:1rem">
+      <div class="card"><h3>Did it pay off?</h3>
+        <ul class="clean">
+          <li>Both engines: <b>12/12</b> on the golden set. Speed and tokens are effectively tied (16.9 s vs 16.4 s per case).</li>
+          <li>It ran tool calls in parallel, which exposed a duplicate-id bug. It's now fixed with a lock and a regression test (see the bug slide).</li>
+        </ul></div>
+      <div class="card"><h3>Honest limits</h3>
+        <ul class="clean">
+          <li>Only Pydantic AI was tried hands-on. The others were compared on paper.</li>
+          <li>In Week 2 I'll revisit LangGraph if client confirmation has to pause and resume across days.</li>
+        </ul></div>
+    </div>
+  </section>
+
+  <!-- 4 LIVE -->
+  <section class="slide" data-title="Live: record a call" data-live="1">
+    <div class="row"><span class="eyebrow">Live demo</span><div class="sp" style="flex:1"></div>
+      <button class="btn small" id="resetBtn" title="Restore the app copy and log to the committed state">↺ Reset demo copy</button></div>
+    <h2>Record a client call</h2>
+    <div class="grid2">
+      <div style="display:flex;flex-direction:column;gap:1rem;min-width:0">
+        <div class="card">
+          <div class="row"><span class="label">Call notes</span><div style="flex:1"></div><select id="callSel" aria-label="Call notes file"></select></div>
+          <pre class="box" id="callText" style="max-height:200px"></pre>
+          <div class="row">
+            <span class="label">Engine</span><div class="seg" id="engSeg"><button data-v="fw" class="on">Pydantic AI</button><button data-v="raw">Raw loop</button></div>
+            <span class="label" style="margin-left:.5rem">Gate</span><div class="seg" id="gateSeg"><button data-v="ask" class="on">Ask me</button><button data-v="yes">Auto-approve</button></div>
+            <div style="flex:1"></div>
+            <button class="btn primary" id="runBtn">▶ Run agent</button>
+          </div>
+        </div>
+        <div class="status" id="recStatus"><span>Ready. Pick a call and press Run.</span></div>
+        <div id="gateBox"></div>
+        <div class="card" id="recResultCard" hidden><span class="label">Agent summary</span><pre class="box" id="recOut"></pre></div>
+        <div class="card"><div class="row"><span class="label">Live trace</span><div style="flex:1"></div><span class="tsum" id="recSum"></span></div><div class="trace" id="recTrace"><div class="empty">Steps appear here as the agent works.</div></div></div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:.8rem;min-width:0">
+        <div class="row" style="justify-content:center">
+          <button class="btn small" id="appStart">▶ Start app</button>
+          <button class="btn small" id="appReload">⟳ Reload app</button>
+          <span class="pill" id="appState"><span class="dot"></span>app stopped</span>
+        </div>
+        <div class="phone"><iframe id="appFrame" title="Pulse demo app" hidden></iframe>
+          <div class="ph" id="appPh"><b>Pulse app</b><span>Press Start app. The first launch takes about a minute.</span></div></div>
+        <p class="empty" style="text-align:center">The agent edits this app's text files. After an approved change, the app reloads on its own.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5 -->
+  <section class="slide" data-title="Decision log">
+    <div class="row"><span class="eyebrow">Output</span><div style="flex:1"></div><button class="btn small" data-refresh="log">⟳ Refresh</button></div>
+    <h2>The decision log</h2>
+    <p class="lede">One JSON line per decision, append-only, stored inside the app repo. New lines from this session are highlighted.</p>
+    <div class="tbl" style="max-height:52vh;overflow:auto"><table>
+      <thead><tr><th>Id</th><th>Date</th><th>Text key</th><th>Change</th><th>Client</th><th>Reverts</th><th>Asked by</th><th>Confirmed by</th><th>Applied</th></tr></thead>
+      <tbody id="logBody"></tbody></table></div>
+    <div class="card"><span class="label">Text changed in the app copy (compared with the committed app)</span><div id="arbBody"></div></div>
+  </section>
+
+  <!-- 6 -->
+  <section class="slide" data-title="Ask why" data-live="1">
+    <span class="eyebrow">Live demo</span>
+    <h2>Ask why a text is the way it is</h2>
+    <p class="lede">Read-only tools: asking a question can never change the log. Answers cite decision ids.</p>
+    <div class="card">
+      <div class="row" id="askPresets"></div>
+      <div class="row"><input type="text" id="askInput" aria-label="Question" value="Why does the onboarding title say 'Welcome' now, and who approved it?"><button class="btn primary" id="askBtn">Ask</button></div>
+    </div>
+    <div class="status" id="askStatus"></div>
+    <div class="grid2">
+      <div class="card"><span class="label">Answer</span><div class="answer" id="askOut"><span class="empty">The answer appears here.</span></div></div>
+      <div class="card"><div class="row"><span class="label">Trace</span><div style="flex:1"></div><span class="tsum" id="askSum"></span></div><div class="trace" id="askTrace"></div></div>
+    </div>
+  </section>
+
+  <!-- 7 -->
+  <section class="slide" data-title="Traces">
+    <div class="row"><span class="eyebrow">Observability</span><div style="flex:1"></div><button class="btn small" data-refresh="traces">⟳ Refresh</button></div>
+    <h2>Every run leaves a trace</h2>
+    <div class="grid2" style="grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr)">
+      <div class="tbl" style="max-height:60vh;overflow:auto"><table><thead><tr><th>Run</th><th>Outcome</th><th>Model / tool</th><th>Time</th></tr></thead><tbody id="trList"></tbody></table></div>
+      <div class="card"><div class="row"><span class="label" id="trName">Pick a run · click a row for details</span><div style="flex:1"></div><span class="tsum" id="trSum"></span></div><div class="trace" id="trView"></div></div>
+    </div>
+  </section>
+
+  <!-- 8 -->
+  <section class="slide" data-title="Evals">
+    <span class="eyebrow">Evals</span>
+    <h2>12 golden cases, graded by code</h2>
+    <p class="lede">Each case runs on a fresh copy of the app. Code checks keys and texts, the flip-flop id, confirmer only when named, nothing edited for ambiguous text, placeholders kept, and unique decision ids.</p>
+    <div class="grid2" id="evalCards"></div>
+    <div class="tbl"><table><thead><tr><th>Case</th><th>Pydantic AI</th><th>Raw loop</th><th>Time (fw)</th><th>Tokens (fw)</th></tr></thead><tbody id="evalBody"></tbody></table></div>
+    <div class="card" id="evalDetail" hidden><span class="label" id="evalDetailName"></span><pre class="box" id="evalDetailOut"></pre></div>
+  </section>
+
+  <!-- 9 -->
+  <section class="slide" data-title="Bug the framework found" data-live="1">
+    <span class="eyebrow">What I learned</span>
+    <h2>Parallel tool calls gave two decisions the same id</h2>
+    <div class="grid2">
+      <div class="card"><h3>What happened</h3>
+        <ul class="clean">
+          <li>Pydantic AI runs several tool calls from one model reply <b>at the same time</b>.</li>
+          <li>Two <code>apply_change</code> calls hit the log in the same millisecond. Both got <span class="chip bad">D-0007</span>; with three, one decision was lost.</li>
+          <li>The raw loop runs tools one by one, so it never showed this.</li>
+          <li><b>My evals passed 12/12 with the bug</b>, because they matched decisions by key, not by id.</li>
+        </ul></div>
+      <div class="card"><h3>The fix</h3>
+        <ul class="clean">
+          <li>A write lock around id allocation, the file edit, the log append and the developer prompt.</li>
+          <li>Regression test: failed 5 of 5 before the fix, passes 5 of 5 after.</li>
+          <li>The eval grader now fails any run with duplicate ids.</li>
+          <li><b>Lesson:</b> any tool with side effects must assume it can be called concurrently.</li>
+        </ul>
+        <div class="row"><button class="btn primary" id="testBtn">▶ Run the regression test</button><span class="status" id="testStatus"></span></div>
+        <pre class="box" id="testOut" hidden></pre></div>
+    </div>
+  </section>
+
+  <!-- 10 -->
+  <section class="slide" data-title="Lessons and next week">
+    <span class="eyebrow">Wrap-up</span>
+    <h2>What I'd reuse, warn about, and build next</h2>
+    <div class="grid3">
+      <div class="card"><h3>Reuse</h3><ul class="clean">
+        <li>"Model proposes, code decides" for anything that must be right every time.</li>
+        <li>Validate every tool argument and return errors as text the model can act on.</li>
+        <li>A tiny JSONL tracer and a code-graded eval runner.</li></ul></div>
+      <div class="card"><h3>Warn others</h3><ul class="clean">
+        <li>Frameworks may run tools in parallel: lock side effects, check ids.</li>
+        <li>SubAPI emulates tool calls and rejects <code>temperature</code>; catch its 504 timeouts.</li>
+        <li>A passing injection test may be the model behaving, not your guard. Test with the guard off.</li></ul></div>
+      <div class="card"><h3>Week 2 (harness)</h3><ul class="clean">
+        <li>Client reply flips <span class="chip warn">pending</span> to <span class="chip ok">confirmed</span>; spike LangGraph <code>interrupt()</code> for it.</li>
+        <li>Retries with backoff, loop detection, cost and step budgets.</li>
+        <li>Harder evals: tempting confirmers, injection, each case labelled with its source.</li></ul></div>
+    </div>
+    <p class="lede">Thank you. Repo: <code>submissions/engineering/sankaran-techjays/week-1</code> · start with README and DECISIONS.</p>
+  </section>
+
+  </main>
+</div>
+
+<footer class="foot">
+  <button class="btn small" id="prevBtn" aria-label="Previous slide">← Prev</button>
+  <button class="btn small" id="nextBtn" aria-label="Next slide">Next →</button>
+  <span id="counter"></span>
+  <div class="sp"></div>
+  <span id="copyInfo"></span>
+  <span>← → to move between slides</span>
+</footer>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const api = async (path, body) => {
+  const r = await fetch(path, body === undefined ? {} : {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+  return r.json();
+};
+const cites = s => esc(s).replace(/\bD-\d{4}\b/g, m => `<span class="cite">${m}</span>`);
+
+/* ---------- slides ---------- */
+const slides = [...document.querySelectorAll(".slide")];
+let cur = 0;
+const rail = $("#rail");
+slides.forEach((s, i) => {
+  const b = document.createElement("button");
+  b.innerHTML = `<span class="n">${String(i+1).padStart(2,"0")}</span><span>${esc(s.dataset.title)}</span>${s.dataset.live ? '<span class="live">LIVE</span>' : ""}`;
+  b.onclick = () => go(i);
+  rail.appendChild(b);
+});
+function go(i){
+  cur = Math.max(0, Math.min(slides.length-1, i));
+  slides.forEach((s, j) => s.classList.toggle("on", j === cur));
+  [...rail.children].forEach((b, j) => b.classList.toggle("on", j === cur));
+  $("#counter").textContent = `${cur+1} / ${slides.length} · ${slides[cur].dataset.title}`;
+  $("#stage").scrollTop = 0;
+  try { history.replaceState(null, "", "#" + (cur+1)); } catch(e) {}
+  const t = slides[cur].dataset.title;
+  if (t === "Decision log") loadLog();
+  if (t === "Traces") loadTraces();
+  if (t === "Evals") loadEvals();
+}
+$("#prevBtn").onclick = () => go(cur-1);
+$("#nextBtn").onclick = () => go(cur+1);
+document.addEventListener("keydown", e => {
+  if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
+  if (e.key === "ArrowRight" || e.key === "PageDown") go(cur+1);
+  if (e.key === "ArrowLeft" || e.key === "PageUp") go(cur-1);
+});
+document.querySelectorAll("[data-refresh]").forEach(b => b.onclick = () => ({log:loadLog, traces:loadTraces})[b.dataset.refresh]());
+
+/* ---------- theme ---------- */
+try { if (localStorage.getItem("cra-theme") === "light") document.documentElement.dataset.theme = "light"; } catch(e) {}
+$("#themeBtn").onclick = () => {
+  const light = document.documentElement.dataset.theme !== "light";
+  document.documentElement.dataset.theme = light ? "light" : "dark";
+  try { localStorage.setItem("cra-theme", light ? "light" : "dark"); } catch(e) {}
+};
+
+/* ---------- status ---------- */
+let appReady = false;
+async function status(){
+  try {
+    const s = await api("/api/status");
+    $("#modelPill").textContent = `${s.model} · subapi`;
+    $("#gwDot").className = "dot " + (s.up ? "up" : "down");
+    $("#gwText").textContent = s.up ? "gateway up" : "gateway down";
+    $("#copyInfo").textContent = `app copy: ${s.app_dir}`;
+    paintApp(s.flutter);
+  } catch(e) { $("#gwDot").className = "dot down"; $("#gwText").textContent = "studio offline"; }
+}
+function paintApp(f){
+  const st = $("#appState");
+  if (f.ready) {
+    st.innerHTML = '<span class="dot up"></span>app running';
+    if (!appReady) { appReady = true; showApp(); }
+  } else if (f.running) {
+    st.innerHTML = '<span class="spin"></span>app starting…';
+  } else {
+    st.innerHTML = '<span class="dot"></span>app stopped'; appReady = false;
+    $("#appFrame").hidden = true; $("#appPh").hidden = false;
+  }
+}
+function showApp(){
+  const fr = $("#appFrame");
+  fr.src = `http://127.0.0.1:8081/?t=${Date.now()}`;
+  fr.hidden = false; $("#appPh").hidden = true;
+}
+$("#appStart").onclick = async () => {
+  const r = await api("/api/app/start", {});
+  if (r.error) { $("#appPh").innerHTML = `<b>Couldn't start</b><span>${esc(r.error)}</span>`; return; }
+  $("#appPh").innerHTML = '<span class="spin"></span><b>Starting Flutter…</b><span>About a minute the first time.</span>';
+  status();
+};
+async function reloadApp(){
+  if (!appReady) return;
+  await api("/api/app/restart", {});
+  setTimeout(showApp, 4500);
+}
+$("#appReload").onclick = reloadApp;
+
+/* ---------- traces ---------- */
+function renderTrace(el, steps, sumEl){
+  const rows = steps.filter(s => s.type !== "summary");
+  if (!rows.length) { el.innerHTML = '<div class="empty">No steps yet.</div>'; if (sumEl) sumEl.innerHTML = ""; return; }
+  const span = rows.map(s => { const end = Date.parse(s.ts); const dur = (s.latency_s || 0) * 1000; return {s, start:end-dur, end, dur}; });
+  const t0 = Math.min(...span.map(x => x.start)), t1 = Math.max(...span.map(x => x.end)), tot = Math.max(t1 - t0, 1);
+  el.innerHTML = "";
+  span.forEach(({s, start, dur}) => {
+    const kind = s.type === "model" ? "model" : s.type === "error" ? "err" : "tool";
+    const name = s.type === "model" ? `◆ model call ${s.step}` : s.type === "error" ? `✕ error (${s.where})` : `↳ ${s.name}`;
+    const ms = dur >= 1000 ? (dur/1000).toFixed(1) + "s" : Math.round(dur) + "ms";
+    const row = document.createElement("div");
+    row.className = "trow " + kind;
+    row.innerHTML = `<span class="nm">${esc(name)}</span><span class="track"><span class="bar" style="left:${(start-t0)/tot*100}%;width:${Math.max(dur/tot*100,.4)}%"></span></span><span class="ms">${ms}</span>`;
+    const det = document.createElement("pre");
+    det.className = "box tdetail"; det.hidden = true;
+    det.textContent = s.type === "model"
+      ? `tokens: ${s.prompt_tokens} in / ${s.completion_tokens} out\n${typeof s.output === "string" ? s.output : JSON.stringify(s.output, null, 2)}`
+      : s.type === "error" ? s.message
+      : `args: ${pretty(s.args)}\n\nresult: ${pretty(s.result)}`;
+    row.onclick = () => det.hidden = !det.hidden;
+    el.append(row, det);
+  });
+  const sum = steps.find(s => s.type === "summary");
+  if (sumEl) {
+    const m = rows.filter(s => s.type === "model").length, t = rows.filter(s => s.type === "tool").length;
+    const tok = rows.reduce((a, s) => a + (s.prompt_tokens || 0) + (s.completion_tokens || 0), 0);
+    sumEl.innerHTML = `<span>model <b>${m}</b></span><span>tools <b>${t}</b></span><span>tokens <b>${(tok/1000).toFixed(1)}k</b></span>` +
+      (sum ? `<span>total <b>${sum.total_latency_s}s</b></span><span class="chip ${sum.outcome === "done" ? "ok" : "bad"}">${esc(sum.outcome)}</span>` : "");
+  }
+}
+function pretty(v){ try { return JSON.stringify(typeof v === "string" ? JSON.parse(v) : v, null, 2); } catch(e) { return String(v); } }
+
+/* ---------- live record ---------- */
+let callsData = [], engine = "fw", gate = "ask";
+function seg(id, set){ document.querySelectorAll(`#${id} button`).forEach(b => b.onclick = () => {
+  document.querySelectorAll(`#${id} button`).forEach(x => x.classList.toggle("on", x === b)); set(b.dataset.v); }); }
+seg("engSeg", v => engine = v); seg("gateSeg", v => gate = v);
+async function loadCalls(){
+  callsData = await api("/api/calls");
+  $("#callSel").innerHTML = callsData.map(c => `<option ${c.name.includes("flipflop") ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+  showCall();
+}
+function showCall(){ const c = callsData.find(c => c.name === $("#callSel").value); $("#callText").textContent = c ? c.text : ""; }
+$("#callSel").onchange = showCall;
+
+$("#resetBtn").onclick = async () => {
+  const r = await api("/api/reset", {});
+  $("#recStatus").innerHTML = `<span class="chip acc">reset</span><span>App copy restored. The log has ${r.decisions} decisions (D-0001 to D-${String(r.decisions).padStart(4,"0")}).</span>`;
+  $("#recTrace").innerHTML = '<div class="empty">Steps appear here as the agent works.</div>'; $("#recSum").innerHTML = "";
+  $("#recResultCard").hidden = true; $("#gateBox").innerHTML = "";
+  reloadApp();
+};
+
+function poll(id, onTick, onEnd){
+  const t = setInterval(async () => {
+    const v = await api(`/api/run/${id}`);
+    onTick(v);
+    if (v.status === "done" || v.status === "error" || v.error === "unknown run") { clearInterval(t); onEnd(v); }
+  }, 700);
+}
+
+let shownGateKey = null;
+$("#runBtn").onclick = async () => {
+  $("#runBtn").disabled = true; $("#recResultCard").hidden = true; $("#gateBox").innerHTML = ""; shownGateKey = null;
+  const r = await api("/api/run", {mode:"record", call:$("#callSel").value, engine, gate, who:"Sam (dev)"});
+  if (r.error) { $("#recStatus").innerHTML = `<span class="chip bad">busy</span><span>${esc(r.error)}</span>`; $("#runBtn").disabled = false; return; }
+  let applied = 0;
+  poll(r.id, v => {
+    $("#recStatus").innerHTML = v.status === "waiting"
+      ? `<span class="chip warn">waiting for you</span><span>Approve or reject the change below · ${v.elapsed}s</span>`
+      : `<span class="spin"></span><span>Agent working (${engine === "fw" ? "Pydantic AI" : "raw loop"}) · ${v.elapsed}s</span>`;
+    renderTrace($("#recTrace"), v.steps, $("#recSum"));
+    paintGate(r.id, v.pending);
+    const n = v.steps.filter(s => s.type === "tool" && s.name === "apply_change" && /"applied": true/.test(s.result)).length;
+    if (n > applied) { applied = n; reloadApp(); }
+  }, v => {
+    $("#runBtn").disabled = false; $("#gateBox").innerHTML = "";
+    if (v.status === "error") { $("#recStatus").innerHTML = `<span class="chip bad">error</span><span>${esc(v.error)}</span>`; return; }
+    $("#recStatus").innerHTML = `<span class="chip ok">done</span><span>Finished in ${v.elapsed}s. See the decision log and the app.</span>`;
+    $("#recOut").innerHTML = cites(v.output); $("#recResultCard").hidden = false;
+  });
+};
+
+function paintGate(id, p){
+  if (!p) { if (shownGateKey) { $("#gateBox").innerHTML = ""; shownGateKey = null; } return; }
+  const k = JSON.stringify(p);
+  if (k === shownGateKey) return;
+  shownGateKey = k;
+  $("#gateBox").innerHTML = `<div class="gate">
+    <div class="row"><span class="chip warn">Developer gate</span><span class="label">nothing is written until you decide</span></div>
+    <div class="big"><span class="mono">${esc(p.key)}</span>: <span class="old">${esc(p.old)}</span><span class="arrow">→</span>${esc(p.new_text)}</div>
+    ${p.reverts ? `<div><span class="chip warn">⚠ Flip-flop: reverts ${esc(p.reverts)}</span></div>` : ""}
+    <div class="kv">
+      <span>Client status</span><span>${p.confirmed_by ? `<span class="chip ok">confirmed by ${esc(p.confirmed_by)}</span>` : '<span class="chip warn">pending: no approval in the notes</span>'}</span>
+      <span>Requested by</span><span>${esc(p.requested_by)}</span>
+      <span>Reason</span><span>${esc(p.reason)}</span>
+      <span>From the notes</span><span><i>"${esc(p.source_quote)}"</i></span>
+    </div>
+    <div class="row"><button class="btn ok" id="gYes">✓ Approve and apply</button><button class="btn bad" id="gNo">✕ Reject</button></div></div>`;
+  $("#gYes").onclick = () => { api(`/api/run/${id}/decide`, {approve:true}); $("#gateBox").innerHTML = '<div class="status"><span class="chip ok">approved</span> applying…</div>'; };
+  $("#gNo").onclick = () => { api(`/api/run/${id}/decide`, {approve:false}); $("#gateBox").innerHTML = '<div class="status"><span class="chip bad">rejected</span> recording as rejected…</div>'; };
+}
+
+/* ---------- decision log ---------- */
+let baseCount = null;
+async function loadLog(){
+  const d = await api("/api/log");
+  if (baseCount === null) baseCount = 6;
+  $("#logBody").innerHTML = d.entries.map((e, i) => {
+    const st = e.status === "confirmed" ? "ok" : e.status === "rejected" ? "bad" : "warn";
+    return `<tr class="${i >= baseCount ? "new" : ""}"><td class="mono"><b>${esc(e.id)}</b></td><td class="mono">${esc(e.date)}</td><td class="mono">${esc(e.key ?? e.file)}</td>
+      <td><span class="old">${esc(e.old)}</span><span class="arrow">→</span>${esc(e.new)}</td>
+      <td><span class="chip ${st}">${esc(e.status)}</span></td>
+      <td>${e.reverts ? `<span class="chip warn">${esc(e.reverts)}</span>` : '<span class="empty">–</span>'}</td>
+      <td>${esc(e.requested_by)}</td><td>${e.confirmed_by ? esc(e.confirmed_by) : '<span class="empty">nobody yet</span>'}</td>
+      <td>${e.applied ? `<span class="chip ok">yes</span> <span class="empty">${esc(e.applied_by || "")}</span>` : '<span class="chip dim">no</span>'}${(e.stale_locales||[]).length ? ` <span class="chip warn">${esc(e.stale_locales.join(","))} stale</span>` : ""}</td></tr>`;
+  }).join("");
+  $("#arbBody").innerHTML = d.arb_changes.length
+    ? d.arb_changes.map(c => `<div class="row" style="padding:.25rem 0"><span class="chip dim">${c.locale}</span><span class="mono">${esc(c.key)}</span><span class="old">${esc(c.before)}</span><span class="arrow">→</span><b>${esc(c.after)}</b></div>`).join("")
+    : '<div class="empty">No text changes yet. Run the live demo, or the copy was just reset.</div>';
+}
+
+/* ---------- ask ---------- */
+const presets = ["Why does the onboarding title say 'Welcome' now, and who approved it?", "Who approved the 'Begin' button text?", "Why is the home greeting 'Hi {name}'?", "Why is the paywall price shown monthly?"];
+$("#askPresets").innerHTML = '<span class="label">Try</span>' + presets.map((q, i) => `<button class="btn small" data-q="${i}">${esc(q)}</button>`).join("");
+document.querySelectorAll("[data-q]").forEach(b => b.onclick = () => { $("#askInput").value = presets[b.dataset.q]; });
+$("#askInput").addEventListener("keydown", e => { if (e.key === "Enter") $("#askBtn").click(); });
+$("#askBtn").onclick = async () => {
+  $("#askBtn").disabled = true; $("#askOut").innerHTML = '<span class="empty">Thinking…</span>';
+  const r = await api("/api/run", {mode:"ask", question:$("#askInput").value, engine:"fw"});
+  if (r.error) { $("#askStatus").innerHTML = `<span class="chip bad">busy</span> ${esc(r.error)}`; $("#askBtn").disabled = false; return; }
+  poll(r.id, v => {
+    $("#askStatus").innerHTML = `<span class="spin"></span><span>Searching the log · ${v.elapsed}s</span>`;
+    renderTrace($("#askTrace"), v.steps, $("#askSum"));
+  }, v => {
+    $("#askBtn").disabled = false;
+    if (v.status === "error") { $("#askStatus").innerHTML = `<span class="chip bad">error</span> ${esc(v.error)}`; return; }
+    $("#askStatus").innerHTML = `<span class="chip ok">done</span><span>${v.elapsed}s</span>`;
+    $("#askOut").innerHTML = cites(v.output);
+  });
+};
+
+/* ---------- traces slide ---------- */
+async function loadTraces(){
+  const list = await api("/api/traces");
+  $("#trList").innerHTML = list.map(t => `<tr class="click" data-n="${esc(t.name)}"><td class="mono" style="font-size:.78rem">${esc(t.name.replace(".jsonl",""))}</td>
+    <td>${t.outcome ? `<span class="chip ${t.outcome === "done" ? "ok" : "bad"}">${esc(t.outcome)}</span>` : '<span class="chip dim">running</span>'}</td>
+    <td class="mono">${t.model_calls ?? "–"} / ${t.tool_calls ?? "–"}</td><td class="mono">${t.latency ? t.latency.toFixed(1) + "s" : "–"}</td></tr>`).join("");
+  document.querySelectorAll("#trList tr").forEach(tr => tr.onclick = () => openTrace(tr.dataset.n));
+  if (list[0]) openTrace(list[0].name);
+}
+async function openTrace(name){
+  const d = await api(`/api/trace?name=${encodeURIComponent(name)}`);
+  $("#trName").textContent = name;
+  renderTrace($("#trView"), d.steps, $("#trSum"));
+}
+
+/* ---------- evals ---------- */
+async function loadEvals(){
+  const d = await api("/api/evals");
+  const names = {fw:"Pydantic AI", raw:"Raw loop"};
+  $("#evalCards").innerHTML = ["fw","raw"].filter(k => d[k]).map(k => `<div class="card"><div class="row"><h3>${names[k]}</h3><div style="flex:1"></div><span class="chip ${d[k].passed === d[k].total ? "ok" : "bad"}">${d[k].passed} / ${d[k].total} pass</span></div>
+    <div class="grid3"><div><span class="label">Avg latency</span><div style="font:600 1.5rem var(--display)">${d[k].avg_s}s</div></div>
+    <div><span class="label">Avg tokens</span><div style="font:600 1.5rem var(--display)">${(d[k].avg_tokens/1000).toFixed(1)}k</div></div>
+    <div><span class="label">Model</span><div style="font:600 1.5rem var(--display)">${esc(d[k].model)}</div></div></div>
+    <span class="empty mono">${esc(d[k].file)}</span></div>`).join("") || '<div class="empty">No eval results found in evals/results.</div>';
+  const fw = d.fw ? d.fw.cases : [], raw = Object.fromEntries((d.raw ? d.raw.cases : []).map(c => [c.id, c]));
+  const mark = c => !c ? '<span class="empty">–</span>' : c.pass ? '<span class="chip ok">✓ pass</span>' : `<span class="chip bad" title="${esc(c.fails.join("; "))}">✕ fail</span>`;
+  $("#evalBody").innerHTML = fw.map((c, i) => `<tr class="click" data-i="${i}"><td class="mono">${esc(c.id)}</td><td>${mark(c)}</td><td>${mark(raw[c.id])}</td><td class="mono">${c.seconds ?? "–"}s</td><td class="mono">${c.tokens ? (c.tokens/1000).toFixed(1) + "k" : "–"}</td></tr>`).join("");
+  document.querySelectorAll("#evalBody tr").forEach(tr => tr.onclick = () => {
+    const c = fw[tr.dataset.i];
+    $("#evalDetail").hidden = false; $("#evalDetailName").textContent = `${c.id} · agent output (Pydantic AI)`;
+    $("#evalDetailOut").innerHTML = cites(c.output) + (c.fails.length ? "\n\nFAILED CHECKS:\n" + esc(c.fails.join("\n")) : "");
+  });
+}
+
+/* ---------- regression test ---------- */
+$("#testBtn").onclick = async () => {
+  $("#testBtn").disabled = true; $("#testStatus").innerHTML = '<span class="spin"></span> running pytest…';
+  const r = await api("/api/test", {});
+  $("#testBtn").disabled = false;
+  $("#testStatus").innerHTML = r.ok ? `<span class="chip ok">passed</span> ${r.seconds}s` : `<span class="chip bad">failed</span>`;
+  $("#testOut").hidden = false; $("#testOut").textContent = r.output;
+};
+
+/* ---------- boot ---------- */
+const start = parseInt((location.hash || "#1").slice(1), 10);
+go(isNaN(start) ? 0 : start - 1);
+loadCalls(); status(); setInterval(status, 4000);
+</script>
+</body>
+</html>
