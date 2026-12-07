@@ -1,0 +1,132 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+/*STYLE*/
+.head { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+.head strong { font-size: 14px; margin-right: 4px; }
+.shell { position: relative; }
+.rail { display: flex; gap: 14px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-behavior: smooth;
+  padding: 6px 4px 14px; scrollbar-width: none; }
+.rail::-webkit-scrollbar { display: none; }
+.card { flex: 0 0 216px; scroll-snap-align: start; background: var(--card); border: 1px solid var(--line); border-radius: 20px;
+  overflow: hidden; display: flex; flex-direction: column; transition: transform .2s, box-shadow .2s, border-color .2s;
+  animation: pop .4s ease both; }
+.card:hover { transform: translateY(-4px); box-shadow: 0 16px 32px rgba(23, 19, 31, .12); border-color: transparent; }
+.card.selected { border-color: var(--violet); box-shadow: 0 0 0 2px var(--violet); }
+@keyframes pop { from { opacity: 0; transform: translateY(10px) scale(.98); } }
+.media { position: relative; background: var(--soft); padding: 14px; }
+.media img { width: 100%; height: 150px; object-fit: contain; display: block; mix-blend-mode: multiply; transition: transform .3s; }
+.card:hover .media img { transform: scale(1.05); }
+.rate { position: absolute; left: 10px; bottom: 10px; background: #fff; border-radius: 999px; padding: 3px 8px; font-size: 11px; font-weight: 700; box-shadow: 0 2px 6px rgba(0,0,0,.08); }
+.cmp { position: absolute; top: 10px; right: 10px; height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line);
+  background: rgba(255,255,255,.92); font-size: 11px; font-weight: 700; cursor: pointer; color: var(--muted); }
+.cmp:hover { color: var(--text); }
+.card.selected .cmp { background: var(--violet); border-color: var(--violet); color: #fff; }
+.body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.brand { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.title { font-size: 13px; min-height: 34px; }
+.pr { display: flex; align-items: baseline; justify-content: space-between; margin-top: auto; padding-top: 4px; }
+.price { font-size: 19px; font-weight: 800; letter-spacing: -.3px; }
+.stock { font-size: 11px; font-weight: 600; }
+.actions { display: flex; gap: 6px; }
+.add { flex: 1; border: none; border-radius: 999px; padding: 9px 0; background: var(--text); color: #fff; font-weight: 700; font-size: 12px; cursor: pointer; transition: background .2s; }
+.add:hover { background: var(--accent); }
+.add.done { background: var(--ok); }
+.info { width: 36px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); font-weight: 700; cursor: pointer; color: var(--muted); }
+.info:hover { color: var(--text); border-color: var(--text); }
+.nav { position: absolute; top: 40%; width: 40px; height: 40px; border-radius: 50%; border: none; background: #fff; box-shadow: 0 6px 18px rgba(0,0,0,.15);
+  font-size: 20px; cursor: pointer; z-index: 2; transition: opacity .2s; color: #17131f; }
+.nav.prev { left: -2px; } .nav.next { right: -2px; }
+.nav[hidden] { display: block; opacity: 0; pointer-events: none; }
+.bar { display: flex; align-items: center; gap: 10px; max-height: 0; overflow: hidden; padding: 0 8px 0 16px; border-radius: 999px;
+  background: var(--text); color: var(--bg); font-size: 13px; opacity: 0; transition: all .25s; }
+.bar.show { max-height: 60px; padding-top: 8px; padding-bottom: 8px; margin-top: 4px; opacity: 1; }
+.bar .go { margin-left: auto; border: none; border-radius: 999px; padding: 7px 14px; background: var(--grad); color: #fff; font-weight: 700; cursor: pointer; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="head" id="head"></div>
+<div class="shell">
+  <button class="nav prev" id="prev" aria-label="Scroll left" hidden>‹</button>
+  <div class="rail" id="rail"><span class="muted">Loading products…</span></div>
+  <button class="nav next" id="next" aria-label="Scroll right" hidden>›</button>
+</div>
+<div class="bar" id="bar"><span id="count"></span><button class="go" id="compareBtn">Compare side by side →</button></div>
+<div class="toast" id="toast"></div>
+<script>
+/*BRIDGE*/
+const selected = new Map();
+let args = {};
+const rail = document.getElementById("rail");
+
+MCPApp.ontoolinput = (a) => { args = a; };
+MCPApp.ontoolresult = (data) => render(data.products || []);
+
+const compact = (n) => (n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n || 0));
+
+function render(products) {
+  const chips = [];
+  if (args.query) chips.push(`“${esc(args.query)}”`);
+  if (args.category) chips.push(esc(args.category));
+  if (args.max_price) chips.push(`under ${money(args.max_price)}`);
+  if (args.min_price) chips.push(`over ${money(args.min_price)}`);
+  document.getElementById("head").innerHTML =
+    `<strong>${products.length} pick${products.length === 1 ? "" : "s"} for you</strong>` + chips.map((c) => `<span class="chip">${c}</span>`).join("");
+  if (!products.length) { rail.innerHTML = '<span class="muted">No matching products in stock.</span>'; return; }
+  rail.innerHTML = products.map((p, i) => `
+    <div class="card" data-id="${esc(p.id)}" style="animation-delay:${i * 60}ms">
+      <div class="media">
+        <img src="${esc(p.image)}" alt="">
+        <span class="rate">★ ${p.rating ? Number(p.rating).toFixed(1) : "–"} · ${compact(p.rating_count)}</span>
+        <button class="cmp" data-compare="${esc(p.id)}">+ Compare</button>
+      </div>
+      <div class="body">
+        <div class="brand">${esc(p.brand || p.category)}</div>
+        <div class="title" title="${esc(p.title)}">${esc(p.title)}</div>
+        <div class="pr"><span class="price">${money(p.price)}</span>
+          <span class="stock ${p.stock <= 5 ? "warn" : "ok"}">${p.stock <= 5 ? "Only " + p.stock + " left" : "In stock"}</span></div>
+        <div class="actions">
+          <button class="add" data-add="${esc(p.id)}">Add to cart</button>
+          <button class="info" data-more="${esc(p.id)}" data-title="${esc(p.title)}" title="Tell me more">i</button>
+        </div>
+      </div>
+    </div>`).join("");
+  requestAnimationFrame(updateNav);
+}
+
+function updateNav() {
+  document.getElementById("prev").hidden = rail.scrollLeft < 8;
+  document.getElementById("next").hidden = rail.scrollLeft + rail.clientWidth >= rail.scrollWidth - 8;
+}
+rail.addEventListener("scroll", updateNav, { passive: true });
+window.addEventListener("resize", updateNav);
+document.getElementById("prev").onclick = () => rail.scrollBy({ left: -rail.clientWidth * 0.8 });
+document.getElementById("next").onclick = () => rail.scrollBy({ left: rail.clientWidth * 0.8 });
+
+document.addEventListener("click", async (e) => {
+  const t = e.target.closest("button");
+  if (!t) return;
+  if (t.dataset.add) {
+    t.disabled = true; t.textContent = "Adding…";
+    try { await MCPApp.callTool("add_to_cart", { product_id: t.dataset.add, quantity: 1 }); t.textContent = "✓ In your cart"; t.classList.add("done"); }
+    catch (err) { t.textContent = "Add to cart"; t.disabled = false; document.getElementById("toast").textContent = err.message; }
+  }
+  if (t.dataset.compare) {
+    const id = t.dataset.compare;
+    selected.has(id) ? selected.delete(id) : selected.set(id, true);
+    const on = selected.has(id);
+    t.closest(".card").classList.toggle("selected", on);
+    t.textContent = on ? "✓ Comparing" : "+ Compare";
+    document.getElementById("bar").classList.toggle("show", selected.size >= 2);
+    document.getElementById("count").textContent = `${selected.size} selected`;
+  }
+  if (t.dataset.more) MCPApp.sendMessage(`Tell me more about "${t.dataset.title}" (id ${t.dataset.more})`);
+  if (t.id === "compareBtn") MCPApp.sendMessage(`Compare these products: ${[...selected.keys()].join(", ")}`);
+});
+
+MCPApp.connect("product-grid");
+</script>
+</body>
+</html>

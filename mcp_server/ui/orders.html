@@ -1,0 +1,67 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+/*STYLE*/
+.steps { display: flex; margin: 14px 0 6px; }
+.step { flex: 1; text-align: center; font-size: 11px; color: var(--muted); position: relative; }
+.step::before { content: ""; display: block; width: 14px; height: 14px; margin: 0 auto 4px; border-radius: 50%; background: var(--line); position: relative; z-index: 1; }
+.step::after { content: ""; position: absolute; top: 6px; left: -50%; width: 100%; height: 2px; background: var(--line); }
+.step:first-child::after { display: none; }
+.step.done { color: var(--text); }
+.step.done::before, .step.done::after { background: var(--accent); }
+.step.current { font-weight: 700; }
+.line { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+.line img { width: 36px; height: 36px; object-fit: contain; background: #fff; border-radius: 6px; }
+.line .title { flex: 1; font-size: 13px; }
+.order { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.order:last-child { border-bottom: none; }
+.status { font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="panel" id="root"><span class="muted">Loading order…</span></div>
+<script>
+/*BRIDGE*/
+MCPApp.ontoolresult = (data) => (data.orders ? renderList(data.orders) : renderOne(data.order || data));
+
+function stepper(o) {
+  return `<div class="steps">${o.steps.map((s, i) => `<div class="step ${i <= o.step ? "done" : ""} ${i === o.step ? "current" : ""}">${esc(s)}</div>`).join("")}</div>`;
+}
+
+let fromList = false;
+
+function renderOne(o) {
+  if (!o || !o.id) { document.getElementById("root").innerHTML = '<span class="muted">Order not found.</span>'; return; }
+  document.getElementById("root").innerHTML = `
+    ${fromList ? '<button class="x" data-back="1" style="margin-bottom:8px">← All orders</button>' : ""}
+    <div class="row"><strong>📦 Order ${esc(o.id)}</strong><span class="spacer"></span><span class="chip">${esc(o.status)}</span></div>
+    <div class="muted">Placed ${esc(o.placed_on)} · ${o.delivered_on ? "Delivered " + esc(o.delivered_on) : "Estimated delivery " + esc(o.estimated_delivery)}</div>
+    ${stepper(o)}
+    ${o.items.map((i) => `<div class="line"><img src="${esc(i.image)}" alt=""><div class="title">${esc(i.title)}</div><span class="muted">×${i.quantity}</span></div>`).join("")}
+    <div class="row" style="margin-top:8px"><span class="muted">${esc(o.payment)}</span><span class="spacer"></span><span class="price">${money(o.total)}</span></div>`;
+}
+
+function renderList(orders) {
+  document.getElementById("root").innerHTML = `<strong>Your orders</strong>` + orders.map((o) => `
+    <div class="order">
+      <div class="row"><span class="status">${esc(o.id)}</span><span class="chip">${esc(o.status)}</span><span class="spacer"></span><span class="price">${money(o.total)}</span></div>
+      <div class="muted">${esc(o.placed_on)} · ${o.items.map((i) => esc(i.title.slice(0, 40))).join(", ")}</div>
+      <div class="row" style="margin-top:6px"><button class="btn" data-track="${esc(o.id)}">Track</button>
+        ${o.delivered_on ? `<button class="btn" data-return="${esc(o.id)}">Return an item</button>` : ""}</div>
+    </div>`).join("");
+}
+
+// Tracking needs no LLM: the card calls the MCP tool directly through the host.
+document.addEventListener("click", async (e) => {
+  const t = e.target;
+  if (t.dataset.track) { t.disabled = true; fromList = true; renderOne((await MCPApp.callTool("get_order_status", { order_id: t.dataset.track })).order); }
+  if (t.dataset.back) renderList((await MCPApp.callTool("list_orders", {})).orders);
+  if (t.dataset.return) MCPApp.sendMessage(`Can I return items from order ${t.dataset.return}?`);
+});
+
+MCPApp.connect("order-tracker");
+</script>
+</body>
+</html>
