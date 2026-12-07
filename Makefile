@@ -1,0 +1,71 @@
+COMPOSE = docker compose -f infra/docker-compose.yml --env-file .env
+ROSLYN_IMAGE ?= lma-roslyn:2
+
+.PHONY: install up down logs lint fmt typecheck test test-int verify demo ui roslyn roslyn-fixture phpstan rector yarp-check opt-image ui-sidecar eval-week3 eval-gemini
+
+install:   ## Create .venv and install all deps
+	uv sync
+
+up:        ## Start Neo4j + Postgres
+	$(COMPOSE) up -d --wait
+
+down:
+	$(COMPOSE) down
+
+logs:
+	$(COMPOSE) logs -f
+
+lint:
+	uv run ruff check .
+	uv run ruff format --check .
+
+fmt:
+	uv run ruff check --fix .
+	uv run ruff format .
+
+typecheck:
+	uv run mypy
+
+test:      ## Unit tests (no services needed)
+	uv run pytest
+
+test-int:  ## Integration tests (needs `make up`)
+	uv run pytest -m integration
+
+verify: lint typecheck test
+
+demo:      ## Demo slice: ingest + the 4 demo questions via the LangGraph workflow (ARGS="--worker generic --model openai:gpt-5.1" for a model swap)
+	env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN uv run lma demo $(ARGS)
+
+ui:        ## Demo web page (live workflow runs, golden cases, cited source) on http://127.0.0.1:8420
+	env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN uv run lma ui $(ARGS)
+
+eval-week3: ## Week 3 eval set, 62 cases (MODEL=claude-sonnet-5-5 MAX_COST=12; ARGS="--only demo" etc.)
+	env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN uv run lma eval --cases lma/evals/week3.yaml --checkpointer memory --model $(or $(MODEL),claude-opus-5-5) --max-cost $(or $(MAX_COST),12) $(ARGS)
+
+eval-gemini: ## Week 3 set on Gemini (generic worker, pinned gemini-4-neon; needs GEMINI_API_KEY, else skipped). REPEATS=2 MAX_COST=10 ARGS=...
+	uv run lma eval --cases lma/evals/week3.yaml --checkpointer memory --worker generic --model $(or $(MODEL),gemini) --repeats $(or $(REPEATS),1) --max-cost $(or $(MAX_COST),10) --out runs/eval-gemini.json $(ARGS)
+
+roslyn:    ## Build the .NET (Roslyn) parser sidecar image, $(ROSLYN_IMAGE) (Docker only; protocol 2 = one node per overload)
+	docker build -t $(ROSLYN_IMAGE) infra/sidecars/roslyn
+
+phpstan:   ## Build the PHPStan sidecar image (strict rules), lma-phpstan:2 (Docker only)
+	docker build -t lma-phpstan:2 infra/sidecars/phpstan
+
+rector:   ## Build the Rector sidecar image (dry-run upgrade review), lma-rector:2 (Docker only)
+	docker build -t lma-rector:2 infra/sidecars/rector
+
+yarp-check:  ## Build the YARP config check image (.NET 10 + YARP), lma-yarp-check:1
+	docker build -t lma-yarp-check:1 infra/yarp-check
+
+opt-image: ## Build the optimization serving sandbox image (redis + AES-GCM), lma-python-opt:3.12
+	docker build -t lma-python-opt:3.12 infra/sidecars/optimize
+
+ui-sidecar: ## Build the F1 sidecar image (node 22, React/TS/Vite, Playwright), lma-ui:1
+	docker build -t lma-ui:1 infra/sidecars/ui
+
+roslyn-fixture: roslyn  ## Re-record the sidecar output the .NET unit tests use
+	docker run --rm --pull never --network none -v "$(CURDIR)/tests/fixtures/dotnet/legacy-orders:/src:ro" $(ROSLYN_IMAGE) /src | python3 -m json.tool --indent 1 > tests/fixtures/dotnet/legacy-orders.sidecar.json
+	docker run --rm --pull never --network none -v "$(CURDIR)/tests/fixtures/dotnet/legacy-solution:/src:ro" $(ROSLYN_IMAGE) /src | python3 -m json.tool --indent 1 > tests/fixtures/dotnet/legacy-solution.sidecar.json
+	docker run --rm --pull never --network none -v "$(CURDIR)/tests/fixtures/dotnet/core-api/orders-api:/src:ro" $(ROSLYN_IMAGE) /src | python3 -m json.tool --indent 1 > tests/fixtures/dotnet/core-api.sidecar.json
+	LMA_ROSLYN_IMAGE=$(ROSLYN_IMAGE) uv run python tests/fixtures/dotnet/record_semantic.py
