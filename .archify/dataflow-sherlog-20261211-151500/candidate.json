@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "Sherlog data flow: from log file to checked report",
+    "output": "docs/dataflow.html",
+    "quality_profile": "showcase",
+    "repository": { "url": "https://github.com/amalkumars/sherlog.git", "provider": "github", "revision": "407e9f101c14a182f4fb4fc3bc934352831f8657" }
+  },
+  "stages": [
+    { "label": "Input" },
+    { "label": "Window" },
+    { "label": "Investigate" },
+    { "label": "Check" },
+    { "label": "Output" }
+  ],
+  "nodes": [
+    { "id": "ask", "type": "frontend", "label": "Time window", "sublabel": "--from/--to or chat", "stage": 0, "row": 0, "tag": "text", "sources": [{ "path": "agent/timewindow.py", "line": 1, "label": "window parser" }] },
+    { "id": "logs", "type": "database", "label": "Log file", "sublabel": "parquet or csv", "stage": 0, "row": 2, "sources": [{ "path": "agent/store.py", "line": 32, "label": "LogStore" }] },
+    { "id": "period", "type": "backend", "label": "Period", "sublabel": "exact start, end", "stage": 1, "row": 0, "tag": "UTC", "sources": [{ "path": "agent/engine.py", "line": 25, "label": "investigate" }] },
+    { "id": "store", "type": "database", "label": "LogStore", "sublabel": "read-only view", "stage": 1, "row": 2, "tag": "one SELECT", "sources": [{ "path": "agent/store.py", "line": 32, "label": "LogStore" }] },
+    { "id": "model", "type": "external", "label": "Model", "sublabel": "SHERLOG_MODEL", "stage": 2, "row": 0, "sources": [{ "path": "agent/engine.py", "line": 33, "label": "model choice" }] },
+    { "id": "loop", "type": "backend", "label": "Agent loop", "sublabel": "budget checked", "stage": 2, "row": 1, "tag": "25 steps", "sources": [{ "path": "agent/pai_engine.py", "line": 132, "label": "default engine" }, { "path": "agent/loop.py", "line": 68, "label": "raw loop" }] },
+    { "id": "tools", "type": "backend", "label": "5 tools", "sublabel": "read-only", "stage": 2, "row": 2, "tag": "capped", "sources": [{ "path": "agent/tools.py", "line": 106, "label": "ToolBox" }] },
+    { "id": "validate", "type": "security", "label": "Report check", "sublabel": "evidence IDs exist", "stage": 3, "row": 1, "sources": [{ "path": "agent/pai_engine.py", "line": 164, "label": "unknown IDs" }] },
+    { "id": "policy", "type": "security", "label": "Action policy", "sublabel": "in code", "stage": 3, "row": 0, "tag": "allowlist", "sources": [{ "path": "agent/policy.py", "line": 76, "label": "apply_policy" }] },
+    { "id": "trace", "type": "database", "label": "Trace", "sublabel": "traces/*.jsonl", "stage": 3, "row": 2, "sources": [{ "path": "agent/trace.py", "line": 13, "label": "Trace" }] },
+    { "id": "pending", "type": "database", "label": "Pending actions", "sublabel": "human decides", "stage": 4, "row": 0, "tag": "not applied", "sources": [{ "path": "agent/actions.py", "line": 39, "label": "PendingActions" }] },
+    { "id": "reports", "type": "database", "label": "Report", "sublabel": "reports/*.md, *.json", "stage": 4, "row": 1, "sources": [{ "path": "agent/engine.py", "line": 106, "label": "write_report" }] },
+    { "id": "display", "type": "frontend", "label": "UI or CLI", "sublabel": "shows both", "stage": 4, "row": 2, "sources": [{ "path": "agent/cli.py", "line": 48, "label": "CLI entry" }] }
+  ],
+  "flows": [
+    { "id": "ask-period", "from": "ask", "to": "period", "label": "start, end", "variant": "emphasis", "route": "straight" },
+    { "id": "logs-store", "from": "logs", "to": "store", "label": "rows", "variant": "emphasis", "route": "straight" },
+    { "id": "period-loop", "from": "period", "to": "loop", "label": "window", "variant": "emphasis" },
+    { "id": "loop-model", "from": "loop", "to": "model", "label": "history", "route": "straight" },
+    { "id": "model-loop", "from": "model", "to": "loop", "label": "next step", "route": "straight" },
+    { "id": "loop-tools", "from": "loop", "to": "tools", "label": "tool call", "route": "straight" },
+    { "id": "tools-loop", "from": "tools", "to": "loop", "label": "tagged result", "route": "straight" },
+    { "id": "store-tools", "from": "store", "to": "tools", "label": "capped rows", "variant": "emphasis" },
+    { "id": "loop-validate", "from": "loop", "to": "validate", "label": "typed report", "variant": "emphasis" },
+    { "id": "loop-trace", "from": "loop", "to": "trace", "label": "events", "variant": "dashed" },
+    { "id": "validate-policy", "from": "validate", "to": "policy", "label": "valid report", "variant": "emphasis", "route": "straight" },
+    { "id": "policy-pending", "from": "policy", "to": "pending", "label": "allowed", "variant": "security" },
+    { "id": "policy-reports", "from": "policy", "to": "reports", "label": "report, refusals", "variant": "emphasis" },
+    { "id": "reports-display", "from": "reports", "to": "display", "label": "report", "variant": "emphasis", "route": "straight" },
+    { "id": "trace-display", "from": "trace", "to": "display", "label": "run log", "variant": "dashed", "route": "straight" }
+  ],
+  "cards": [
+    { "dot": "emerald", "title": "Main path", "items": ["Log file, store, tools, loop, report check, policy, report", "The model never sees the whole window, only capped tool results", "Nothing flows back to the logs: the store is read-only"] },
+    { "dot": "rose", "title": "Checks on the way out", "items": ["Evidence IDs must exist in the logs (2 retries)", "Policy refuses blocks on allowlisted or internal IPs", "Refused proposals stay in the report with the reason"] },
+    { "dot": "orange", "title": "Not shown", "items": ["Campaign memory adds a seen-before label after the report", "Approving a pending action records a decision only"] }
+  ]
+}

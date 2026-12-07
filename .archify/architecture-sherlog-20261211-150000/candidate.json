@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Sherlog harness: where each guard sits",
+    "output": "docs/architecture.html",
+    "quality_profile": "showcase",
+    "repository": { "url": "https://github.com/amalkumars/sherlog.git", "provider": "github", "revision": "407e9f101c14a182f4fb4fc3bc934352831f8657" }
+  },
+  "components": [
+    { "id": "cli", "type": "external", "label": "CLI", "sublabel": "sherlog investigate", "pos": [40, 90], "size": [130, 60], "sources": [{ "path": "agent/cli.py", "line": 48, "label": "CLI entry" }] },
+    { "id": "web", "type": "external", "label": "Web UI", "sublabel": "localhost only", "pos": [40, 180], "size": [130, 60], "sources": [{ "path": "agent/webui/server.py", "line": 215, "label": "UI server" }] },
+    { "id": "evals", "type": "external", "label": "Eval runner", "sublabel": "25 golden cases", "pos": [40, 270], "size": [130, 60], "sources": [{ "path": "evals/run_evals.py", "line": 27, "label": "run_case" }] },
+    { "id": "inv", "type": "backend", "label": "investigate()", "sublabel": "one entry point", "pos": [280, 170], "size": [130, 80], "sources": [{ "path": "agent/engine.py", "line": 25, "label": "investigate" }] },
+    { "id": "budget", "type": "security", "label": "Run guards", "sublabel": "25 steps, $0.50, loop stop", "pos": [500, 40], "size": [170, 60], "tag": "before each call", "sources": [{ "path": "agent/budget.py", "line": 28, "label": "Budget" }, { "path": "agent/loopguard.py", "line": 10, "label": "loop key" }, { "path": "agent/context.py", "line": 52, "label": "compaction" }] },
+    { "id": "loop", "type": "backend", "label": "Agent loop", "sublabel": "Pydantic AI or raw", "pos": [520, 170], "size": [130, 80], "sources": [{ "path": "agent/pai_engine.py", "line": 132, "label": "default engine" }, { "path": "agent/loop.py", "line": 68, "label": "raw loop" }] },
+    { "id": "model", "type": "external", "label": "Model", "sublabel": "SHERLOG_MODEL", "pos": [760, 40], "size": [130, 60], "sources": [{ "path": "agent/engine.py", "line": 33, "label": "model choice" }] },
+    { "id": "tools", "type": "backend", "label": "5 read-only tools", "sublabel": "args checked, output capped", "pos": [740, 170], "size": [170, 80], "tag": "untrusted tags", "sources": [{ "path": "agent/tools.py", "line": 106, "label": "ToolBox" }, { "path": "agent/untrusted.py", "line": 23, "label": "wrap" }] },
+    { "id": "store", "type": "database", "label": "LogStore", "sublabel": "DuckDB, one SELECT", "pos": [1000, 170], "size": [130, 80], "tag": "10 s timeout", "sources": [{ "path": "agent/store.py", "line": 32, "label": "LogStore" }] },
+    { "id": "validate", "type": "security", "label": "Report check", "sublabel": "evidence IDs exist", "pos": [520, 320], "size": [130, 60], "sources": [{ "path": "agent/pai_engine.py", "line": 164, "label": "unknown IDs" }] },
+    { "id": "policy", "type": "security", "label": "Action policy", "sublabel": "in code, allowlist", "pos": [760, 320], "size": [130, 60], "tag": "blocks >= 0.8", "sources": [{ "path": "agent/policy.py", "line": 76, "label": "apply_policy" }] },
+    { "id": "pending", "type": "database", "label": "Pending actions", "sublabel": "human decides", "pos": [1000, 320], "size": [130, 60], "tag": "nothing applied", "sources": [{ "path": "agent/actions.py", "line": 39, "label": "PendingActions" }] },
+    { "id": "outputs", "type": "database", "label": "Report and trace", "sublabel": "reports/, traces/", "pos": [760, 460], "size": [130, 60], "sources": [{ "path": "agent/engine.py", "line": 106, "label": "write_report" }, { "path": "agent/trace.py", "line": 13, "label": "Trace" }] },
+    { "id": "memory", "type": "database", "label": "Campaign memory", "sublabel": "label only", "pos": [1000, 460], "size": [130, 60], "sources": [{ "path": "agent/memory.py", "line": 43, "label": "observe" }] }
+  ],
+  "boundaries": [
+    { "kind": "security-group", "label": "No tool acts: code, then a human", "wraps": ["validate", "policy", "pending"] }
+  ],
+  "connections": [
+    { "id": "cli-inv", "from": "cli", "to": "inv", "label": "call" },
+    { "id": "web-inv", "from": "web", "to": "inv", "label": "call" },
+    { "id": "evals-inv", "from": "evals", "to": "inv", "label": "call" },
+    { "id": "inv-loop", "from": "inv", "to": "loop", "label": "run", "variant": "emphasis" },
+    { "id": "budget-loop", "from": "budget", "to": "loop", "label": "checked", "variant": "security", "fromSide": "bottom", "toSide": "top" },
+    { "id": "loop-model", "from": "loop", "to": "model", "label": "model call" },
+    { "id": "loop-tools", "from": "loop", "to": "tools", "label": "tool call" },
+    { "id": "tools-loop", "from": "tools", "to": "loop", "label": "result" },
+    { "id": "tools-store", "from": "tools", "to": "store", "label": "SELECT" },
+    { "id": "loop-validate", "from": "loop", "to": "validate", "label": "typed report", "variant": "emphasis", "fromSide": "bottom", "toSide": "top" },
+    { "id": "validate-policy", "from": "validate", "to": "policy", "label": "valid", "variant": "emphasis" },
+    { "id": "policy-pending", "from": "policy", "to": "pending", "label": "allowed", "variant": "security" },
+    { "id": "policy-outputs", "from": "policy", "to": "outputs", "label": "report", "variant": "emphasis", "fromSide": "bottom", "toSide": "top" },
+    { "id": "outputs-memory", "from": "outputs", "to": "memory", "label": "campaigns", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "rose", "title": "Guards in code", "items": ["Budget, loop stop and compaction run before each model call", "Tool arguments are validated and results capped", "Refused proposals stay in the report with the reason"] },
+    { "dot": "amber", "title": "What holds, what does not", "items": ["Untrusted tags lower risk; they are not the guarantee", "No tool acts, and approval only records a decision", "Cost cap, loop stop, compaction: tested, never fired in a real run"] },
+    { "dot": "cyan", "title": "State (gitignored)", "items": ["state/policy.json: allowlist", "state/pending_actions.json: proposals", "state/campaigns.json: seen-before label"] }
+  ]
+}
