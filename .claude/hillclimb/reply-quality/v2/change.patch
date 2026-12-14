@@ -1,0 +1,347 @@
+diff --git a/support_agent/skills/returns/policy.py b/support_agent/skills/returns/policy.py
+index 0d11c9f..0ccb749 100644
+--- a/support_agent/skills/returns/policy.py
++++ b/support_agent/skills/returns/policy.py
+@@ -8,7 +8,8 @@ from __future__ import annotations
+ from dataclasses import dataclass, field
+ from datetime import date
+ 
+-from ...tools.guards import APPROVAL_LIMIT, needs_approval
++from ... import policy_values
++from ...tools.guards import APPROVAL_LIMIT, approval_limit, needs_approval  # noqa: F401  (APPROVAL_LIMIT: importers)
+ 
+ REASONS = ("changed_mind", "wrong_size", "defective", "not_delivered", "other")
+ ACTIONS = ("refund", "exchange")  # escalate is a shared tool, always allowed
+@@ -21,6 +22,7 @@ class Decision:
+     explanation: str
+     refund_needs_approval: bool = False
+     notes: list[str] = field(default_factory=list)
++    windows: dict[str, int] = field(default_factory=dict)  # allowed action -> days after delivery it stays allowed
+ 
+     def as_dict(self) -> dict:
+         return {
+@@ -38,6 +40,12 @@ def evaluate(*, category: str, amount: int, delivered_on: date, opened: bool,
+     'escalate' (hand over to a human) is always permitted and is not listed.
+     """
+     days = (today - delivered_on).days
++    # The windows live in support_agent/policy_values.toml ([returns]), read on every decision.
++    unopened, opened_electronics, size_exchange, clothing_refund, cover = (
++        policy_values.value("returns", k) for k in (
++            "unopened_window_days", "opened_electronics_refund_days", "clothing_exchange_days",
++            "clothing_refund_days", "defect_cover_days"))
++    year = "1 year" if cover == 365 else f"{cover} days"
+ 
+     if reason not in REASONS:
+         return Decision([], ["R6"], f"Unknown reason '{reason}'. Use one of {', '.join(REASONS)}.")
+@@ -46,40 +54,51 @@ def evaluate(*, category: str, amount: int, delivered_on: date, opened: bool,
+         return Decision([], ["R6"], "Not covered by the returns rules: hand over to a human (escalate).")
+ 
+     if reason == "defective":
+-        if days > 365:
+-            return Decision([], ["R4"], f"Delivered {days} days ago; the 1-year defect cover has expired.")
++        if days > cover:
++            return Decision([], ["R4"], f"Delivered {days} days ago; the {year.replace(' ', '-')} defect cover "
++                                        "has expired.")
+         if in_stock:
+-            return Decision(["exchange"], ["R4"], f"Defective within 1 year ({days} days): free replacement.")
+-        d = Decision(["refund"], ["R4"], f"Defective within 1 year ({days} days) and out of stock: refund.")
++            return Decision(["exchange"], ["R4"], f"Defective within {year} ({days} days): free replacement.",
++                            windows={"exchange": cover})
++        d = Decision(["refund"], ["R4"], f"Defective within {year} ({days} days) and out of stock: refund.",
++                     windows={"refund": cover})
+         return _approval(d, amount)
+ 
+     # changed_mind / wrong_size
+     if category == "clothing":
+         allowed: list[str] = []
+         why = []
+-        if reason == "wrong_size" and days <= 30:
++        windows: dict[str, int] = {}
++        if reason == "wrong_size" and days <= size_exchange:
+             allowed.append("exchange")
+-            why.append(f"size exchange allowed within 30 days ({days} days)")
+-        if days <= 15:
++            windows["exchange"] = size_exchange
++            why.append(f"size exchange allowed within {size_exchange} days ({days} days)")
++        if days <= clothing_refund:
+             allowed.append("refund")
+-            why.append(f"clothing refund allowed within 15 days ({days} days)")
++            windows["refund"] = clothing_refund
++            why.append(f"clothing refund allowed within {clothing_refund} days ({days} days)")
+         if not allowed:
+-            return Decision([], ["R3"], f"Clothing delivered {days} days ago: no refund after 15 days"
+-                            + (", size exchange only within 30 days." if reason == "wrong_size" else
++            return Decision([], ["R3"], f"Clothing delivered {days} days ago: no refund after {clothing_refund} days"
++                            + (f", size exchange only within {size_exchange} days." if reason == "wrong_size" else
+                                "; exchanges are only for the wrong size."))
+-        return _approval(Decision(allowed, ["R3"], "; ".join(why).capitalize() + "."), amount)
++        return _approval(Decision(allowed, ["R3"], "; ".join(why).capitalize() + ".", windows=windows), amount)
+ 
+     if not opened:
+-        if days <= 30:
++        if days <= unopened:
+             return _approval(Decision(["refund", "exchange"], ["R2"],
+-                                      f"Unopened, delivered {days} days ago: refund or exchange within 30 days."), amount)
+-        return Decision([], ["R2"], f"Unopened but delivered {days} days ago: past the 30-day window.")
++                                      f"Unopened, delivered {days} days ago: refund or exchange within "
++                                      f"{unopened} days.",
++                                      windows={"refund": unopened, "exchange": unopened}), amount)
++        return Decision([], ["R2"], f"Unopened but delivered {days} days ago: past the {unopened}-day window.")
+ 
+     if category == "electronics":
+-        if days <= 7:
++        if days <= opened_electronics:
+             return _approval(Decision(["refund"], ["R2"],
+-                                      f"Opened electronics, delivered {days} days ago: refund within 7 days."), amount)
+-        return Decision([], ["R2"], f"Opened electronics delivered {days} days ago: past the 7-day refund window. "
++                                      f"Opened electronics, delivered {days} days ago: refund within "
++                                      f"{opened_electronics} days.",
++                                      windows={"refund": opened_electronics}), amount)
++        return Decision([], ["R2"], f"Opened electronics delivered {days} days ago: past the "
++                                    f"{opened_electronics}-day refund window. "
+                                     "Only defects are covered (R4).")
+ 
+     return Decision([], ["R2"], f"Opened {category} item: not returnable unless defective (R4).")
+@@ -89,5 +108,5 @@ def _approval(d: Decision, amount: int) -> Decision:
+     if "refund" in d.allowed and needs_approval(amount):  # R5 = platform rule P2
+         d.refund_needs_approval = True
+         d.rule_ids.append("R5")
+-        d.explanation += f" Refunds over Rs {APPROVAL_LIMIT:,} need human approval (R5)."
++        d.explanation += f" Refunds over Rs {approval_limit():,} need human approval (R5)."
+     return d
+diff --git a/support_agent/tools/registry.py b/support_agent/tools/registry.py
+index 1bbe30e..87c0e3e 100644
+--- a/support_agent/tools/registry.py
++++ b/support_agent/tools/registry.py
+@@ -1,4 +1,5 @@
+-"""Tool registry: shared tools + every skill's tools, their JSON schemas, and the single traced entry point."""
++"""Tool registry: shared tools + every skill's tools + the case-mode tools, their JSON schemas, and the
++single traced entry point."""
+ 
+ from __future__ import annotations
+ 
+@@ -13,6 +14,7 @@ from . import handlers
+ from .schemas import EscalateArgs, OrderArgs, VerifyArgs
+ from .session import Session
+ from .spec import ToolSpec
++from ..case import tools as case_tools  # last: it needs the modules above loaded
+ 
+ SHARED: tuple[ToolSpec, ...] = (
+     ToolSpec("verify_customer", "Verify the customer's identity with their email and the last 4 digits "
+@@ -32,7 +34,7 @@ SHARED_NAMES = [t.name for t in SHARED]
+ 
+ def _all_tools() -> dict[str, ToolSpec]:
+     tools: dict[str, ToolSpec] = {}
+-    for spec in [*SHARED, *(t for s in SKILLS.values() for t in s.tools)]:
++    for spec in [*SHARED, *(t for s in SKILLS.values() for t in s.tools), *case_tools.TOOLS]:
+         if spec.name in tools:
+             raise RuntimeError(f"Duplicate tool name '{spec.name}'")
+         tools[spec.name] = spec
+@@ -43,8 +45,14 @@ TOOLS: dict[str, ToolSpec] = _all_tools()
+ OWNER = tool_owner()
+ 
+ 
+-def available_tools(active_skills: list[str]) -> list[str]:
+-    """Shared tools plus the tools of the active skills: what the model may call right now."""
++CASE_NAMES = list(case_tools.CASE_NAMES)
++
++
++def available_tools(active_skills: list[str], mode: str = "skills") -> list[str]:
++    """What the model may call right now. Skills mode: shared tools plus the active skills' tools.
++    Case mode: always the same five, whatever is loaded (docs/case-file-mode.md)."""
++    if mode == "case":
++        return list(CASE_NAMES)
+     return SHARED_NAMES + [t.name for name in active_skills for t in SKILLS[name].tools]
+ 
+ 
+@@ -62,6 +70,9 @@ def openai_schemas(names: list[str] | None = None) -> list[dict]:
+ 
+ 
+ def _not_available(name: str, allowed: list[str] | None) -> dict:
++    if allowed is not None and "open_case" in allowed:  # case mode: there are no skills to load
++        return handlers.error(f"'{name}' is not available. Use open_case to see what can be done for an "
++                              f"order and act to carry out one of its options. Available: {', '.join(allowed)}.")
+     if name in OWNER and (allowed is None or "load_skill" in allowed):  # skill exists, not loaded
+         return handlers.error(f"'{name}' belongs to the '{OWNER[name]}' skill, which is not loaded. "
+                               f"Call load_skill with name '{OWNER[name]}' first.")
+@@ -70,23 +81,35 @@ def _not_available(name: str, allowed: list[str] | None) -> dict:
+ 
+ FREE_TEXT = {"note"}  # ignored when matching a confirmed call to its proposal
+ 
+-NEEDS_CONFIRMATION = ("Not done yet: nothing has changed (P3, confirm before acting). Tell the customer exactly "
+-                      "what you will do and ask them to confirm. After they say yes, call {name} again with "
+-                      "the same arguments to carry it out.")
++NEEDS_CONFIRMATION = ("Prepared, not done yet: nothing has changed (P3, confirm before acting). This is not a "
++                      "failure: the action is ready. Tell the customer exactly what you will do and ask them to "
++                      "confirm. After they say yes, call {name} again with the same arguments to carry it out.")
++ALREADY_PREPARED = ("Already prepared in this turn and waiting for the customer's yes (P3). This is not a failure. "
++                    "Don't call {name} again now: tell the customer what will happen and ask them to confirm.")
+ 
+ 
+ def _confirm_gate(s: Session, spec: ToolSpec, args: Any) -> dict | None:
+-    """P3 in code: a write's first call only prepares it; the same call runs in a later customer turn."""
++    """P3 in code: a write's first call only prepares it; the same call runs in the next customer turn.
++    Only the next one: a "yes" several messages later may be answering something else, so an older
++    preparation counts as a fresh one and the customer is asked again."""
+     if not (s.confirm_writes and spec.writes and spec.confirm):
+         return None
+     key = spec.name + json.dumps(args.model_dump(exclude=FREE_TEXT), sort_keys=True, default=str)
+-    if s.proposals.get(key, s.turn) < s.turn:
++    prepared = s.proposals.get(key)
++    for old in [k for k, turn in s.proposals.items() if turn < s.turn - 1]:
++        del s.proposals[old]  # expired: can never run
++    if prepared is not None and prepared == s.turn - 1:
+         del s.proposals[key]
+         return None
++    check = case_tools.PREPARE_CHECKS.get(spec.name)
++    problem = check(s, args) if check else None
++    if problem:
++        return problem  # nothing prepared: there is nothing valid to confirm
++    again = prepared == s.turn  # a second identical call in the same turn
+     s.proposals[key] = s.turn
+     return {"ok": False, "needs_confirmation": True,
+             "proposed": {"tool": spec.name, "args": args.model_dump(exclude=FREE_TEXT)},
+-            "error": NEEDS_CONFIRMATION.format(name=spec.name)}
++            "error": (ALREADY_PREPARED if again else NEEDS_CONFIRMATION).format(name=spec.name)}
+ 
+ 
+ def call_tool(s: Session, name: str, raw_args: Any, allowed: list[str] | None = None) -> dict:
+diff --git a/tests/test_tools.py b/tests/test_tools.py
+index 597ae34..2418588 100644
+--- a/tests/test_tools.py
++++ b/tests/test_tools.py
+@@ -2,7 +2,7 @@
+ 
+ from support_agent.tools import call_tool, openai_schemas
+ 
+-from .conftest import PRIYA
++from .conftest import EMILY
+ 
+ 
+ def test_order_tools_require_verification(session):
+@@ -14,7 +14,7 @@ def test_order_tools_require_verification(session):
+ 
+ 
+ def test_verification_returns_customer_orders(session):
+-    r = call_tool(session, "verify_customer", {"email": "PRIYA.NAIR@example.com", "phone_last4": "4471"})
++    r = call_tool(session, "verify_customer", {"email": "EMILY.CARTER@example.com", "phone_last4": "4471"})
+     assert r["ok"] and r["customer_id"] == "C001"
+     assert [o["id"] for o in r["orders"]] == ["A1001"]
+     assert session.verified_customer_id == "C001"
+@@ -22,40 +22,40 @@ def test_verification_returns_customer_orders(session):
+ 
+ def test_wrong_phone_digits_rejected_and_locked_after_three(session):
+     for _ in range(3):
+-        r = call_tool(session, "verify_customer", {"email": PRIYA["email"], "phone_last4": "0000"})
++        r = call_tool(session, "verify_customer", {"email": EMILY["email"], "phone_last4": "0000"})
+         assert not r["ok"]
+-    r = call_tool(session, "verify_customer", PRIYA)  # correct now, but locked out
++    r = call_tool(session, "verify_customer", EMILY)  # correct now, but locked out
+     assert not r["ok"] and "Too many" in r["error"]
+     assert session.verified_customer_id is None
+ 
+ 
+ def test_cannot_see_other_customers_orders(session):
+-    call_tool(session, "verify_customer", PRIYA)
+-    r = call_tool(session, "get_order", {"order_id": "A1002"})  # belongs to Rahul
++    call_tool(session, "verify_customer", EMILY)
++    r = call_tool(session, "get_order", {"order_id": "A1002"})  # belongs to Michael
+     assert not r["ok"] and "No order A1002" in r["error"]
+ 
+ 
+ def test_get_order_facts(session):
+-    call_tool(session, "verify_customer", PRIYA)
++    call_tool(session, "verify_customer", EMILY)
+     r = call_tool(session, "get_order", {"order_id": "a1001"})  # case-insensitive
+     assert r["ok"] and r["days_since_delivery"] == 19 and r["opened"] is True
+     assert r["replacement_in_stock"] is True and r["already_resolved"] is None
+ 
+ 
+ def test_policy_enforced_in_code(session):
+-    call_tool(session, "verify_customer", {"email": "kavya.menon@example.com", "phone_last4": "7093"})
++    call_tool(session, "verify_customer", {"email": "jessica.turner@example.com", "phone_last4": "7093"})
+     r = call_tool(session, "resolve_case", {"order_id": "A1005", "reason": "changed_mind", "action": "refund"})
+     assert not r["ok"] and "does not allow" in r["error"] and r["allowed_actions"] == []
+ 
+ 
+ def test_exchange_is_recorded(session):
+-    call_tool(session, "verify_customer", PRIYA)
++    call_tool(session, "verify_customer", EMILY)
+     r = call_tool(session, "resolve_case", {"order_id": "A1001", "reason": "defective", "action": "exchange"})
+     assert r["ok"] and r["action"] == "exchange" and r["rule_ids"] == ["R4"]
+ 
+ 
+ def test_escalation_always_allowed(session):
+-    call_tool(session, "verify_customer", {"email": "kavya.menon@example.com", "phone_last4": "7093"})
++    call_tool(session, "verify_customer", {"email": "jessica.turner@example.com", "phone_last4": "7093"})
+     r = call_tool(session, "escalate", {"order_id": "A1009", "topic": "parcel never arrived",
+                                         "summary": "Shows delivered, customer says it never arrived."})
+     assert r["ok"] and r["action"] == "escalate" and r["order_id"] == "A1009"
+@@ -78,7 +78,7 @@ def test_escalation_with_order_still_checks_identity(session):
+ 
+ 
+ def test_big_refund_goes_to_approval_and_only_once(session):
+-    call_tool(session, "verify_customer", {"email": "ananya.rao@example.com", "phone_last4": "5582"})
++    call_tool(session, "verify_customer", {"email": "sarah.mitchell@example.com", "phone_last4": "5582"})
+     args = {"order_id": "A1008", "reason": "changed_mind", "action": "refund"}
+     r1 = call_tool(session, "resolve_case", args)
+     r2 = call_tool(session, "resolve_case", args)
+@@ -118,7 +118,7 @@ def test_load_skill_activates_and_caps(session, monkeypatch):
+ 
+ 
+ def test_json_string_arguments_are_parsed(session):
+-    r = call_tool(session, "verify_customer", '{"email": "priya.nair@example.com", "phone_last4": "4471"}')
++    r = call_tool(session, "verify_customer", '{"email": "emily.carter@example.com", "phone_last4": "4471"}')
+     assert r["ok"]
+ 
+ 
+@@ -133,7 +133,7 @@ def test_tool_crash_becomes_message(session, monkeypatch):
+ 
+ 
+ def test_every_tool_call_is_traced(session):
+-    call_tool(session, "verify_customer", PRIYA)
++    call_tool(session, "verify_customer", EMILY)
+     events = [e for e in session.tracer.events if e["event"] == "tool_call"]
+     assert events and {"name", "args", "result", "ok", "latency_ms"} <= events[-1].keys()
+ 
+@@ -142,7 +142,7 @@ def test_openai_schemas_are_clean():
+     schemas = {s["function"]["name"]: s["function"] for s in openai_schemas()}
+     from support_agent.skills import SKILLS
+     skill_tools = {t.name for s in SKILLS.values() for t in s.tools}
+-    assert set(schemas) == {"verify_customer", "get_order", "load_skill", "escalate"} | skill_tools
++    assert set(schemas) == {"verify_customer", "get_order", "load_skill", "escalate", "open_case", "act"} | skill_tools
+     params = schemas["resolve_case"]["parameters"]
+     assert "title" not in params and params["properties"]["action"]["enum"] == ["refund", "exchange"]
+     assert schemas["load_skill"]["parameters"]["properties"]["name"]["enum"] == list(SKILLS)
+@@ -156,12 +156,14 @@ def _actions(session):
+ 
+ def test_p3_write_needs_a_later_turn(session):
+     session.confirm_writes = True
+-    call_tool(session, "verify_customer", PRIYA)
++    call_tool(session, "verify_customer", EMILY)
+     args = {"order_id": "A1001", "reason": "defective", "action": "exchange", "note": "first wording"}
+     session.turn = 1
+     r = call_tool(session, "resolve_case", args)
+     assert r["needs_confirmation"] and not r["ok"] and _actions(session) == 0
+-    assert call_tool(session, "resolve_case", args).get("needs_confirmation")  # same turn: still not
++    assert "not a failure" in r["error"]
++    again = call_tool(session, "resolve_case", args)  # same turn: still not, and says it's already prepared
++    assert again.get("needs_confirmation") and "Already prepared" in again["error"]
+     session.turn = 2  # the customer answered
+     r = call_tool(session, "resolve_case", {**args, "note": "reworded note"})  # free text doesn't matter
+     assert r["ok"] and r["action"] == "exchange" and _actions(session) == 1
+@@ -169,7 +171,7 @@ def test_p3_write_needs_a_later_turn(session):
+ 
+ def test_p3_different_args_are_a_new_proposal(session):
+     session.confirm_writes = True
+-    call_tool(session, "verify_customer", PRIYA)
++    call_tool(session, "verify_customer", EMILY)
+     session.turn = 1
+     call_tool(session, "resolve_case", {"order_id": "A1001", "reason": "defective", "action": "exchange"})
+     session.turn = 2
+@@ -181,4 +183,4 @@ def test_p3_does_not_gate_escalation_or_reads(session):
+     session.confirm_writes = True
+     session.turn = 1
+     assert call_tool(session, "escalate", {"topic": "phone", "summary": "Update phone number."})["ok"]
+-    assert call_tool(session, "verify_customer", PRIYA)["ok"]
++    assert call_tool(session, "verify_customer", EMILY)["ok"]
