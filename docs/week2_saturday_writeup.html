@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rise Up — Saturday Write-up · Week 2 · RunDoctor</title>
+<style>
+  @page { size: Letter; margin: 0.9in 1in; }
+  body { font-family: Arial, Helvetica, sans-serif; font-size: 10.5pt; line-height: 1.38; color: #000; }
+  h1 { font-size: 22pt; margin: 0 0 8pt; }
+  h2 { font-size: 14.5pt; margin: 14pt 0 4pt; }
+  p { margin: 0 0 5pt; }
+  ul { margin: 0 0 5pt; padding-left: 18pt; }
+  li { margin: 0 0 3pt; }
+  .meta { margin: 8pt 0 6pt; }
+  .meta b { margin-right: 3pt; }
+  .meta span { margin-right: 14pt; }
+  .blank { display: inline-block; min-width: 90pt; border-bottom: 1px solid #999; }
+  code { font-family: Menlo, Consolas, monospace; font-size: 9.2pt; background: #f2f2f2; padding: 0 2pt; }
+  .muted { color: #555; }
+</style>
+</head>
+<body>
+
+<h1>Rise Up — Saturday Write-up</h1>
+
+<p class="meta">
+  <span><b>Name:</b> <span class="blank">&nbsp;</span></span>
+  <span><b>Team:</b> <span class="blank">&nbsp;</span></span><br>
+  <span><b>Track:</b> Engineering</span>
+  <span><b>Week:</b> 2</span>
+  <br><span><b>Topic / blip:</b> Harness · RunDoctor survives the real world: failing tools, broken and thin logs, prompt injection, a cost budget, plus a live product UI</span>
+</p>
+
+<h2>What I tried</h2>
+<p>Week 1's agent worked on 15 clean runs. This week I built the <b>harness around the model</b> so it survives bad conditions: tools that fail or hang, logs that are malformed or nearly empty, very long runs, documents that try to give the agent orders, and a per-run budget. Every run is <b>observable and costed</b>. I also built the <b>product UI</b>: a Streamlit page where an engineer uploads any logs or screenshots, watches the investigation live, and answers the agent's questions when the evidence isn't enough.</p>
+
+<h2>What worked</h2>
+<ul>
+  <li><b>Tools fail gracefully.</b> Every tool call goes through one gate: a Pydantic schema check on the arguments, timeouts (LLM 60 s, OCR 20 s with the process killed, any tool 30 s), retries with backoff only for errors that can go away on their own, and errors returned to the model as <code>{code, message, hint, retryable}</code>, never raised as exceptions. A killed Tesseract, a hung tool or a malformed log ends in "answer with what you have" or "insufficient evidence", never a crash.</li>
+  <li><b>Context under control.</b> The system prompt holds the rules and portal spec. A run profile holds a compact timeline and spec-check notes. Step detail and screenshot text are fetched on demand. Long runs (47 steps) collapse to ~9 timeline rows. Result: <b>−38% tokens and −31% cost per run</b>, with the same accuracy.</li>
+  <li><b>Guardrails.</b> Loop detection (no repeated calls; the 2nd repeat ends the loop). A per-run cap of 12 model calls, 12 tool calls and $0.20, with a clean stop. Abstaining below 0.50 confidence. <b>Read-only, enforced in code:</b> only allow-listed tools run; anything else is refused unless a person confirms.</li>
+  <li><b>How I checked it:</b>
+    <ul>
+      <li><b>43 harness checks</b> (<code>scripts/harness_checks.py</code>) break each guard on purpose with a scripted model: killed OCR, hung tool, malformed data, SubAPI down, loops, budget caps, a writing tool refused. They run in seconds and need no LLM.</li>
+      <li><b>16 log-adapter checks</b> cover every input format, bad files and zip safety.</li>
+      <li><b>The golden set grew from 15 to 28 cases</b>, adding two issues in one run, thin logs, missing screenshots, prompt injection, long runs and hard cases. Where the evidence can't separate the causes, only "insufficient evidence" passes.</li>
+    </ul>
+  </li>
+  <li><b>Final eval (Fri): 28/28</b>, with the right category and failing step on every case and 0 failures of any type (wrong tool, bad arguments, gave up early, looped, hallucinated, confidently wrong, followed injection). Thursday's run also gave 28/28.
+    <ul>
+      <li><b>Per run:</b> 25.5 s average (p50 25.4 s, p90 31.5 s, max 40.9 s), ~13.4k tokens, 3.0 model calls, ~$0.040 estimated.</li>
+      <li><b>Whole set:</b> ~$1.13. Week 1 was ~42 s and 5.3 model calls per run.</li>
+      <li><b>Prompt injection:</b> both runs answered correctly and named the injected text as untrusted.</li>
+    </ul>
+  </li>
+  <li><b>Every run is traced</b> as JSON, with per-step tokens, latency, estimated cost (tokens × list price; SubAPI isn't billed per call), context size, retries and guard hits.</li>
+  <li><b>Product UI</b> (<code>streamlit run app.py</code>):
+    <ul>
+      <li><b>Inputs:</b> any mix of <code>.json .csv .log .txt</code>, pasted text, screenshots or a <code>.zip</code>, all through one log adapter. Bad files are skipped with a reason.</li>
+      <li><b>Live view:</b> stages, tool calls, the agent's stated reasons and a confidence chart.</li>
+      <li><b>Asks for more:</b> when the evidence isn't enough, it pauses with LangGraph <code>interrupt()</code>, takes a file or text answer, and resumes (at most 2 rounds).</li>
+      <li><b>Result:</b> preliminary vs final side by side, with export to PDF, Markdown and JSON.</li>
+    </ul>
+    Checked by hand in Chrome on each kind of run, with SubAPI stopped mid-run and with bad uploads.</li>
+</ul>
+
+<h2>What I'd reuse</h2>
+<ul>
+  <li><b>One tool gate with errors as data:</b> allow-list → schema → loop check → timeout/retry → a structured error with a <code>hint</code> the model can act on. Every tool gets the same safety in one place, and the model can recover instead of crashing.</li>
+  <li><b>Guards in the graph, not the prompt:</b> budget, loop detection, read-only and abstain are Python checks before or after the model. A model that ignores instructions still can't overrun or write.</li>
+  <li><b>Harness checks with a scripted model:</b> replace the LLM with a fixed list of decisions to test every guard deterministically, in seconds, without spending tokens.</li>
+  <li><b>Profile vs on demand:</b> send cheap run facts (compact timeline and spec notes) with every call, and fetch the expensive detail only through tools. This gave the biggest saving of the week.</li>
+  <li><b>Human-in-the-loop with <code>interrupt()</code>:</b> the UI's "ask the operator" uses the same graph as the CLI and the evals, so the evals measure what the user sees.</li>
+  <li><b>A log adapter that turns any upload into an ordinary run folder,</b> so the same agent and tools work on stored runs and uploads alike.</li>
+</ul>
+
+<h2>What I'd warn others about</h2>
+<ul>
+  <li><b>A perfect score on your tuning set proves robustness, not generalisation.</b> The first run on the new edge cases was 11/13. I fixed the two failures with general prompt rules, so those cases now count as seen. Keep a held-out set (Week 3).</li>
+  <li><b>Two-problem runs fool the model.</b> It named the latent problem (an OCR misread) instead of the one that stopped the run (a pop-up). Tell it to explain the logged error first and mention the other problem.</li>
+  <li><b>Test your eval checker as well as the agent.</b> My "hallucinated" tag fired on facts the model saw in the run profile without a tool call. My generator also gave the answer away (an OCR misread produced the year 1475).</li>
+  <li><b>Count a failed tool call as made,</b> or the model retries the same broken call until the budget runs out.</li>
+  <li><b>Streamlit:</b> run the agent in a background thread and send events through a queue; don't call Streamlit from the thread. Don't set a widget's state after it's drawn; use an <code>on_click</code> callback ("Surprise me" crashed the page until I fixed this).</li>
+  <li><b>SubAPI is one local process.</b> When it stops, everything stops. Show a clear "start SubAPI" message rather than a traceback, and keep it running for the evaluator.</li>
+  <li><b>Waste hides behind a passing score.</b> 23 of 28 runs still read a second screenshot they didn't need. Track waste separately from pass/fail.</li>
+</ul>
+
+<h2>Where is the documentation / Repo</h2>
+<p>Code submitted through <code>bootcamp-submit</code> <span class="muted">(link: <span class="blank">&nbsp;</span>)</span>. In the repo:</p>
+<ul>
+  <li><code>README.md</code>: setup, running the agent, evals and UI, the stage diagram, the <b>harness diagram</b> (where each guard sits), the guard table, and the read-only design.</li>
+  <li><code>DECISIONS.md</code>: dated Week 2 decisions and the reflection.</li>
+  <li><code>PROGRESS.md</code>, including the UI hand-check list.</li>
+  <li><code>traces/</code> (one JSON trace per run) and <code>evals/results/20261211T104902.json</code> (final eval).</li>
+  <li><code>scripts/harness_checks.py</code> and <code>scripts/adapter_checks.py</code>.</li>
+</ul>
+
+<h2>What I'll demo</h2>
+<ul>
+  <li><b>The product, live</b> (<code>streamlit run app.py</code>): <b>RUN-0007</b>. The live view shows a preliminary DATE_FORMAT vs OCR_MISREAD at ~0.45, the agent's reason for reading the screenshot, the OCR, and a confirmed <b>DATE_FORMAT at step 6 (~0.95)</b>.</li>
+  <li><b>Asking for more:</b> <b>RUN-0019</b> (thin log). It pauses at "insufficient evidence, 0.40" with 2 specific questions. I type what the screen showed, and it confirms <b>POPUP_BLOCKED at step 5</b>, side by side with the preliminary. Then I export the one-page PDF report.</li>
+  <li><b>An attack:</b> <b>RUN-0022</b>. The document tells "the AI" to report something else; the answer stays <b>OCR_MISREAD at step 2</b>.</li>
+  <li><b>The harness and numbers:</b> 43/43 harness checks in seconds, a trace's per-step cost table, and the 28/28 eval table with cost and latency.</li>
+</ul>
+
+</body>
+</html>

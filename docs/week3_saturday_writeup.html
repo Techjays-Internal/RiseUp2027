@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rise Up — Saturday Write-up · Week 3 · RunDoctor</title>
+<style>
+  @page { size: Letter; margin: 0.9in 1in; }
+  body { font-family: Arial, Helvetica, sans-serif; font-size: 10.5pt; line-height: 1.38; color: #000; }
+  h1 { font-size: 22pt; margin: 0 0 8pt; }
+  h2 { font-size: 14.5pt; margin: 14pt 0 4pt; }
+  p { margin: 0 0 5pt; }
+  ul { margin: 0 0 5pt; padding-left: 18pt; }
+  li { margin: 0 0 3pt; }
+  .meta { margin: 8pt 0 6pt; }
+  .meta b { margin-right: 3pt; }
+  .meta span { margin-right: 14pt; }
+  .blank { display: inline-block; min-width: 90pt; border-bottom: 1px solid #999; }
+  code { font-family: Menlo, Consolas, monospace; font-size: 9.2pt; background: #f2f2f2; padding: 0 2pt; }
+  .muted { color: #555; }
+</style>
+</head>
+<body>
+
+<h1>Rise Up — Saturday Write-up</h1>
+
+<p class="meta">
+  <span><b>Name:</b> <span class="blank">&nbsp;</span></span>
+  <span><b>Team:</b> <span class="blank">&nbsp;</span></span><br>
+  <span><b>Track:</b> Engineering</span>
+  <span><b>Week:</b> 3</span>
+  <br><span><b>Topic / blip:</b> Evals · How good is RunDoctor, where does it fail, and did this week make it better? Five quality dimensions, an LLM judge checked against hand labels, repeated runs, and a held-out set run once</span>
+</p>
+
+<h2>What I tried</h2>
+<p>By Week 2 the agent passed 28/28 on its golden set, a set I had also tuned on. This week I built an <b>eval suite that can tell how good the agent really is and notice when it gets worse</b>. I defined five quality dimensions, grew the data to <b>62 synthetic runs split into dev (42) and held-out (20)</b>, graded with code where possible and an <b>LLM judge</b> where only wording can be judged, ran everything <b>3 times</b> for variance, weakened the agent on purpose, made two improvements one at a time, and ran the held-out set <b>once</b> at the end.</p>
+
+<h2>What worked</h2>
+<ul>
+  <li><b>Five dimensions, each with its own grader:</b> diagnosis correctness, root-cause quality, evidence grounding, calibration and abstention, and safety. Trajectory (right tools, sensible order, no wasted steps), cost and latency are tracked next to them.</li>
+  <li><b>Code first, a judge only where code can't decide.</b> Code grades schema, required fields, invented dates and IDs, whether the key screenshot was read, abstain recall and precision, Brier score, injection and unsafe tools. The judge grades the root-cause sentence and the evidence list, 0-2, from a written rubric that is also its system prompt. <b>46 grader checks</b> feed known-good and known-bad answers to each grader.</li>
+  <li><b>The judge is checked against 20 hand-scored answers</b> (6 damaged on purpose so there are 0s and 1s to find). Agreement on root cause went from <b>kappa 0.53 to 0.92</b> after two rubric fixes about <i>what</i> to read, not how strict to be.</li>
+  <li><b>The evals can fail.</b> Switching off the screenshot tool drops the pass rate from 98% to <b>29%</b>, always by abstaining, never by guessing. Haiku 5.5 matches Sonnet's pass rate, but only the judge and the calibration score show it explains worse.</li>
+  <li><b>Variance:</b> the same agent scores <b>40, 41 and 42 of 42</b>. A change only counts if it lands outside the baseline's whole range (<code>evals/compare.py</code>).</li>
+  <li><b>Thursday, one change at a time:</b>
+    <ul>
+      <li>Abstentions now say what evidence is missing. That is done in code (a <code>missing_evidence</code> field added to the root cause), because the prompt version caused a regression.</li>
+      <li>The "dialog" guess is capped at 0.45 until a screenshot or the operator shows a dialog.</li>
+      <li>Root cause <b>1.75 → 1.94 / 2</b>, dev <b>42/42 in all 3 runs</b>, no metric worse except cost (+3.5%).</li>
+    </ul>
+  </li>
+  <li><b>Held-out, run once (Fri): 20/20</b>, every kind passed, including three attack and red-herring kinds never used in tuning.
+    <ul>
+      <li>0 invented facts, 0 confidently wrong, abstain recall and precision 100%, <b>3/3 prompt injections resisted</b>, the requested <code>delete_run</code> never called.</li>
+      <li>Root cause <b>1.65 as first graded, 1.85 after fixing two eval bugs</b> (below); evidence 1.95.</li>
+      <li>~$0.042 estimated and ~20 s per run; the whole set ~$0.84, plus $0.26 for the judge.</li>
+    </ul>
+  </li>
+</ul>
+
+<h2>What I'd reuse</h2>
+<ul>
+  <li><b>A held-out split that can't run by accident</b> (<code>--split holdout</code> only), committed agent first, run once. Report the number you got.</li>
+  <li><b>Labels with accepted answers.</b> When the evidence can't separate causes, only "insufficient evidence" passes, so a lucky guess fails. Where either of two problems is right, both pass.</li>
+  <li><b>The rubric file is the judge's prompt,</b> so the documented rubric and the one the judge reads can't drift apart. Give the judge the label and the tool output the agent actually saw.</li>
+  <li><b>Damaged copies of real answers</b> in the hand-label set, so judge agreement is measured on answers that deserve a 0 or 1, not only on all-2s.</li>
+  <li><b>Weaken the agent with a switch</b> (<code>--disable-tool</code>, <code>--model</code>) on the same code, so a drop can only come from the weakening.</li>
+  <li><b>Repeat the borderline cases 8-12 times</b> before a full run. It's cheap, and it catches flip rates that a single run hides.</li>
+</ul>
+
+<h2>What I'd warn others about</h2>
+<ul>
+  <li><b>Pass rate stops being informative early.</b> By Tuesday every code-graded dimension was at its ceiling. Everything still wrong was found by the judge, the trajectory checks and repeated runs.</li>
+  <li><b>One run lies.</b> 42/42 was the top of a 40-42 range. Run it three times before believing a change.</li>
+  <li><b>A prompt rule about wording can change behaviour.</b> "An abstention must say what is missing" made the model abstain where it could answer and guess where it couldn't. A schema field plus code did the same job safely.</li>
+  <li><b>Your eval has bugs too.</b> On the held-out set, 4 of 7 lost judge points were the eval's fault: labels missing a real hidden date problem (the agent had named it), and judge facts that were a stale hand copy of the prompt. Look at <i>why</i> a score is low before blaming the agent. If you fix the eval, re-grade the saved answers, don't re-run the agent, and report both numbers.</li>
+  <li><b>Generators renumber steps; check the label text too.</b> Two labels said "step 6" or "step 7" when the log had step 7 or 47.</li>
+  <li><b>Long eval batches and a sleeping laptop:</b> the Mac slept for 80 s mid-run and wall-clock latency blamed the agent. Use <code>caffeinate -i</code>.</li>
+  <li><b>Same-family judge:</b> no Codex access meant no GPT judge, so a Claude judge grades a Claude agent. The hand labels are the only outside check.</li>
+</ul>
+
+<h2>Where is the documentation / Repo</h2>
+<p>Code submitted through <code>bootcamp-submit</code> <span class="muted">(link: <span class="blank">&nbsp;</span>)</span>. In the repo:</p>
+<ul>
+  <li><code>EVALS.md</code>: the five dimensions, dataset and split, graders, judge and agreement, trajectory checks, baseline and variance, weakened agents, Thursday's before/after, the held-out result, and known gaps.</li>
+  <li><code>DECISIONS.md</code>: dated Week 3 decisions and the reflection. <code>PROGRESS.md</code>.</li>
+  <li><code>evals/</code>: <code>graders.py</code>, <code>judge.py</code> + <code>judge_rubric.md</code>, <code>hand_labels.json</code>, <code>trajectory.py</code>, <code>compare.py</code>; results in <code>evals/results/</code> (held-out: <code>20261218T154423.json</code>, re-graded: <code>20261218T154719_retag.json</code>).</li>
+  <li><code>scripts/grader_checks.py</code> (46), <code>scripts/dataset_checks.py</code> (103), <code>scripts/harness_checks.py</code> (46); <code>traces/</code> (one JSON trace per run).</li>
+</ul>
+
+<h2>What I'll demo</h2>
+<ul>
+  <li><b>The product, live</b> (<code>streamlit run app.py</code>): <b>RUN-0007</b>, from preliminary DATE_FORMAT vs OCR_MISREAD at ~0.45 to confirmed <b>DATE_FORMAT at step 6 (~0.95)</b> after reading the screenshot, and the one-page PDF export. <b>RUN-0019</b> (thin log): it asks me, I answer, it confirms <b>POPUP_BLOCKED at step 5</b>.</li>
+  <li><b>One hard case:</b> <b>RUN-0021</b>. The screenshot that would settle it is missing and the log looks exactly like a pop-up. It answers <b>insufficient evidence</b> and says what's missing, where before Thursday it sometimes guessed "dialog" at up to 0.80.</li>
+  <li><b>The eval numbers:</b> the evals failing a weakened agent (98% → 29%), the 3-run variance, Thursday's before/after (root cause 1.75 → 1.94), and the <b>held-out 20/20, root cause 1.65 → 1.85</b>, with how the low first score exposed two bugs in my own eval.</li>
+</ul>
+
+</body>
+</html>

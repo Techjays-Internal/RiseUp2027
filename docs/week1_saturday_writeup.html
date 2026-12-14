@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rise Up — Saturday Write-up · Week 1 · RunDoctor</title>
+<style>
+  @page { size: Letter; margin: 0.9in 1in; }
+  body { font-family: Arial, Helvetica, sans-serif; font-size: 10.5pt; line-height: 1.38; color: #000; }
+  h1 { font-size: 22pt; margin: 0 0 8pt; }
+  h2 { font-size: 14.5pt; margin: 14pt 0 4pt; }
+  p { margin: 0 0 5pt; }
+  ul { margin: 0 0 5pt; padding-left: 18pt; }
+  li { margin: 0 0 3pt; }
+  .meta { margin: 8pt 0 6pt; }
+  .meta b { margin-right: 3pt; }
+  .meta span { margin-right: 14pt; }
+  .blank { display: inline-block; min-width: 90pt; border-bottom: 1px solid #999; }
+  code { font-family: Menlo, Consolas, monospace; font-size: 9.2pt; background: #f2f2f2; padding: 0 2pt; }
+  .muted { color: #555; }
+</style>
+</head>
+<body>
+
+<h1>Rise Up — Saturday Write-up</h1>
+
+<p class="meta">
+  <span><b>Name:</b> <span class="blank">&nbsp;</span></span>
+  <span><b>Team:</b> <span class="blank">&nbsp;</span></span><br>
+  <span><b>Track:</b> Engineering</span>
+  <span><b>Week:</b> 1</span>
+  <br><span><b>Topic / blip:</b> Frameworks · RunDoctor, an evidence-aware root-cause agent for failed RPA/OCR bot runs (LangGraph)</span>
+</p>
+
+<h2>What I tried</h2>
+<p>An AI agent that explains <b>why an automation bot run failed</b> from thin logs. It gives a <b>preliminary</b> diagnosis from the step log with an honest confidence score. If it's unsure, it fetches the screenshot the run already stored, reads it with local OCR, and gives a <b>confirmed</b> cause. When the evidence isn't enough, it answers <b>"insufficient evidence"</b> instead of guessing. I built a no-framework loop first, spiked LangGraph against PydanticAI, then built the agent in <b>LangGraph</b>.</p>
+
+<h2>What worked</h2>
+<ul>
+  <li><b>A two-stage LangGraph agent</b> with 3 read-only tools (<code>get_timeline</code>, <code>get_step</code>, <code>get_screenshot_text</code> via Tesseract). Screenshots can only be reached through a graph edge after a low-confidence diagnosis (&lt; 0.80). Below 0.50 it abstains.</li>
+  <li><b>How I checked it:</b> a golden set of 15 synthetic runs across 3 failure types (OCR misread, date-format mismatch, pop-up blocking a step). Each run has a hidden ground-truth label that the agent never reads. Pass = category and failing step both match. <b>Score: 15/15, in 3 full runs in a row.</b> About 42 s, 19k tokens and 5 LLM calls per run.</li>
+  <li><b>The hard case works:</b> RUN-0007's log looks exactly like an OCR misread. The agent's preliminary confidence was 0.45. It fetched the document screenshot, saw the "DD/MM/YYYY" label, and confirmed <b>DATE_FORMAT at step 6 (0.95)</b>.</li>
+  <li><b>Honesty when evidence is missing:</b> with a run's screenshots deleted, the agent stayed preliminary, asked the operator 2 specific questions, and answered INSUFFICIENT_EVIDENCE.</li>
+  <li><b>A JSON trace for every run</b> (every model call with tokens, latency and stated reason; every tool call with arguments and result). The project works from a fresh clone by following the README.</li>
+</ul>
+
+<h2>What I'd reuse</h2>
+<ul>
+  <li><b>The "staged evidence" pattern:</b> cheap evidence first, expensive evidence only when confidence is low, a human as the last resort, and abstain below a threshold. The stages are <b>graph edges, not prompt instructions</b>, so the model can't skip them. This fits any diagnosis or triage agent.</li>
+  <li><b>Structured decisions instead of native tool calls:</b> the model returns Pydantic-validated JSON <code>{reason, action, step}</code>, with one repair retry, and the graph runs the tool. This is reliable on gateways where function calling is shaky, and every decision carries a reason for the trace.</li>
+  <li><b>Synthetic data with hidden labels:</b> a generator that renders documents and portal pages with Playwright, saves a screenshot per step, and keeps the answer key separate from the agent. It's an eval set you can grow on demand.</li>
+</ul>
+
+<h2>What I'd warn others about</h2>
+<ul>
+  <li><b>A free agent loop over-collects.</b> In my no-framework loop the model fetched every screenshot on every run and never said why. Put the process in code, not in the prompt.</li>
+  <li><b>SubAPI quirk:</b> an assistant message carrying tool calls must have <code>content: ""</code>, not <code>null</code>. Otherwise you get a 400 error ("Only text message content is supported").</li>
+  <li><b>Check that evidence really exists.</b> A log named screenshot files that weren't there, and the agent still called its result "confirmed". It now checks the files, and "confirmed" requires that a screenshot was actually read.</li>
+  <li><b>Confidence near the threshold varies between runs.</b> The same run stopped at preliminary once (0.85) and fetched screenshots another time. Run your evals more than once.</li>
+  <li><b>LangGraph doesn't give you typed output, token tracking or friendly errors.</b> Budget about 200 lines of glue code for those.</li>
+  <li><b>A perfect score on your own synthetic data proves little.</b> Build the edge cases (missing evidence, two issues in one run, prompt injection) early.</li>
+</ul>
+
+<h2>Where is the documentation / Repo</h2>
+<p>Code submitted through <code>bootcamp-submit</code> <span class="muted">(link: <span class="blank">&nbsp;</span>)</span>. In the repo:
+<code>README.md</code> (problem, why an agent, setup, how to run the agent and evals, architecture diagram) ·
+<code>DECISIONS.md</code> (dated decisions, framework choice, Week 1 reflection) ·
+<code>PROGRESS.md</code> · <code>traces/</code> (one JSON trace per run) ·
+<code>evals/results/20261204T092902.json</code> (final eval run).</p>
+
+<h2>What I'll demo</h2>
+<ul>
+  <li><b>Live:</b> <code>python -m rundoctor RUN-0007</code>. The output follows the investigation: Input → Stage 1 (logs only) → preliminary diagnosis at 0.45 → decision → Stage 2 (screenshot OCR) → confirmed DATE_FORMAT at 0.95 → result with root cause, evidence, fix, prevention and what to start logging.</li>
+  <li><b>A second failure type:</b> RUN-0011, a "Session Expiring" pop-up blocks step 6, confirmed by its screenshot.</li>
+  <li><b>The 15/15 eval table</b> from the golden-set run.</li>
+</ul>
+
+</body>
+</html>
