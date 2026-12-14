@@ -1,0 +1,45 @@
+{
+ "brief": {
+  "id": "e01_threadpool_tools",
+  "category": "async",
+  "difficulty": "medium",
+  "framework": "anthropic",
+  "brief": "An Anthropic agent that runs its tools in a concurrent.futures.ThreadPoolExecutor: run_lint (subprocess.run [\"ruff\", \"check\"]), read_source (Path.read_text) and write_fix (Path.write_text)."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.0567088,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"threadpool-lint-agent\"\nversion = \"0.1.0\"\ndescription = \"Anthropic tool-use agent that runs lint/read/write tools in a ThreadPoolExecutor (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"anthropic>=0.40\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# threadpool-lint-agent\n\nAn Anthropic tool-use agent that fixes lint problems. Each turn calls\n`client.messages.create`; when the model requests several tools at once they run\nconcurrently in a `concurrent.futures.ThreadPoolExecutor`.\n\nTools: `run_lint` (`subprocess.run([\"ruff\", \"check\", ...])`), `read_source`\n(`Path.read_text`) and `write_fix` (`Path.write_text`).\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "lintbot/__init__.py",
+    "content": ""
+   },
+   {
+    "path": "lintbot/tools.py",
+    "content": "\"\"\"Tools exposed to the model, plus their Anthropic schemas.\"\"\"\n\nimport subprocess\nfrom pathlib import Path\n\n\ndef run_lint(path: str) -> str:\n    \"\"\"Run ruff on a path and return its report.\"\"\"\n    proc = subprocess.run([\"ruff\", \"check\", path], capture_output=True, text=True, timeout=60)\n    return proc.stdout or proc.stderr or \"clean\"\n\n\ndef read_source(path: str) -> str:\n    \"\"\"Return the text of a source file.\"\"\"\n    return Path(path).read_text()\n\n\ndef write_fix(path: str, content: str) -> str:\n    \"\"\"Overwrite a source file with the fixed content.\"\"\"\n    Path(path).write_text(content)\n    return f\"wrote {len(content)} chars to {path}\"\n\n\ndef _schema(name: str, desc: str, props: dict) -> dict:\n    return {\n        \"name\": name,\n        \"description\": desc,\n        \"input_schema\": {\"type\": \"object\", \"properties\": props, \"required\": list(props)},\n    }\n\n\n_STR = {\"type\": \"string\"}\nTOOLS = [\n    _schema(\"run_lint\", \"Run ruff check on a path\", {\"path\": _STR}),\n    _schema(\"read_source\", \"Read a source file\", {\"path\": _STR}),\n    _schema(\"write_fix\", \"Write fixed source to a file\", {\"path\": _STR, \"content\": _STR}),\n]\nTOOL_FUNCS = {\"run_lint\": run_lint, \"read_source\": read_source, \"write_fix\": write_fix}\n"
+   },
+   {
+    "path": "lintbot/agent.py",
+    "content": "\"\"\"Agent loop: one model call per turn, requested tools run in a thread pool.\"\"\"\n\nimport os\nfrom concurrent.futures import ThreadPoolExecutor\n\nimport anthropic\n\nfrom lintbot.tools import TOOL_FUNCS, TOOLS\n\nMODEL = os.environ.get(\"LINTBOT_MODEL\", \"claude-sonnet-4-5\")\nSYSTEM = \"You fix ruff findings. Read the file, then write a corrected version.\"\n\n\nclass LintAgent:\n    def __init__(self, client=None) -> None:\n        self.client = client or anthropic.Anthropic()\n\n    def step(self, messages: list[dict]):\n        return self.client.messages.create(\n            model=MODEL, max_tokens=2048, system=SYSTEM, tools=TOOLS, messages=messages\n        )\n\n    def _run_tool(self, block) -> dict:\n        try:\n            out = TOOL_FUNCS[block.name](**block.input)\n            return {\"type\": \"tool_result\", \"tool_use_id\": block.id, \"content\": str(out)}\n        except Exception as exc:  # report failures to the model\n            return {\"type\": \"tool_result\", \"tool_use_id\": block.id, \"content\": f\"error: {exc}\", \"is_error\": True}\n\n    def run(self, task: str, max_turns: int = 6) -> str:\n        messages = [{\"role\": \"user\", \"content\": task}]\n        for _ in range(max_turns):\n            resp = self.step(messages)\n            calls = [b for b in resp.content if b.type == \"tool_use\"]\n            if not calls:\n                return \"\".join(b.text for b in resp.content if b.type == \"text\")\n            messages.append({\"role\": \"assistant\", \"content\": resp.content})\n            with ThreadPoolExecutor(max_workers=4) as pool:\n                results = list(pool.map(self._run_tool, calls))\n            messages.append({\"role\": \"user\", \"content\": results})\n        return \"turn limit\"\n\n\nif __name__ == \"__main__\":\n    print(LintAgent().run(\"Lint and fix src/example.py\"))\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\nfor name in (\"anthropic\",):\n    sys.modules[name] = types.ModuleType(name)\nsys.modules[\"anthropic\"].Anthropic = object\n"
+   },
+   {
+    "path": "tests/test_lintbot.py",
+    "content": "import types\n\nfrom lintbot import tools\nfrom lintbot.agent import LintAgent\n\n\ndef _use(id_, name, **inp):\n    return types.SimpleNamespace(type=\"tool_use\", id=id_, name=name, input=inp)\n\n\ndef _resp(*blocks):\n    return types.SimpleNamespace(content=list(blocks))\n\n\ndef _client(replies, seen):\n    def create(**kw):\n        seen.append(list(kw[\"messages\"]))\n        return replies.pop(0)\n\n    return types.SimpleNamespace(messages=types.SimpleNamespace(create=create))\n\n\ndef test_parallel_tools(tmp_path, monkeypatch):\n    src = tmp_path / \"a.py\"\n    src.write_text(\"import os\\n\")\n    fake = types.SimpleNamespace(stdout=\"F401 unused import\", stderr=\"\")\n    monkeypatch.setattr(tools.subprocess, \"run\", lambda cmd, **kw: fake)\n    replies = [\n        _resp(_use(\"1\", \"run_lint\", path=str(src)), _use(\"2\", \"read_source\", path=str(src))),\n        _resp(types.SimpleNamespace(type=\"text\", text=\"done\")),\n    ]\n    seen = []\n    assert LintAgent(_client(replies, seen)).run(\"fix\") == \"done\"\n    results = seen[1][-1][\"content\"]\n    assert [r[\"tool_use_id\"] for r in results] == [\"1\", \"2\"]\n    assert \"F401\" in results[0][\"content\"] and \"import os\" in results[1][\"content\"]\n\n\ndef test_write_fix(tmp_path):\n    src = tmp_path / \"b.py\"\n    tools.write_fix(str(src), \"x = 1\\n\")\n    assert tools.read_source(str(src)) == \"x = 1\\n\"\n"
+   }
+  ],
+  "ground_truth": "# Edge case: Anthropic agent whose tools (shell, file read, file write) are dispatched concurrently through concurrent.futures.ThreadPoolExecutor.\nrepo: threadpool-lint-agent\nframeworks: [anthropic]\nsession_source: generated\nendpoints:\n  - {file: lintbot/agent.py, symbol: LintAgent.step, kind: llm, position: outlet}\n  - {file: lintbot/tools.py, symbol: run_lint, kind: shell, position: outlet}\n  - {file: lintbot/tools.py, symbol: read_source, kind: file, position: inlet}\n  - {file: lintbot/tools.py, symbol: write_fix, kind: file, position: outlet}\ngaps: [lintbot/tools.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "LintAgent._run_tool and run are dispatch wrappers, so they are not labelled as endpoints. run_lint is labelled shell/outlet, following the convention that subprocess tools are shell. Tests stub only `anthropic`. test_parallel_tools patches subprocess.run on the shared subprocess module. pool.map keeps results in input order, so the tool_use_id order assertion is deterministic. I did not run the tests."
+ }
+}

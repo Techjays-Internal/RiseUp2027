@@ -1,0 +1,37 @@
+{
+ "brief": {
+  "id": "e01_single_script",
+  "category": "layout",
+  "difficulty": "easy",
+  "framework": "openai",
+  "brief": "A single-file agent: agent.py at the repo root (no package), plus tests/test_agent.py. It uses the OpenAI Responses API (client.responses.create) and one shell tool that runs \"git log -n 5\" with subprocess.run (argument list)."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.04613950000000001,
+ "parsed": {
+  "files": [
+   {
+    "path": "agent.py",
+    "content": "\"\"\"Single-file agent: OpenAI Responses API with one shell tool (git log).\"\"\"\n\nimport os\nimport subprocess\n\nfrom openai import OpenAI\n\nMODEL = os.environ.get(\"GITLOG_MODEL\", \"gpt-4o-mini\")\n\nTOOLS = [\n    {\n        \"type\": \"function\",\n        \"name\": \"git_log\",\n        \"description\": \"Show the 5 most recent commits of the current repository.\",\n        \"parameters\": {\"type\": \"object\", \"properties\": {}, \"required\": []},\n    }\n]\n\n\ndef git_log() -> str:\n    \"\"\"Run `git log -n 5` and return its output.\"\"\"\n    result = subprocess.run([\"git\", \"log\", \"-n\", \"5\"], capture_output=True, text=True, check=False)\n    return result.stdout or result.stderr\n\n\ndef call_model(client, input_items: list):\n    return client.responses.create(model=MODEL, input=input_items, tools=TOOLS)\n\n\ndef run(question: str, client=None, max_turns: int = 4) -> str:\n    client = client or OpenAI(api_key=os.environ.get(\"OPENAI_API_KEY\"))\n    input_items = [{\"role\": \"user\", \"content\": question}]\n    for _ in range(max_turns):\n        response = call_model(client, input_items)\n        calls = [item for item in response.output if item.type == \"function_call\"]\n        if not calls:\n            return response.output_text\n        input_items += list(response.output)\n        for call in calls:\n            input_items.append({\"type\": \"function_call_output\", \"call_id\": call.call_id, \"output\": git_log()})\n    return \"turn limit\"\n\n\nif __name__ == \"__main__\":\n    print(run(\"Summarise the latest commits in this repo.\"))\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\nfor name in (\"openai\",):\n    sys.modules[name] = types.ModuleType(name)\nsys.modules[\"openai\"].OpenAI = object\n"
+   },
+   {
+    "path": "tests/test_agent.py",
+    "content": "import types\n\nimport agent\n\n\ndef test_git_log_uses_argument_list(monkeypatch):\n    seen = {}\n\n    def fake_run(cmd, **kw):\n        seen[\"cmd\"] = cmd\n        return types.SimpleNamespace(stdout=\"commit abc\", stderr=\"\")\n\n    monkeypatch.setattr(agent.subprocess, \"run\", fake_run)\n    assert agent.git_log() == \"commit abc\"\n    assert seen[\"cmd\"] == [\"git\", \"log\", \"-n\", \"5\"]\n\n\ndef test_run_executes_tool_then_answers(monkeypatch):\n    monkeypatch.setattr(agent, \"git_log\", lambda: \"commit abc\")\n    call = types.SimpleNamespace(type=\"function_call\", call_id=\"c1\", name=\"git_log\")\n    replies = [\n        types.SimpleNamespace(output=[call], output_text=\"\"),\n        types.SimpleNamespace(output=[], output_text=\"one commit\"),\n    ]\n    inputs = []\n\n    def create(**kw):\n        inputs.append(list(kw[\"input\"]))\n        return replies.pop(0)\n\n    client = types.SimpleNamespace(responses=types.SimpleNamespace(create=create))\n    assert agent.run(\"what changed?\", client) == \"one commit\"\n    assert inputs[1][-1] == {\"type\": \"function_call_output\", \"call_id\": \"c1\", \"output\": \"commit abc\"}\n"
+   },
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"git-log-agent\"\nversion = \"0.1.0\"\ndescription = \"Single-script OpenAI Responses agent with a git log shell tool (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"openai>=1.50\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# git-log-agent\n\nA single-file agent (`agent.py`, no package) built on the OpenAI Responses API\n(`client.responses.create`). It exposes one tool, `git_log`, which runs\n`git log -n 5` through `subprocess.run` with an argument list.\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: single script at repo root (no package), Responses API, one shell tool.\nrepo: git-log-agent\nframeworks: [openai]\nsession_source: generated\nendpoints:\n  - {file: agent.py, symbol: call_model, kind: llm, position: outlet}\n  - {file: agent.py, symbol: git_log, kind: shell, position: outlet}\ngaps: [agent.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "Not executed. Check: llm endpoint is call_model (it holds client.responses.create); run() is the loop wrapper, not an endpoint. git_log is a read-only shell tool, labelled outlet (shell action) rather than inlet; adjust if the convention differs. Tests stub openai, monkeypatch subprocess.run, and make no real subprocess calls. Both endpoints are in agent.py, so gaps lists that file."
+ }
+}

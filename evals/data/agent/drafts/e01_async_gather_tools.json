@@ -1,0 +1,49 @@
+{
+ "brief": {
+  "id": "e01_async_gather_tools",
+  "category": "async",
+  "difficulty": "medium",
+  "framework": "openai",
+  "brief": "AsyncOpenAI agent whose tools (get_stock_price via httpx.AsyncClient, get_news via httpx.AsyncClient) run concurrently with asyncio.gather. Agent loop, tools and schemas in three separate modules."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.051524299999999995,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"async-market-agent\"\nversion = \"0.1.0\"\ndescription = \"AsyncOpenAI agent with concurrent httpx tools via asyncio.gather (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"openai>=1.50\", \"httpx>=0.27\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# async-market-agent\n\nAn async market assistant on `AsyncOpenAI`. Each turn awaits one chat completion and\nruns every requested tool concurrently with `asyncio.gather`. The agent loop\n(`market/agent.py`), the tools (`market/tools.py`) and the function schemas\n(`market/schemas.py`) live in separate modules. Tools: `get_stock_price` and `get_news`,\nboth using `httpx.AsyncClient`.\n\nSet `OPENAI_API_KEY` and optionally `QUOTE_API_URL` / `NEWS_API_URL` before running.\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "market/__init__.py",
+    "content": ""
+   },
+   {
+    "path": "market/schemas.py",
+    "content": "\"\"\"OpenAI function schemas for the market tools.\"\"\"\n\n\ndef _schema(name: str, desc: str, arg: str) -> dict:\n    return {\n        \"type\": \"function\",\n        \"function\": {\n            \"name\": name,\n            \"description\": desc,\n            \"parameters\": {\"type\": \"object\", \"properties\": {arg: {\"type\": \"string\"}}, \"required\": [arg]},\n        },\n    }\n\n\nTOOL_SCHEMAS = [\n    _schema(\"get_stock_price\", \"Latest price for a ticker symbol\", \"symbol\"),\n    _schema(\"get_news\", \"Recent headlines about a topic\", \"topic\"),\n]\n"
+   },
+   {
+    "path": "market/tools.py",
+    "content": "\"\"\"Async tools backed by httpx.\"\"\"\n\nimport os\n\nimport httpx\n\nQUOTE_URL = os.environ.get(\"QUOTE_API_URL\", \"https://quotes.example.test/price\")\nNEWS_URL = os.environ.get(\"NEWS_API_URL\", \"https://news.example.test/search\")\n\n\nasync def get_stock_price(symbol: str) -> dict:\n    \"\"\"Fetch the latest price for a symbol.\"\"\"\n    async with httpx.AsyncClient(timeout=10) as client:\n        resp = await client.get(QUOTE_URL, params={\"symbol\": symbol})\n        return {\"symbol\": symbol, \"price\": resp.json()[\"price\"]}\n\n\nasync def get_news(topic: str) -> list[str]:\n    \"\"\"Fetch up to five headlines for a topic.\"\"\"\n    async with httpx.AsyncClient(timeout=10) as client:\n        resp = await client.get(NEWS_URL, params={\"q\": topic})\n        return resp.json()[\"headlines\"][:5]\n\n\nTOOL_FUNCS = {\"get_stock_price\": get_stock_price, \"get_news\": get_news}\n"
+   },
+   {
+    "path": "market/agent.py",
+    "content": "\"\"\"Async agent loop: one awaited model call per turn, tools run concurrently.\"\"\"\n\nimport asyncio\nimport json\nimport os\n\nfrom openai import AsyncOpenAI\n\nfrom market.schemas import TOOL_SCHEMAS\nfrom market.tools import TOOL_FUNCS\n\nMODEL = os.environ.get(\"MARKET_MODEL\", \"gpt-4o-mini\")\n\n\nclass MarketAgent:\n    def __init__(self, client: AsyncOpenAI | None = None) -> None:\n        self.client = client or AsyncOpenAI()\n\n    async def step(self, messages: list[dict]):\n        return await self.client.chat.completions.create(\n            model=MODEL, messages=messages, tools=TOOL_SCHEMAS\n        )\n\n    async def _run_tool(self, call) -> dict:\n        result = await TOOL_FUNCS[call.function.name](**json.loads(call.function.arguments))\n        return {\"role\": \"tool\", \"tool_call_id\": call.id, \"content\": json.dumps(result)}\n\n    async def run(self, question: str, max_turns: int = 5) -> str:\n        messages = [{\"role\": \"user\", \"content\": question}]\n        for _ in range(max_turns):\n            msg = (await self.step(messages)).choices[0].message\n            if not msg.tool_calls:\n                return msg.content\n            messages.append({\"role\": \"assistant\", \"content\": msg.content, \"tool_calls\": msg.tool_calls})\n            messages.extend(await asyncio.gather(*(self._run_tool(c) for c in msg.tool_calls)))\n        return \"turn limit\"\n\n\nif __name__ == \"__main__\":\n    print(asyncio.run(MarketAgent().run(\"How is ACME stock doing and what is the news?\")))\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\nfor name in (\"openai\", \"httpx\"):\n    sys.modules[name] = types.ModuleType(name)\nsys.modules[\"openai\"].AsyncOpenAI = object\nsys.modules[\"httpx\"].AsyncClient = None\n"
+   },
+   {
+    "path": "tests/test_market.py",
+    "content": "import asyncio\nimport types\n\nfrom market import tools\nfrom market.agent import MarketAgent\n\n\ndef _resp(content=None, tool_calls=None):\n    msg = types.SimpleNamespace(content=content, tool_calls=tool_calls)\n    return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)])\n\n\nclass FakeHttp:\n    def __init__(self, timeout):\n        pass\n\n    async def __aenter__(self):\n        return self\n\n    async def __aexit__(self, *exc):\n        return False\n\n    async def get(self, url, params=None):\n        data = {\"price\": 42.5} if \"symbol\" in params else {\"headlines\": [\"a\", \"b\"]}\n        return types.SimpleNamespace(json=lambda: data)\n\n\ndef _call(id_, name, args):\n    return types.SimpleNamespace(id=id_, function=types.SimpleNamespace(name=name, arguments=args))\n\n\ndef test_tools_run_via_gather(monkeypatch):\n    monkeypatch.setattr(tools.httpx, \"AsyncClient\", FakeHttp)\n    calls = [_call(\"a\", \"get_stock_price\", '{\"symbol\": \"ACME\"}'), _call(\"b\", \"get_news\", '{\"topic\": \"ACME\"}')]\n    replies = [_resp(tool_calls=calls), _resp(content=\"done\")]\n    seen = []\n\n    async def create(**kw):\n        seen.append(list(kw[\"messages\"]))\n        return replies.pop(0)\n\n    client = types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create)))\n    assert asyncio.run(MarketAgent(client).run(\"acme?\")) == \"done\"\n    tool_msgs = [m for m in seen[1] if m.get(\"role\") == \"tool\"]\n    assert [m[\"tool_call_id\"] for m in tool_msgs] == [\"a\", \"b\"]\n    assert \"42.5\" in tool_msgs[0][\"content\"]\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: AsyncOpenAI agent, two httpx.AsyncClient tools run concurrently via asyncio.gather; loop, tools, schemas in separate modules.\nrepo: async-market-agent\nframeworks: [openai]\nsession_source: generated\nendpoints:\n  - {file: market/agent.py, symbol: MarketAgent.step, kind: llm, position: outlet}\n  - {file: market/tools.py, symbol: get_stock_price, kind: tool, position: inlet}\n  - {file: market/tools.py, symbol: get_news, kind: tool, position: inlet}\ngaps: [market/tools.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "Not executed. Tests stub openai/httpx; the fake AsyncClient's get takes params and checks \"symbol\" in params. _run_tool and run are wrappers, not endpoints. schemas.py has no endpoints."
+ }
+}

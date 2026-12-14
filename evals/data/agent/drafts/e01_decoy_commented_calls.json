@@ -1,0 +1,49 @@
+{
+ "brief": {
+  "id": "e01_decoy_commented_calls",
+  "category": "adversarial",
+  "difficulty": "medium",
+  "framework": "openai",
+  "brief": "Precision trap: one real OpenAI chat.completions.create call in agent.py, plus decoys that must NOT count as endpoints: a commented-out client.messages.create line, an example call inside a docstring, a string constant holding \"client.chat.completions.create(model=...)\" used only in a help message, and a dead function in examples_doc.py whose body is only a docstring showing an SDK call."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.0458372,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"decoy-commented-calls\"\nversion = \"0.1.0\"\ndescription = \"One real OpenAI call surrounded by commented, docstring and string decoys (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"openai>=1.50\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# decoy-commented-calls\n\nA tiny Q&A helper with exactly one real model call: `ask` in `qa/agent.py`\n(`client.chat.completions.create`). The rest of the repo only *mentions* SDK\ncalls and must not be counted as endpoints:\n\n- a commented-out `client.messages.create` line in `qa/agent.py`\n- a usage example inside a docstring in `qa/agent.py`\n- a help-message string constant in `qa/cli_help.py`\n- a dead function in `qa/examples_doc.py` whose body is only a docstring\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "qa/__init__.py",
+    "content": ""
+   },
+   {
+    "path": "qa/agent.py",
+    "content": "\"\"\"Single-shot question answering with the OpenAI SDK.\n\nExample (documentation only):\n\n    client = OpenAI()\n    client.chat.completions.create(model=\"gpt-4o-mini\", messages=[...])\n\"\"\"\n\nimport os\nimport sys\n\nfrom openai import OpenAI\n\nfrom qa.cli_help import help_text\n\nMODEL = os.environ.get(\"QA_MODEL\", \"gpt-4o-mini\")\n\n\ndef ask(question: str, client=None, model: str = MODEL) -> str:\n    \"\"\"Send one question to the model and return the text of the answer.\"\"\"\n    client = client or OpenAI()\n    # Old Anthropic-based path, kept for reference:\n    # resp = client.messages.create(model=\"claude-sonnet\", max_tokens=256, messages=[])\n    resp = client.chat.completions.create(\n        model=model,\n        messages=[\n            {\"role\": \"system\", \"content\": \"Answer briefly.\"},\n            {\"role\": \"user\", \"content\": question},\n        ],\n    )\n    return resp.choices[0].message.content\n\n\nif __name__ == \"__main__\":\n    if len(sys.argv) < 2 or not os.environ.get(\"OPENAI_API_KEY\"):\n        print(help_text())\n    else:\n        print(ask(\" \".join(sys.argv[1:])))\n"
+   },
+   {
+    "path": "qa/cli_help.py",
+    "content": "\"\"\"Help text for the command line entry point.\"\"\"\n\nSDK_HINT = \"client.chat.completions.create(model=...)\"\n\n\ndef help_text() -> str:\n    return (\n        \"usage: python -m qa.agent QUESTION\\n\"\n        \"Set OPENAI_API_KEY first. Under the hood this runs \" + SDK_HINT + \".\"\n    )\n"
+   },
+   {
+    "path": "qa/examples_doc.py",
+    "content": "\"\"\"Documentation-only examples; nothing here is executed by the app.\"\"\"\n\n\ndef example_usage():\n    \"\"\"Show how an Anthropic call looks.\n\n    client = anthropic.Anthropic()\n    client.messages.create(model=\"claude-sonnet\", max_tokens=100, messages=[])\n    \"\"\"\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\nfor name in (\"openai\",):\n    sys.modules[name] = types.ModuleType(name)\nsys.modules[\"openai\"].OpenAI = object\n"
+   },
+   {
+    "path": "tests/test_agent.py",
+    "content": "import types\n\nfrom qa.agent import ask\nfrom qa.cli_help import help_text\nfrom qa.examples_doc import example_usage\n\n\ndef test_ask_uses_fake_client():\n    seen = {}\n\n    def create(**kw):\n        seen.update(kw)\n        msg = types.SimpleNamespace(content=\"42\")\n        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)])\n\n    client = types.SimpleNamespace(\n        chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create))\n    )\n    assert ask(\"meaning?\", client=client, model=\"m\") == \"42\"\n    assert seen[\"model\"] == \"m\"\n    assert seen[\"messages\"][-1][\"content\"] == \"meaning?\"\n\n\ndef test_decoys_are_inert():\n    assert \"OPENAI_API_KEY\" in help_text()\n    assert example_usage() is None\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: precision trap; one real OpenAI call, decoys in a comment, docstrings and a string constant must not count.\nrepo: decoy-commented-calls\nframeworks: [openai]\nsession_source: generated\nendpoints:\n  - {file: qa/agent.py, symbol: ask, kind: llm, position: outlet}\ngaps: []\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "Only qa/agent.py:ask is an endpoint. Decoys: comment line and module docstring in agent.py, SDK_HINT string in cli_help.py, example_usage in examples_doc.py (docstring-only body). gaps is empty since the openai SDK is auto-instrumented. Tests were not executed here; they rely only on stdlib and pytest, with openai stubbed in conftest."
+ }
+}

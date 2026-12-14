@@ -1,0 +1,49 @@
+{
+ "brief": {
+  "id": "e01_js_noise",
+  "category": "negative",
+  "difficulty": "medium",
+  "framework": "none",
+  "brief": "A Node.js agent (package.json, src/agent.js calling the openai JS SDK) plus one Python helper scripts/format_logs.py that only reformats a log string (pure function, no I/O). Python endpoints: none. Tests: tests/test_format.py for the Python helper."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.0450476,
+ "parsed": {
+  "files": [
+   {
+    "path": "package.json",
+    "content": "{\n  \"name\": \"log-summary-agent\",\n  \"version\": \"0.1.0\",\n  \"description\": \"Node.js agent that summarises log lines with the openai JS SDK\",\n  \"type\": \"module\",\n  \"main\": \"src/agent.js\",\n  \"scripts\": {\n    \"start\": \"node src/agent.js\"\n  },\n  \"dependencies\": {\n    \"openai\": \"^4.60.0\"\n  }\n}\n"
+   },
+   {
+    "path": "src/agent.js",
+    "content": "// Node.js agent: asks the model to summarise a block of log lines.\nimport OpenAI from \"openai\";\n\nconst MODEL = process.env.LOG_AGENT_MODEL ?? \"gpt-4o-mini\";\n\nexport async function summarise(logText, client = new OpenAI()) {\n  const resp = await client.chat.completions.create({\n    model: MODEL,\n    messages: [\n      { role: \"system\", content: \"Summarise the log lines in two sentences.\" },\n      { role: \"user\", content: logText },\n    ],\n  });\n  return resp.choices[0].message.content;\n}\n\nif (import.meta.url === `file://${process.argv[1]}`) {\n  const sample = \"2026-01-01T10:00:00Z|INFO|agent|started\";\n  summarise(sample).then(console.log);\n}\n"
+   },
+   {
+    "path": "scripts/__init__.py",
+    "content": ""
+   },
+   {
+    "path": "scripts/format_logs.py",
+    "content": "\"\"\"Pure helper that reformats pipe-delimited log strings (no I/O).\"\"\"\n\n\ndef format_log_line(raw: str) -> str:\n    \"\"\"Turn 'ts|level|source|message' into a readable line.\n\n    Lines that do not have four fields are returned stripped, unchanged.\n    \"\"\"\n    parts = raw.strip().split(\"|\", 3)\n    if len(parts) != 4:\n        return raw.strip()\n    ts, level, source, message = parts\n    date, _, clock = ts.rstrip(\"Z\").partition(\"T\")\n    return f\"[{level.upper():<5}] {date} {clock} {source}: {message}\"\n\n\ndef format_logs(text: str) -> str:\n    \"\"\"Format every non-empty line of a multi-line log string.\"\"\"\n    return \"\\n\".join(format_log_line(line) for line in text.splitlines() if line.strip())\n\n\nif __name__ == \"__main__\":\n    print(format_logs(\"2026-01-01T10:00:00Z|INFO|agent|started\"))\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\n# The Python helper has no third-party imports; stub anything that might be\n# pulled in by accident so the suite stays offline.\nfor name in (\"openai\",):\n    sys.modules.setdefault(name, types.ModuleType(name))\n"
+   },
+   {
+    "path": "tests/test_format.py",
+    "content": "from scripts.format_logs import format_log_line, format_logs\n\n\ndef test_formats_line():\n    raw = \"2026-01-01T10:00:00Z|INFO|agent|started\"\n    assert format_log_line(raw) == \"[INFO ] 2026-01-01 10:00:00 agent: started\"\n\n\ndef test_malformed_line_is_stripped():\n    assert format_log_line(\"  not a log  \") == \"not a log\"\n\n\ndef test_multiline_skips_blanks():\n    text = \"2026-01-01T10:00:00Z|warn|db|slow\\n\\n2026-01-01T10:00:01Z|error|db|down\\n\"\n    assert format_logs(text).splitlines() == [\n        \"[WARN ] 2026-01-01 10:00:00 db: slow\",\n        \"[ERROR] 2026-01-01 10:00:01 db: down\",\n    ]\n"
+   },
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"js-noise-logs\"\nversion = \"0.1.0\"\ndescription = \"Node.js openai agent plus a pure Python log formatter (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = []\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# js-noise-logs\n\nA Node.js agent (`src/agent.js`, openai JS SDK) that summarises log lines, plus a\nPython helper `scripts/format_logs.py` that only reformats a log string. The helper\nis a pure function with no I/O and no model calls; the Python side has no agent endpoints.\n\nRun the tests with `pytest`.\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: JS-only agent (openai JS SDK) next to a pure Python helper; no Python endpoints.\nrepo: js-noise-logs\nframeworks: []\nsession_source: generated\nendpoints: []\ngaps: []\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "Pyproject name is js-noise-logs (kebab-case). frameworks is [] because the openai import is JavaScript only; change if the scanner labels JS SDK imports. Tests import only stdlib; conftest stub is defensive. Not executed here; expected outputs checked by hand (level padded to 5 chars: \"INFO \" and \"WARN \", \"ERROR\")."
+ }
+}

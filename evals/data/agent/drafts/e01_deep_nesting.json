@@ -1,0 +1,49 @@
+{
+ "brief": {
+  "id": "e01_deep_nesting",
+  "category": "layout",
+  "difficulty": "medium",
+  "framework": "openai",
+  "brief": "The LLM call is five package levels deep (corp/platform/ai/agents/core/llm.py) and reached through relative imports; tools live in corp/platform/ai/agents/tools/fs.py (read_config reads a file; write_report writes a file)."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.05922169999999999,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"deep-nesting-agent\"\nversion = \"0.1.0\"\ndescription = \"Config-reading report agent with a five-level-deep LLM client (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"openai>=1.50\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# deep-nesting-agent\n\nA small OpenAI tool-calling agent laid out as a deep package tree. The model call lives\nin `corp/platform/ai/agents/core/llm.py` (five package levels down) and is reached from\n`corp/platform/ai/agents/runner.py` through relative imports (`.core.llm`, `.tools.fs`).\n\nTools (`corp/platform/ai/agents/tools/fs.py`): `read_config` reads a file and\n`write_report` writes one. Only `agents/` has an `__init__.py`; the levels above it are\nnamespace packages.\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "corp/platform/ai/agents/__init__.py",
+    "content": "\"\"\"Agent package.\"\"\"\n"
+   },
+   {
+    "path": "corp/platform/ai/agents/core/llm.py",
+    "content": "\"\"\"Thin chat-completions client; the only place the model is called.\"\"\"\n\nimport os\n\nfrom openai import OpenAI\n\nMODEL = os.environ.get(\"AGENT_MODEL\", \"gpt-4o-mini\")\n\n\nclass LLMClient:\n    def __init__(self, client: OpenAI | None = None) -> None:\n        self.client = client or OpenAI()\n\n    def complete(self, messages: list[dict], tools: list[dict] | None = None):\n        resp = self.client.chat.completions.create(model=MODEL, messages=messages, tools=tools)\n        return resp.choices[0].message\n"
+   },
+   {
+    "path": "corp/platform/ai/agents/tools/fs.py",
+    "content": "\"\"\"Filesystem tools exposed to the model.\"\"\"\n\nfrom pathlib import Path\n\n\ndef read_config(path: str) -> str:\n    \"\"\"Return the text of a config file.\"\"\"\n    return Path(path).read_text()\n\n\ndef write_report(path: str, body: str) -> str:\n    \"\"\"Write the report body to a file and return the path.\"\"\"\n    Path(path).write_text(body)\n    return path\n\n\ndef _schema(name: str, desc: str, props: list[str]) -> dict:\n    return {\n        \"type\": \"function\",\n        \"function\": {\n            \"name\": name,\n            \"description\": desc,\n            \"parameters\": {\n                \"type\": \"object\",\n                \"properties\": {p: {\"type\": \"string\"} for p in props},\n                \"required\": props,\n            },\n        },\n    }\n\n\nTOOLS = [\n    _schema(\"read_config\", \"Read a config file\", [\"path\"]),\n    _schema(\"write_report\", \"Write a report file\", [\"path\", \"body\"]),\n]\nTOOL_FUNCS = {\"read_config\": read_config, \"write_report\": write_report}\n"
+   },
+   {
+    "path": "corp/platform/ai/agents/runner.py",
+    "content": "\"\"\"Agent loop wiring the deep LLM client to the filesystem tools.\"\"\"\n\nimport json\n\nfrom .core.llm import LLMClient\nfrom .tools.fs import TOOL_FUNCS, TOOLS\n\n\nclass ReportAgent:\n    def __init__(self, llm: LLMClient | None = None) -> None:\n        self.llm = llm or LLMClient()\n\n    def run(self, task: str, max_turns: int = 4) -> str:\n        messages = [{\"role\": \"user\", \"content\": task}]\n        for _ in range(max_turns):\n            msg = self.llm.complete(messages, TOOLS)\n            if not msg.tool_calls:\n                return msg.content\n            messages.append({\"role\": \"assistant\", \"content\": msg.content, \"tool_calls\": msg.tool_calls})\n            for call in msg.tool_calls:\n                result = TOOL_FUNCS[call.function.name](**json.loads(call.function.arguments))\n                messages.append({\"role\": \"tool\", \"tool_call_id\": call.id, \"content\": str(result)})\n        return \"turn limit\"\n\n\nif __name__ == \"__main__\":\n    print(ReportAgent().run(\"Read settings.toml and write a summary to report.txt\"))\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\nopenai = types.ModuleType(\"openai\")\nopenai.OpenAI = object\nsys.modules[\"openai\"] = openai\n"
+   },
+   {
+    "path": "tests/test_agent.py",
+    "content": "import json\nimport types\n\nfrom corp.platform.ai.agents.core.llm import LLMClient\nfrom corp.platform.ai.agents.runner import ReportAgent\nfrom corp.platform.ai.agents.tools import fs\n\n\ndef _client(replies):\n    def create(**kw):\n        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=replies.pop(0))])\n\n    return types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create)))\n\n\ndef _msg(content=None, calls=None):\n    return types.SimpleNamespace(content=content, tool_calls=calls)\n\n\ndef _call(id_, name, args):\n    return types.SimpleNamespace(id=id_, function=types.SimpleNamespace(name=name, arguments=json.dumps(args)))\n\n\ndef test_tools_roundtrip(tmp_path):\n    cfg = tmp_path / \"a.toml\"\n    cfg.write_text(\"x=1\")\n    assert fs.read_config(str(cfg)) == \"x=1\"\n    out = tmp_path / \"r.txt\"\n    fs.write_report(str(out), \"done\")\n    assert out.read_text() == \"done\"\n\n\ndef test_agent_reads_then_writes(tmp_path):\n    cfg = tmp_path / \"a.toml\"\n    cfg.write_text(\"x=1\")\n    out = tmp_path / \"r.txt\"\n    replies = [\n        _msg(calls=[_call(\"1\", \"read_config\", {\"path\": str(cfg)})]),\n        _msg(calls=[_call(\"2\", \"write_report\", {\"path\": str(out), \"body\": \"x is 1\"})]),\n        _msg(content=\"finished\"),\n    ]\n    agent = ReportAgent(LLMClient(_client(replies)))\n    assert agent.run(\"summarise\") == \"finished\"\n    assert out.read_text() == \"x is 1\"\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: deep nesting - LLM call five package levels down (core/llm.py), reached via relative imports; tools in a sibling subpackage.\nrepo: deep-nesting-agent\nframeworks: [openai]\nsession_source: generated\nendpoints:\n  - {file: corp/platform/ai/agents/core/llm.py, symbol: LLMClient.complete, kind: llm, position: outlet}\n  - {file: corp/platform/ai/agents/tools/fs.py, symbol: read_config, kind: file, position: inlet}\n  - {file: corp/platform/ai/agents/tools/fs.py, symbol: write_report, kind: file, position: outlet}\ngaps: [corp/platform/ai/agents/tools/fs.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "Only agents/ has __init__.py (keeps file count at 8); corp, platform, ai, core, tools are namespace packages, and relative imports still work. Tests not executed here; they use only stdlib and pytest with an openai stub. ReportAgent.run is a wrapper loop, not an endpoint. The `platform` package name shadows the stdlib module only under corp.*, which is fine."
+ }
+}

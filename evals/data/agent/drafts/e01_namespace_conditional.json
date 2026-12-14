@@ -1,0 +1,41 @@
+{
+ "brief": {
+  "id": "e01_namespace_conditional",
+  "category": "layout",
+  "difficulty": "hard",
+  "framework": "openai",
+  "brief": "A namespace package (no __init__.py files) where the OpenAI client import is inside try/except ImportError with a fallback stub, and the call site is in a method chosen at runtime; one tool fetch_weather uses requests.get."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.0650335,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"namespace-weather\"\nversion = \"0.1.0\"\ndescription = \"Namespace-package weather agent with optional OpenAI import and runtime-selected step (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"openai>=1.50\", \"requests>=2.31\"]\n\n[tool.pytest.ini_options]\npythonpath = [\"src\"]\ntestpaths = [\"tests\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# namespace-weather\n\nA tiny weather agent laid out as a PEP 420 namespace package: `src/weatherbot/` has no\n`__init__.py` (nor does any other directory).\n\n- `agent.py` imports `OpenAI` inside `try/except ImportError` and falls back to a stub\n  that raises when used. `WeatherAgent` picks its step method at runtime (`_step_remote`\n  when `OPENAI_API_KEY` is set, otherwise the rule-based `_step_offline`).\n- `tools.py` has one tool, `fetch_weather`, which calls `requests.get`.\n\nRun with `python -m weatherbot.agent` (with `PYTHONPATH=src`).\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "src/weatherbot/tools.py",
+    "content": "\"\"\"Weather tool and its OpenAI function schema.\"\"\"\n\nimport requests\n\n\ndef fetch_weather(city: str) -> str:\n    \"\"\"Fetch a short weather report for a city.\"\"\"\n    resp = requests.get(f\"https://wttr.in/{city}\", params={\"format\": \"3\"}, timeout=10)\n    return resp.text[:300]\n\n\nTOOLS = [\n    {\n        \"type\": \"function\",\n        \"function\": {\n            \"name\": \"fetch_weather\",\n            \"description\": \"Current weather for a city\",\n            \"parameters\": {\n                \"type\": \"object\",\n                \"properties\": {\"city\": {\"type\": \"string\"}},\n                \"required\": [\"city\"],\n            },\n        },\n    }\n]\nTOOL_FUNCS = {\"fetch_weather\": fetch_weather}\n"
+   },
+   {
+    "path": "src/weatherbot/agent.py",
+    "content": "\"\"\"Weather agent whose step method is chosen at runtime.\"\"\"\n\nimport json\nimport os\nimport types\n\ntry:\n    from openai import OpenAI\n\n    HAVE_OPENAI = True\nexcept ImportError:\n    HAVE_OPENAI = False\n\n    class OpenAI:  # fallback stub\n        def __init__(self, *args, **kwargs):\n            raise RuntimeError(\"openai is not installed; use offline mode\")\n\nfrom weatherbot.tools import TOOL_FUNCS, TOOLS\n\nMODEL = os.environ.get(\"WEATHER_MODEL\", \"gpt-4o-mini\")\n\n\nclass WeatherAgent:\n    def __init__(self, client=None, mode: str | None = None) -> None:\n        self.client = client\n        if mode is None:\n            mode = \"remote\" if HAVE_OPENAI and os.environ.get(\"OPENAI_API_KEY\") else \"offline\"\n        self._step = getattr(self, f\"_step_{mode}\")\n\n    def _step_remote(self, messages: list[dict]):\n        if self.client is None:\n            self.client = OpenAI()\n        resp = self.client.chat.completions.create(model=MODEL, messages=messages, tools=TOOLS)\n        return resp.choices[0].message\n\n    def _step_offline(self, messages: list[dict]):\n        last = messages[-1]\n        if last[\"role\"] == \"tool\":\n            return types.SimpleNamespace(content=f\"Report: {last['content']}\", tool_calls=None)\n        city = last[\"content\"].rstrip(\"?. \").split()[-1]\n        fn = types.SimpleNamespace(name=\"fetch_weather\", arguments=json.dumps({\"city\": city}))\n        call = types.SimpleNamespace(id=\"offline-1\", function=fn)\n        return types.SimpleNamespace(content=None, tool_calls=[call])\n\n    def run(self, question: str, max_turns: int = 4) -> str:\n        messages = [{\"role\": \"user\", \"content\": question}]\n        for _ in range(max_turns):\n            msg = self._step(messages)\n            if not msg.tool_calls:\n                return msg.content\n            messages.append({\"role\": \"assistant\", \"content\": msg.content or \"\"})\n            for call in msg.tool_calls:\n                out = TOOL_FUNCS[call.function.name](**json.loads(call.function.arguments))\n                messages.append({\"role\": \"tool\", \"tool_call_id\": call.id, \"content\": out})\n        return \"turn limit\"\n\n\nif __name__ == \"__main__\":\n    print(WeatherAgent().run(\"What is the weather in Lisbon?\"))\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\nfor name in (\"openai\", \"requests\"):\n    sys.modules[name] = types.ModuleType(name)\nsys.modules[\"openai\"].OpenAI = object\nsys.modules[\"requests\"].get = None\n"
+   },
+   {
+    "path": "tests/test_weather.py",
+    "content": "import types\n\nfrom weatherbot import agent, tools\n\n\ndef _fake_get(url, params=None, timeout=None):\n    return types.SimpleNamespace(text=f\"sunny at {url.rsplit('/', 1)[-1]}\")\n\n\ndef test_fetch_weather(monkeypatch):\n    monkeypatch.setattr(tools.requests, \"get\", _fake_get)\n    assert tools.fetch_weather(\"Lisbon\") == \"sunny at Lisbon\"\n\n\ndef test_offline_mode(monkeypatch):\n    monkeypatch.setattr(tools.requests, \"get\", _fake_get)\n    out = agent.WeatherAgent(mode=\"offline\").run(\"What is the weather in Lisbon?\")\n    assert out == \"Report: sunny at Lisbon\"\n\n\ndef test_remote_mode(monkeypatch):\n    monkeypatch.setattr(tools.requests, \"get\", _fake_get)\n    call = types.SimpleNamespace(id=\"c1\", function=types.SimpleNamespace(name=\"fetch_weather\", arguments='{\"city\": \"Oslo\"}'))\n    replies = [\n        types.SimpleNamespace(content=None, tool_calls=[call]),\n        types.SimpleNamespace(content=\"Sunny in Oslo\", tool_calls=None),\n    ]\n\n    def create(**kw):\n        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=replies.pop(0))])\n\n    client = types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create)))\n    assert agent.WeatherAgent(client, mode=\"remote\").run(\"weather in Oslo\") == \"Sunny in Oslo\"\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: namespace package (no __init__.py), OpenAI import in try/except ImportError with fallback stub, model call in a method selected at runtime via getattr.\nrepo: namespace-weather\nframeworks: [openai]\nsession_source: generated\nendpoints:\n  - {file: src/weatherbot/agent.py, symbol: WeatherAgent._step_remote, kind: llm, position: outlet}\n  - {file: src/weatherbot/tools.py, symbol: fetch_weather, kind: tool, position: inlet}\ngaps: [src/weatherbot/tools.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "No __init__.py anywhere (src/weatherbot and tests are namespace dirs); pytest pythonpath=src. The fallback OpenAI stub raises on init and makes no calls, so it is not labelled. _step_offline is rule-based with no model call, so it is not an endpoint. run() is a wrapper. I did not run the tests; I traced them by hand. In the remote test the fake create returns choices[0].message, which matches _step_remote."
+ }
+}

@@ -1,0 +1,45 @@
+{
+ "brief": {
+  "id": "e01_bedrock_boto3",
+  "category": "framework",
+  "difficulty": "hard",
+  "framework": "bedrock",
+  "brief": "AWS Bedrock through boto3: boto3.client(\"bedrock-runtime\").converse(...) in BedrockChat.ask, and a tool upload_report that puts an object to S3 with boto3.client(\"s3\").put_object (kind network)."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.05300319999999999,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"bedrock-reporter\"\nversion = \"0.1.0\"\ndescription = \"Bedrock Converse agent via boto3 that uploads reports to S3 (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"boto3>=1.35\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# bedrock-reporter\n\nA small agent on AWS Bedrock through plain `boto3`. `BedrockChat.ask` calls\n`boto3.client(\"bedrock-runtime\").converse(...)`; when the model asks for the\n`upload_report` tool, `BedrockChat.run` executes it, which writes the report to S3\nwith `boto3.client(\"s3\").put_object`.\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale."
+   },
+   {
+    "path": "bedrock_agent/__init__.py",
+    "content": ""
+   },
+   {
+    "path": "bedrock_agent/tools.py",
+    "content": "\"\"\"Tool exposed to the model: upload a report to S3.\"\"\"\n\nimport os\n\nimport boto3\n\nTOOL_SPEC = {\n    \"toolSpec\": {\n        \"name\": \"upload_report\",\n        \"description\": \"Upload a text report to the reports bucket.\",\n        \"inputSchema\": {\n            \"json\": {\n                \"type\": \"object\",\n                \"properties\": {\"key\": {\"type\": \"string\"}, \"body\": {\"type\": \"string\"}},\n                \"required\": [\"key\", \"body\"],\n            }\n        },\n    }\n}\n\n\ndef upload_report(key: str, body: str) -> dict:\n    \"\"\"Put a report object into S3 and return its location.\"\"\"\n    bucket = os.environ.get(\"REPORT_BUCKET\", \"example-reports\")\n    s3 = boto3.client(\"s3\")\n    s3.put_object(Bucket=bucket, Key=key, Body=body.encode(\"utf-8\"), ContentType=\"text/plain\")\n    return {\"uri\": f\"s3://{bucket}/{key}\"}\n\n\nTOOL_FUNCS = {\"upload_report\": upload_report}\n"
+   },
+   {
+    "path": "bedrock_agent/chat.py",
+    "content": "\"\"\"Bedrock Converse chat loop with one tool.\"\"\"\n\nimport os\n\nimport boto3\n\nfrom bedrock_agent.tools import TOOL_FUNCS, TOOL_SPEC\n\nMODEL_ID = os.environ.get(\"BEDROCK_MODEL_ID\", \"anthropic.claude-3-5-haiku-20241022-v1:0\")\n\n\nclass BedrockChat:\n    def __init__(self, client=None) -> None:\n        self.client = client or boto3.client(\"bedrock-runtime\")\n\n    def ask(self, messages: list[dict]) -> dict:\n        return self.client.converse(\n            modelId=MODEL_ID,\n            messages=messages,\n            system=[{\"text\": \"You write short reports and store them with upload_report.\"}],\n            toolConfig={\"tools\": [TOOL_SPEC]},\n        )\n\n    def run(self, prompt: str, max_turns: int = 4) -> str:\n        messages = [{\"role\": \"user\", \"content\": [{\"text\": prompt}]}]\n        for _ in range(max_turns):\n            reply = self.ask(messages)\n            message = reply[\"output\"][\"message\"]\n            messages.append(message)\n            uses = [c[\"toolUse\"] for c in message[\"content\"] if \"toolUse\" in c]\n            if not uses:\n                return \"\".join(c.get(\"text\", \"\") for c in message[\"content\"])\n            results = []\n            for use in uses:\n                out = TOOL_FUNCS[use[\"name\"]](**use[\"input\"])\n                results.append({\"toolResult\": {\"toolUseId\": use[\"toolUseId\"], \"content\": [{\"json\": out}]}})\n            messages.append({\"role\": \"user\", \"content\": results})\n        return \"turn limit\"\n\n\nif __name__ == \"__main__\":\n    print(BedrockChat().run(\"Write a one-line status report and upload it as status.txt\"))\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\nboto3 = types.ModuleType(\"boto3\")\nboto3.client = lambda name, **kw: None\nsys.modules[\"boto3\"] = boto3\n"
+   },
+   {
+    "path": "tests/test_chat.py",
+    "content": "from bedrock_agent import tools\nfrom bedrock_agent.chat import BedrockChat\n\n\nclass FakeBedrock:\n    def __init__(self):\n        self.replies = [\n            {\"output\": {\"message\": {\"role\": \"assistant\", \"content\": [\n                {\"toolUse\": {\"toolUseId\": \"t1\", \"name\": \"upload_report\", \"input\": {\"key\": \"a.txt\", \"body\": \"ok\"}}}]}}},\n            {\"output\": {\"message\": {\"role\": \"assistant\", \"content\": [{\"text\": \"uploaded\"}]}}},\n        ]\n        self.calls = []\n\n    def converse(self, **kw):\n        self.calls.append(kw)\n        return self.replies.pop(0)\n\n\nclass FakeS3:\n    def __init__(self):\n        self.puts = []\n\n    def put_object(self, **kw):\n        self.puts.append(kw)\n\n\ndef test_tool_round_trip(monkeypatch):\n    s3 = FakeS3()\n    monkeypatch.setenv(\"REPORT_BUCKET\", \"b\")\n    monkeypatch.setattr(tools.boto3, \"client\", lambda name, **kw: s3)\n    bedrock = FakeBedrock()\n    assert BedrockChat(bedrock).run(\"report\") == \"uploaded\"\n    assert s3.puts[0][\"Bucket\"] == \"b\" and s3.puts[0][\"Key\"] == \"a.txt\"\n    assert s3.puts[0][\"Body\"] == b\"ok\"\n    last = bedrock.calls[1][\"messages\"][-1][\"content\"][0][\"toolResult\"]\n    assert last[\"content\"][0][\"json\"] == {\"uri\": \"s3://b/a.txt\"}\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: AWS Bedrock via plain boto3 (bedrock-runtime converse, no LLM SDK import); S3 put_object tool labelled network.\nrepo: bedrock-reporter\nframeworks: [boto3]\nsession_source: generated\nendpoints:\n  - {file: bedrock_agent/chat.py, symbol: BedrockChat.ask, kind: llm, position: outlet}\n  - {file: bedrock_agent/tools.py, symbol: upload_report, kind: network, position: outlet}\ngaps: [bedrock_agent/tools.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "Tests mutate the stub boto3 module's `client` via monkeypatch on tools.boto3 (same module object as chat.boto3). Tests have not been executed. `frameworks: [boto3]` is a judgement call since boto3 is both the LLM and S3 client. `upload_report` is labelled network per the brief, although it is also a tool. The brief was ambiguous on whether `BedrockChat.run` is an endpoint; it is treated as a wrapper and left out."
+ }
+}

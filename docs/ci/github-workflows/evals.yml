@@ -1,0 +1,63 @@
+name: evals
+
+# M14-T06 (M14-Q5): fast dev evals on every PR and push to main; full dev evals nightly.
+# Held-out sets never run in CI (they need `--heldout`, and every use is logged).
+# Both jobs exit through the regression gate (`evals/run.py --gate`, see EVALS.md "CI"):
+# a dev metric below its target by more than its tolerance in evals/targets.yaml fails the job.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 2 * * *"   # nightly, 02:17 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: evals-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+jobs:
+  evals-fast:
+    name: dev evals (fast subset)
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv python install 3.12
+      - run: uv sync --locked
+      # Needs no model files, Docker, network or API keys: deterministic sensors, weakened
+      # checks, vendored tokenizer, cached D-16 calibration.
+      - run: uv run python evals/run.py --fast --gate --out ci-results
+      - run: uv run python -m telltale_evals.evalsdoc --check
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evals-fast-scorecard
+          path: ci-results/
+          if-no-files-found: ignore
+
+  evals-nightly:
+    name: dev evals (full, nightly)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv python install 3.12
+      - run: uv sync --locked
+      - run: uv tool install semgrep==1.188.0
+      # Best effort: base model + interim classifier; the trained adapter only when a release
+      # asset is configured (demo.release.url). Rows marked needs_model are not gated without it.
+      - run: make models
+        continue-on-error: true
+      - run: uv run python evals/run.py --gate --out ci-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evals-nightly-scorecard
+          path: ci-results/
+          if-no-files-found: ignore

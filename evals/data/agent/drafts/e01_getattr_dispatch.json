@@ -1,0 +1,49 @@
+{
+ "brief": {
+  "id": "e01_getattr_dispatch",
+  "category": "wrapper",
+  "difficulty": "hard",
+  "framework": "http",
+  "brief": "A dispatcher that calls a local Ollama server over requests.post to http://localhost:11434/api/chat (no LLM SDK; requires_llm: true for OllamaClient.chat) and dispatches tool calls with getattr(ToolBox, name) to ToolBox.lookup_user (in-memory) and ToolBox.ping_host (subprocess.run [\"ping\", \"-c\", \"1\", host], kind shell)."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.0594539,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"ollama-getattr-dispatch\"\nversion = \"0.1.0\"\ndescription = \"Raw-HTTP Ollama chat loop dispatching tool calls via getattr (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"requests>=2.31\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# ollama-getattr-dispatch\n\nA tiny agent that talks to a local Ollama server with plain `requests.post`\n(`http://localhost:11434/api/chat`, no LLM SDK). Tool calls returned by the\nmodel are dispatched dynamically with `getattr(ToolBox, name)`. Tools:\n`lookup_user` (in-memory) and `ping_host` (runs `ping -c 1`).\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "dispatch/__init__.py",
+    "content": ""
+   },
+   {
+    "path": "dispatch/ollama.py",
+    "content": "\"\"\"Minimal Ollama chat client over raw HTTP.\"\"\"\n\nimport os\n\nimport requests\n\nURL = os.environ.get(\"OLLAMA_URL\", \"http://localhost:11434/api/chat\")\nMODEL = os.environ.get(\"OLLAMA_MODEL\", \"llama3.1\")\n\n\nclass OllamaClient:\n    def __init__(self, url: str = URL, model: str = MODEL) -> None:\n        self.url = url\n        self.model = model\n\n    def chat(self, messages: list[dict], tools: list[dict] | None = None) -> dict:\n        payload = {\"model\": self.model, \"messages\": messages, \"tools\": tools or [], \"stream\": False}\n        resp = requests.post(self.url, json=payload, timeout=60)\n        resp.raise_for_status()\n        return resp.json()[\"message\"]\n"
+   },
+   {
+    "path": "dispatch/toolbox.py",
+    "content": "\"\"\"Tools exposed to the model; looked up by name with getattr.\"\"\"\n\nimport re\nimport subprocess\n\nUSERS = {\n    \"alice\": {\"name\": \"Alice\", \"role\": \"admin\"},\n    \"bob\": {\"name\": \"Bob\", \"role\": \"viewer\"},\n}\n\n_HOST = re.compile(r\"^[A-Za-z0-9][A-Za-z0-9.-]*$\")\n\n\nclass ToolBox:\n    @staticmethod\n    def lookup_user(username: str) -> dict:\n        \"\"\"Return the in-memory record for a user.\"\"\"\n        return USERS.get(username.lower(), {\"error\": \"unknown user\"})\n\n    @staticmethod\n    def ping_host(host: str) -> str:\n        \"\"\"Ping a host once and return the output.\"\"\"\n        if not _HOST.match(host):\n            return \"invalid host\"\n        done = subprocess.run([\"ping\", \"-c\", \"1\", host], capture_output=True, text=True, timeout=10)\n        return done.stdout or done.stderr\n\n\ndef _schema(name: str, desc: str, arg: str) -> dict:\n    return {\n        \"type\": \"function\",\n        \"function\": {\n            \"name\": name,\n            \"description\": desc,\n            \"parameters\": {\"type\": \"object\", \"properties\": {arg: {\"type\": \"string\"}}, \"required\": [arg]},\n        },\n    }\n\n\nTOOLS = [\n    _schema(\"lookup_user\", \"Look up a user by username\", \"username\"),\n    _schema(\"ping_host\", \"Ping a host once\", \"host\"),\n]\n"
+   },
+   {
+    "path": "dispatch/agent.py",
+    "content": "\"\"\"Agent loop: model call, then getattr-based tool dispatch.\"\"\"\n\nimport json\n\nfrom dispatch.ollama import OllamaClient\nfrom dispatch.toolbox import TOOLS, ToolBox\n\n\ndef dispatch_tool(name: str, arguments: dict | str) -> str:\n    if isinstance(arguments, str):\n        arguments = json.loads(arguments)\n    if name.startswith(\"_\") or not hasattr(ToolBox, name):\n        return f\"unknown tool: {name}\"\n    return json.dumps(getattr(ToolBox, name)(**arguments))\n\n\ndef run(question: str, client: OllamaClient | None = None, max_turns: int = 5) -> str:\n    client = client or OllamaClient()\n    messages = [{\"role\": \"user\", \"content\": question}]\n    for _ in range(max_turns):\n        msg = client.chat(messages, TOOLS)\n        calls = msg.get(\"tool_calls\") or []\n        if not calls:\n            return msg.get(\"content\", \"\")\n        messages.append(msg)\n        for call in calls:\n            fn = call[\"function\"]\n            messages.append({\"role\": \"tool\", \"content\": dispatch_tool(fn[\"name\"], fn.get(\"arguments\", {}))})\n    return \"turn limit\"\n\n\nif __name__ == \"__main__\":\n    print(run(\"What role does alice have, and is localhost reachable?\"))\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\nfor name in (\"requests\",):\n    sys.modules[name] = types.ModuleType(name)\nsys.modules[\"requests\"].post = None\n"
+   },
+   {
+    "path": "tests/test_dispatch.py",
+    "content": "import json\nimport subprocess\nimport types\n\nfrom dispatch import agent, ollama, toolbox\nfrom dispatch.ollama import OllamaClient\n\n\ndef test_chat_posts_to_ollama(monkeypatch):\n    seen = {}\n\n    def fake_post(url, json=None, timeout=None):\n        seen[\"url\"], seen[\"payload\"] = url, json\n        return types.SimpleNamespace(raise_for_status=lambda: None, json=lambda: {\"message\": {\"content\": \"hi\"}})\n\n    monkeypatch.setattr(ollama.requests, \"post\", fake_post)\n    assert OllamaClient(url=\"http://localhost:11434/api/chat\").chat([{\"role\": \"user\", \"content\": \"x\"}]) == {\"content\": \"hi\"}\n    assert seen[\"url\"].endswith(\"/api/chat\") and seen[\"payload\"][\"stream\"] is False\n\n\ndef test_getattr_dispatch_and_ping(monkeypatch):\n    cmds = []\n\n    def fake_run(cmd, **kw):\n        cmds.append(cmd)\n        return types.SimpleNamespace(stdout=\"1 packets transmitted\", stderr=\"\")\n\n    monkeypatch.setattr(toolbox.subprocess, \"run\", fake_run)\n    assert json.loads(agent.dispatch_tool(\"lookup_user\", {\"username\": \"Alice\"}))[\"role\"] == \"admin\"\n    assert \"packets\" in agent.dispatch_tool(\"ping_host\", {\"host\": \"localhost\"})\n    assert cmds == [[\"ping\", \"-c\", \"1\", \"localhost\"]]\n    assert agent.dispatch_tool(\"__class__\", {}) == \"unknown tool: __class__\"\n\n\ndef test_run_loop():\n    replies = [\n        {\"role\": \"assistant\", \"tool_calls\": [{\"function\": {\"name\": \"lookup_user\", \"arguments\": {\"username\": \"bob\"}}}]},\n        {\"role\": \"assistant\", \"content\": \"Bob is a viewer\"},\n    ]\n    seen = []\n\n    class Fake:\n        def chat(self, messages, tools=None):\n            seen.append(list(messages))\n            return replies.pop(0)\n\n    assert agent.run(\"who is bob?\", Fake()) == \"Bob is a viewer\"\n    assert \"viewer\" in seen[1][-1][\"content\"]\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: raw-HTTP Ollama model call (no SDK, requires_llm) and tools reached only via getattr(ToolBox, name) dispatch.\nrepo: ollama-getattr-dispatch\nframeworks: []\nsession_source: generated\nendpoints:\n  - {file: dispatch/ollama.py, symbol: OllamaClient.chat, kind: llm, position: outlet, requires_llm: true}\n  - {file: dispatch/toolbox.py, symbol: ToolBox.lookup_user, kind: tool, position: inlet}\n  - {file: dispatch/toolbox.py, symbol: ToolBox.ping_host, kind: shell, position: outlet}\ngaps: [dispatch/ollama.py, dispatch/toolbox.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "Not executed. dispatch_tool and run are wrappers/dispatchers, deliberately not endpoints. Tests stub requests via conftest and patch ollama.requests.post / toolbox.subprocess.run, so no network or real ping. ping_host validates the host with a regex, and dispatch rejects underscore names. Verify the ping_host position label (outlet) matches the house convention for shell tools."
+ }
+}

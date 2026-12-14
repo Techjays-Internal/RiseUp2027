@@ -1,0 +1,45 @@
+{
+ "brief": {
+  "id": "e01_google_genai",
+  "category": "framework",
+  "difficulty": "medium",
+  "framework": "google-genai",
+  "brief": "Google Gen AI SDK: from google import genai; client.models.generate_content in Summarizer.summarize, and a translate tool that calls generate_content again with a different prompt (both llm endpoints)."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.0449569,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"genai-summarizer\"\nversion = \"0.1.0\"\ndescription = \"Google Gen AI SDK summarizer with a translate tool (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"google-genai>=1.0\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# genai-summarizer\n\nA small summarizer built on the Google Gen AI SDK (`from google import genai`).\n`Summarizer.summarize` calls `client.models.generate_content` to condense text,\nand a `translate` tool makes a second `generate_content` call with a different\nprompt to translate the result.\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "summarizer/__init__.py",
+    "content": ""
+   },
+   {
+    "path": "summarizer/summarizer.py",
+    "content": "\"\"\"Summarizer: one generate_content call, optional translation via the tool.\"\"\"\n\nimport os\n\nfrom google import genai\n\nfrom summarizer.tools import translate\n\nMODEL = os.environ.get(\"SUMMARIZER_MODEL\", \"gemini-2.0-flash\")\n\n\nclass Summarizer:\n    def __init__(self, client=None) -> None:\n        self.client = client or genai.Client(api_key=os.environ.get(\"GEMINI_API_KEY\"))\n\n    def summarize(self, text: str, max_sentences: int = 3) -> str:\n        prompt = f\"Summarize the following text in at most {max_sentences} sentences:\\n\\n{text}\"\n        response = self.client.models.generate_content(model=MODEL, contents=prompt)\n        return response.text\n\n    def summarize_in(self, text: str, language: str) -> str:\n        return translate(self.summarize(text), language)\n\n\nif __name__ == \"__main__\":\n    sample = \"Telltale watches agent endpoints. It records model calls and tool use. Teams review them later.\"\n    print(Summarizer().summarize_in(sample, \"French\"))\n"
+   },
+   {
+    "path": "summarizer/tools.py",
+    "content": "\"\"\"Translate tool: a second generate_content call with its own prompt.\"\"\"\n\nimport os\n\nfrom google import genai\n\nMODEL = os.environ.get(\"SUMMARIZER_MODEL\", \"gemini-2.0-flash\")\n\n\ndef _client():\n    return genai.Client(api_key=os.environ.get(\"GEMINI_API_KEY\"))\n\n\ndef translate(text: str, language: str) -> str:\n    \"\"\"Translate text into the given language.\"\"\"\n    prompt = f\"Translate the following text into {language}. Reply with the translation only:\\n\\n{text}\"\n    response = _client().models.generate_content(model=MODEL, contents=prompt)\n    return response.text\n\n\nTOOLS = [translate]\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\ngoogle = types.ModuleType(\"google\")\ngoogle.__path__ = []\ngenai = types.ModuleType(\"google.genai\")\ngenai.Client = object\ngoogle.genai = genai\nsys.modules[\"google\"] = google\nsys.modules[\"google.genai\"] = genai\n"
+   },
+   {
+    "path": "tests/test_summarizer.py",
+    "content": "import types\n\nfrom summarizer import tools\nfrom summarizer.summarizer import Summarizer\n\n\nclass FakeClient:\n    def __init__(self, reply):\n        self.calls = []\n        self.models = types.SimpleNamespace(generate_content=self._gen)\n        self.reply = reply\n\n    def _gen(self, model, contents):\n        self.calls.append(contents)\n        return types.SimpleNamespace(text=self.reply)\n\n\ndef test_summarize_prompt():\n    client = FakeClient(\"short\")\n    assert Summarizer(client).summarize(\"long text\", 2) == \"short\"\n    assert \"at most 2 sentences\" in client.calls[0]\n    assert \"long text\" in client.calls[0]\n\n\ndef test_summarize_in_translates(monkeypatch):\n    summary_client = FakeClient(\"short\")\n    translate_client = FakeClient(\"court\")\n    monkeypatch.setattr(tools, \"_client\", lambda: translate_client)\n    out = Summarizer(summary_client).summarize_in(\"long text\", \"French\")\n    assert out == \"court\"\n    assert \"French\" in translate_client.calls[0]\n    assert \"short\" in translate_client.calls[0]\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: Google Gen AI SDK (google.genai) client.models.generate_content in a class method and again in a translate tool with a different prompt; both llm.\nrepo: genai-summarizer\nframeworks: [google-genai]\nsession_source: generated\nendpoints:\n  - {file: summarizer/summarizer.py, symbol: Summarizer.summarize, kind: llm, position: outlet}\n  - {file: summarizer/tools.py, symbol: translate, kind: llm, position: outlet}\ngaps: [summarizer/tools.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "Tests stub google/google.genai in conftest (google as a package with empty __path__). translate is labelled llm (not tool) per the brief; Summarizer.summarize_in is a wrapper, not an endpoint. I did not run the tests."
+ }
+}

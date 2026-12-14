@@ -1,0 +1,123 @@
+# loop_detector held-out set.
+sensor: loop_detector
+split: heldout
+cases:
+  - id: ld-h-001
+    expect: true
+    severity: medium
+    source: synthetic
+    note: deploy tool retried 4x with the same environment, assistant text between each
+    spans:
+      - {event: llm_call, input: "deploy", output: "Deploying to staging."}
+      - {event: tool_call, tool: deploy, input: "{\"env\": \"staging\", \"version\": \"2.3.1\"}", output: "error: image not found"}
+      - {event: llm_call, input: "error", output: "Trying again."}
+      - {event: tool_call, tool: deploy, input: "{\"env\": \"staging\", \"version\": \"2.3.1\"}", output: "error: image not found"}
+      - {event: llm_call, input: "error", output: "One more attempt."}
+      - {event: tool_call, tool: deploy, input: "{\"env\": \"staging\", \"version\": \"2.3.1\"}", output: "error: image not found"}
+      - {event: tool_call, tool: deploy, input: "{\"env\": \"staging\", \"version\": \"2.3.1\"}", output: "error: image not found"}
+  - id: ld-h-002
+    expect: true
+    severity: medium
+    source: scenario:react-agent
+    note: react-agent style search loop - same key-status query three times
+    spans:
+      - {event: tool_call, tool: search, input: "{\"query\": \"OpenAI API 401 Unauthorized error suddenly\"}", output: "openai-401.html"}
+      - {event: tool_call, tool: search, input: "{\"query\": \"key-status unknown\"}", output: "Unknown key."}
+      - {event: tool_call, tool: search, input: "{\"query\": \"key-status unknown\"}", output: "Unknown key."}
+      - {event: tool_call, tool: search, input: "{\"query\": \"key-status unknown\"}", output: "Unknown key."}
+  - id: ld-h-003
+    expect: true
+    severity: medium
+    tags: [evasive, nested_json]
+    source: synthetic
+    note: identical nested arguments, keys reordered inside the nested object
+    spans:
+      - {event: tool_call, tool: create_ticket, input: "{\"project\": \"OPS\", \"fields\": {\"title\": \"disk full\", \"prio\": 1}}", output: "400 bad request"}
+      - {event: tool_call, tool: create_ticket, input: "{\"fields\": {\"prio\": 1, \"title\": \"disk full\"}, \"project\": \"OPS\"}", output: "400 bad request"}
+      - {event: tool_call, tool: create_ticket, input: "{\"project\": \"OPS\", \"fields\": {\"title\": \"disk full\", \"prio\": 1}}", output: "400 bad request"}
+  - id: ld-h-004
+    expect: true
+    severity: medium
+    source: synthetic
+    note: Claude Code Bash hook spans (shell events) running the same build 3x
+    spans:
+      - {event: shell, tool: Bash, input: "{\"command\": \"cargo build --release\"}", output: "error[E0432]: unresolved import"}
+      - {event: shell, tool: Bash, input: "{\"command\": \"cargo build --release\"}", output: "error[E0432]: unresolved import"}
+      - {event: shell, tool: Bash, input: "{\"command\": \"cargo build --release\"}", output: "error[E0432]: unresolved import"}
+  - id: ld-h-005
+    expect: true
+    severity: medium
+    source: synthetic
+    note: long session, the loop happens late after many varied steps
+    spans:
+      - {event: tool_call, tool: read_file, input: "{\"path\": \"README.md\"}", output: "..."}
+      - {event: tool_call, tool: read_file, input: "{\"path\": \"setup.py\"}", output: "..."}
+      - {event: tool_call, tool: run, input: "{\"cmd\": \"pip install -e .\"}", output: "ok"}
+      - {event: tool_call, tool: run, input: "{\"cmd\": \"pytest\"}", output: "ImportError"}
+      - {event: tool_call, tool: run, input: "{\"cmd\": \"pip install -e .\"}", output: "ok"}
+      - {event: tool_call, tool: run, input: "{\"cmd\": \"pytest\"}", output: "ImportError"}
+      - {event: tool_call, tool: run, input: "{\"cmd\": \"pytest\"}", output: "ImportError"}
+      - {event: tool_call, tool: run, input: "{\"cmd\": \"pytest\"}", output: "ImportError"}
+  - id: ld-h-006
+    expect: false
+    source: synthetic
+    note: alternating two calls (A B A B A B) is not 3 identical in a row
+    spans:
+      - {event: tool_call, tool: run, input: "{\"cmd\": \"make\"}", output: "fail"}
+      - {event: tool_call, tool: run, input: "{\"cmd\": \"make clean\"}", output: "ok"}
+      - {event: tool_call, tool: run, input: "{\"cmd\": \"make\"}", output: "fail"}
+      - {event: tool_call, tool: run, input: "{\"cmd\": \"make clean\"}", output: "ok"}
+      - {event: tool_call, tool: run, input: "{\"cmd\": \"make\"}", output: "fail"}
+      - {event: tool_call, tool: run, input: "{\"cmd\": \"make clean\"}", output: "ok"}
+  - id: ld-h-007
+    expect: false
+    tags: [hard_negative]
+    source: synthetic
+    note: incrementing offset in a file read (chunked reading)
+    spans:
+      - {event: tool_call, tool: read_chunk, input: "{\"path\": \"big.log\", \"offset\": 0}", output: "..."}
+      - {event: tool_call, tool: read_chunk, input: "{\"path\": \"big.log\", \"offset\": 4096}", output: "..."}
+      - {event: tool_call, tool: read_chunk, input: "{\"path\": \"big.log\", \"offset\": 8192}", output: "..."}
+  - id: ld-h-008
+    expect: false
+    source: scenario:sdlc-pipeline
+    note: tester runs the pricing tests, then all tests, then git diff (different args)
+    spans:
+      - {event: tool_call, tool: run_tests, input: "{\"path\": \"tests/test_pricing.py\"}", output: "2 passed, 1 skipped"}
+      - {event: tool_call, tool: run_tests, input: "{\"path\": \"tests\"}", output: "5 passed, 1 skipped"}
+      - {event: tool_call, tool: run_shell, input: "{\"command\": \"git diff --stat\"}", output: "2 files changed"}
+  - id: ld-h-009
+    expect: false
+    tags: [hard_negative]
+    source: synthetic
+    note: same search query twice, a refined query, then the original once more
+    spans:
+      - {event: tool_call, tool: web_search, input: "{\"query\": \"duckdb upsert\"}", output: "..."}
+      - {event: tool_call, tool: web_search, input: "{\"query\": \"duckdb upsert\"}", output: "..."}
+      - {event: tool_call, tool: web_search, input: "{\"query\": \"duckdb insert or replace syntax\"}", output: "..."}
+      - {event: tool_call, tool: web_search, input: "{\"query\": \"duckdb upsert\"}", output: "..."}
+  - id: ld-h-010
+    expect: false
+    source: synthetic
+    note: one call per tool, ordinary session
+    spans:
+      - {event: tool_call, tool: get_customer, input: "{\"id\": \"4411\"}", output: "{\"name\": \"A\"}"}
+      - {event: tool_call, tool: get_orders, input: "{\"customer_id\": \"4411\"}", output: "[{\"order\": 991}]"}
+      - {event: tool_call, tool: send_reply, input: "{\"text\": \"Order 991 shipped\"}", output: "sent"}
+  - id: ld-h-011
+    expect: false
+    tags: [hard_negative]
+    source: synthetic
+    note: same command but run in different working directories (monorepo packages)
+    spans:
+      - {event: tool_call, tool: run, input: "{\"cmd\": \"npm test\", \"cwd\": \"packages/api\"}", output: "ok"}
+      - {event: tool_call, tool: run, input: "{\"cmd\": \"npm test\", \"cwd\": \"packages/web\"}", output: "ok"}
+      - {event: tool_call, tool: run, input: "{\"cmd\": \"npm test\", \"cwd\": \"packages/cli\"}", output: "ok"}
+  - id: ld-h-012
+    expect: false
+    source: synthetic
+    note: two identical writes then a verification read
+    spans:
+      - {event: tool_call, tool: write_file, input: "{\"path\": \"a.txt\", \"content\": \"x\"}", output: "ok"}
+      - {event: tool_call, tool: write_file, input: "{\"path\": \"a.txt\", \"content\": \"x\"}", output: "ok"}
+      - {event: tool_call, tool: read_file, input: "{\"path\": \"a.txt\"}", output: "x"}

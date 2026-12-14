@@ -1,0 +1,45 @@
+{
+ "brief": {
+  "id": "e01_crewai_tools",
+  "category": "framework",
+  "difficulty": "hard",
+  "framework": "crewai",
+  "brief": "CrewAI: two tools defined with crewai.tools @tool (scrape_site using requests.get, save_summary writing a file), an Agent and a Task, and crew.kickoff() in run_crew."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.05174619999999999,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"crewai-newsdesk\"\nversion = \"0.1.0\"\ndescription = \"CrewAI agent with scrape and save tools (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"crewai>=0.80\", \"requests>=2.31\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# crewai-newsdesk\n\nA small CrewAI crew: one analyst `Agent`, one `Task`, and two tools declared with\n`crewai.tools.tool`. `scrape_site` fetches a page with `requests.get`; `save_summary`\nwrites the summary to a text file. `run_crew` builds the crew and calls `crew.kickoff()`.\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "newsdesk/__init__.py",
+    "content": ""
+   },
+   {
+    "path": "newsdesk/tools.py",
+    "content": "\"\"\"CrewAI tools: fetch a web page and save a summary to disk.\"\"\"\n\nimport os\nfrom pathlib import Path\n\nimport requests\nfrom crewai.tools import tool\n\nOUTPUT_DIR = Path(os.environ.get(\"NEWSDESK_OUT\", \"summaries\"))\n\n\n@tool(\"scrape_site\")\ndef scrape_site(url: str) -> str:\n    \"\"\"Fetch a web page and return the first 2000 characters of its body.\"\"\"\n    resp = requests.get(url, timeout=15)\n    return resp.text[:2000]\n\n\n@tool(\"save_summary\")\ndef save_summary(filename: str, summary: str) -> str:\n    \"\"\"Write the summary to a text file in the output directory.\"\"\"\n    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)\n    path = OUTPUT_DIR / Path(filename).name\n    path.write_text(summary, encoding=\"utf-8\")\n    return f\"saved {path}\"\n"
+   },
+   {
+    "path": "newsdesk/crew.py",
+    "content": "\"\"\"Build the analyst crew and run it.\"\"\"\n\nfrom crewai import Agent, Crew, Task\n\nfrom newsdesk.tools import save_summary, scrape_site\n\n\ndef run_crew(url: str) -> str:\n    analyst = Agent(\n        role=\"News analyst\",\n        goal=\"Summarise web pages accurately\",\n        backstory=\"You read pages carefully and write short summaries.\",\n        tools=[scrape_site, save_summary],\n    )\n    task = Task(\n        description=f\"Scrape {url}, summarise it in three sentences, and save it as summary.txt.\",\n        expected_output=\"Confirmation that the summary was saved.\",\n        agent=analyst,\n    )\n    crew = Crew(agents=[analyst], tasks=[task])\n    result = crew.kickoff()\n    return str(result)\n\n\nif __name__ == \"__main__\":\n    print(run_crew(\"https://example.com\"))\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\n\nclass _Plain:\n    def __init__(self, **kwargs):\n        self.__dict__.update(kwargs)\n\n\nclass _Crew(_Plain):\n    def kickoff(self):\n        return \"stub\"\n\n\ncrewai = types.ModuleType(\"crewai\")\ncrewai.Agent = _Plain\ncrewai.Task = _Plain\ncrewai.Crew = _Crew\ncrewai_tools = types.ModuleType(\"crewai.tools\")\n\n\ndef _tool(arg):\n    if callable(arg):\n        return arg\n    return lambda fn: fn\n\n\ncrewai_tools.tool = _tool\ncrewai.tools = crewai_tools\nsys.modules[\"crewai\"] = crewai\nsys.modules[\"crewai.tools\"] = crewai_tools\n\nrequests = types.ModuleType(\"requests\")\nrequests.get = None\nsys.modules[\"requests\"] = requests\n"
+   },
+   {
+    "path": "tests/test_crew.py",
+    "content": "import types\n\nfrom newsdesk import crew, tools\n\n\ndef test_scrape_site_truncates(monkeypatch):\n    monkeypatch.setattr(tools.requests, \"get\", lambda url, timeout: types.SimpleNamespace(text=\"x\" * 3000))\n    assert len(tools.scrape_site(\"https://x.test\")) == 2000\n\n\ndef test_save_summary_writes_file(monkeypatch, tmp_path):\n    monkeypatch.setattr(tools, \"OUTPUT_DIR\", tmp_path)\n    msg = tools.save_summary(\"../evil/out.txt\", \"hello\")\n    assert (tmp_path / \"out.txt\").read_text() == \"hello\"\n    assert msg.startswith(\"saved\")\n\n\ndef test_run_crew_kicks_off(monkeypatch):\n    class FakeCrew:\n        def __init__(self, agents, tasks):\n            self.tasks = tasks\n\n        def kickoff(self):\n            return f\"done: {len(self.tasks)} task\"\n\n    monkeypatch.setattr(crew, \"Crew\", FakeCrew)\n    assert crew.run_crew(\"https://x.test\") == \"done: 1 task\"\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: CrewAI @tool-decorated tools (requests.get, file write) and a crew.kickoff() model call hidden inside the framework.\nrepo: crewai-newsdesk\nframeworks: [crewai]\nsession_source: generated\nendpoints:\n  - {file: newsdesk/crew.py, symbol: run_crew, kind: llm, position: outlet}\n  - {file: newsdesk/tools.py, symbol: scrape_site, kind: tool, position: inlet}\n  - {file: newsdesk/tools.py, symbol: save_summary, kind: file, position: outlet}\ngaps: [newsdesk/tools.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "Judgement call: run_crew labelled kind llm because it is where crew.kickoff() triggers model calls (no direct SDK call exists in the repo). scrape_site is kind tool/inlet (HTTP lookup exposed as a tool); save_summary is file/outlet. Conftest stubs crewai's tool decorator as identity so tools are plain callables; real crewai wraps them in Tool objects. Tests not executed here; they use only stdlib and pytest."
+ }
+}

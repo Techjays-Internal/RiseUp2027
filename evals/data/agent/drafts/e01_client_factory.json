@@ -1,0 +1,49 @@
+{
+ "brief": {
+  "id": "e01_client_factory",
+  "category": "wrapper",
+  "difficulty": "medium",
+  "framework": "openai",
+  "brief": "A provider factory get_client() returns an OpenAI client; a ChatService class keeps it as self._client and calls self._client.chat.completions.create in ChatService.reply. A summarize_thread tool reads messages from a list."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.057468899999999996,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"chat-service-factory\"\nversion = \"0.1.0\"\ndescription = \"ChatService on an OpenAI client built by a provider factory (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"openai>=1.50\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# chat-service-factory\n\nA small chat service. `chatsvc.providers.get_client()` is a factory that returns an\n`openai.OpenAI` client; `ChatService` keeps it as `self._client` and calls\n`self._client.chat.completions.create` in `ChatService.reply`. The model may call one\ntool, `summarize_thread`, which reads the stored messages of the conversation (an\nin-memory list).\n\nRun: `OPENAI_API_KEY=... python -m chatsvc.service`\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "chatsvc/__init__.py",
+    "content": ""
+   },
+   {
+    "path": "chatsvc/providers.py",
+    "content": "\"\"\"Provider factory: returns the configured chat client.\"\"\"\n\nimport os\n\nimport openai\n\n\ndef get_client(provider: str = \"openai\"):\n    if provider != \"openai\":\n        raise ValueError(f\"unsupported provider: {provider}\")\n    return openai.OpenAI(api_key=os.environ.get(\"OPENAI_API_KEY\"))\n"
+   },
+   {
+    "path": "chatsvc/tools.py",
+    "content": "\"\"\"Tool exposed to the model: summarise the stored thread.\"\"\"\n\n\ndef summarize_thread(messages: list[dict], limit: int = 5) -> str:\n    \"\"\"Summarise the last `limit` messages of a thread.\"\"\"\n    recent = messages[-limit:] if limit > 0 else []\n    lines = [f\"{m['role']}: {m['content'][:80]}\" for m in recent]\n    return f\"{len(messages)} messages; recent -> \" + \" | \".join(lines)\n\n\nTOOLS = [\n    {\n        \"type\": \"function\",\n        \"function\": {\n            \"name\": \"summarize_thread\",\n            \"description\": \"Summarise the most recent messages of this conversation\",\n            \"parameters\": {\n                \"type\": \"object\",\n                \"properties\": {\"limit\": {\"type\": \"integer\"}},\n            },\n        },\n    }\n]\n"
+   },
+   {
+    "path": "chatsvc/service.py",
+    "content": "\"\"\"ChatService: holds the client from the factory and answers user messages.\"\"\"\n\nimport json\nimport os\n\nfrom chatsvc.providers import get_client\nfrom chatsvc.tools import TOOLS, summarize_thread\n\nMODEL = os.environ.get(\"CHAT_MODEL\", \"gpt-4o-mini\")\n\n\nclass ChatService:\n    def __init__(self, provider: str = \"openai\") -> None:\n        self._client = get_client(provider)\n        self.threads: dict[str, list[dict]] = {}\n\n    def reply(self, thread_id: str, text: str) -> str:\n        history = self.threads.setdefault(thread_id, [])\n        history.append({\"role\": \"user\", \"content\": text})\n        convo = list(history)\n        content = \"\"\n        for _ in range(3):\n            resp = self._client.chat.completions.create(model=MODEL, messages=convo, tools=TOOLS)\n            msg = resp.choices[0].message\n            if not msg.tool_calls:\n                content = msg.content\n                break\n            convo.append({\"role\": \"assistant\", \"tool_calls\": msg.tool_calls})\n            for call in msg.tool_calls:\n                args = json.loads(call.function.arguments or \"{}\")\n                result = summarize_thread(history, **args)\n                convo.append({\"role\": \"tool\", \"tool_call_id\": call.id, \"content\": result})\n        history.append({\"role\": \"assistant\", \"content\": content})\n        return content\n\n\nif __name__ == \"__main__\":\n    svc = ChatService()\n    print(svc.reply(\"demo\", \"Hello! Please summarise our chat so far.\"))\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\nfor name in (\"openai\",):\n    sys.modules[name] = types.ModuleType(name)\nsys.modules[\"openai\"].OpenAI = object\n"
+   },
+   {
+    "path": "tests/test_chat.py",
+    "content": "import types\n\nfrom chatsvc import service\nfrom chatsvc.tools import summarize_thread\n\n\ndef _resp(content=None, tool_calls=None):\n    msg = types.SimpleNamespace(content=content, tool_calls=tool_calls)\n    return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)])\n\n\ndef test_summarize_thread_reads_list():\n    msgs = [{\"role\": \"user\", \"content\": \"a\"}, {\"role\": \"assistant\", \"content\": \"b\"}]\n    out = summarize_thread(msgs, limit=1)\n    assert out.startswith(\"2 messages\")\n    assert \"assistant: b\" in out and \"user: a\" not in out\n\n\ndef test_reply_runs_tool_then_answers(monkeypatch):\n    call = types.SimpleNamespace(\n        id=\"c1\", function=types.SimpleNamespace(name=\"summarize_thread\", arguments='{\"limit\": 2}')\n    )\n    replies = [_resp(tool_calls=[call]), _resp(content=\"you said hi\")]\n    seen = []\n\n    def create(**kw):\n        seen.append(list(kw[\"messages\"]))\n        return replies.pop(0)\n\n    fake = types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create)))\n    monkeypatch.setattr(service, \"get_client\", lambda provider=\"openai\": fake)\n    svc = service.ChatService()\n    assert svc.reply(\"t1\", \"hi\") == \"you said hi\"\n    tool_msg = [m for m in seen[1] if m.get(\"role\") == \"tool\"][0]\n    assert \"user: hi\" in tool_msg[\"content\"]\n    assert svc.threads[\"t1\"][-1] == {\"role\": \"assistant\", \"content\": \"you said hi\"}\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: client built by a factory get_client() and stored as self._client; the llm call is in a method, the factory is not an endpoint.\nrepo: chat-service-factory\nframeworks: [openai]\nsession_source: generated\nendpoints:\n  - {file: chatsvc/service.py, symbol: ChatService.reply, kind: llm, position: outlet}\n  - {file: chatsvc/tools.py, symbol: summarize_thread, kind: tool, position: inlet}\ngaps: [chatsvc/tools.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "get_client is a factory only (not an endpoint). summarize_thread is labelled tool/inlet since it reads an in-memory list, not files. Tests stub openai via conftest and monkeypatch service.get_client; I haven't run them. I checked them by reading only."
+ }
+}

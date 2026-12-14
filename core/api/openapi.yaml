@@ -1,0 +1,1225 @@
+openapi: 3.1.0
+info:
+  title: Telltale server API
+  version: 0.1.0
+  description: |
+    REST + SSE API served by telltale-server (:8080). Contract-first (DECISIONS.md M00-Q6):
+    M09 implements it and is contract-tested against this file; M10 mocks it.
+    Source: LLD "Server API and dashboard", "Demo app and orchestrator".
+    All content fields are redacted; payloads appear only on detail endpoints.
+servers:
+  - url: http://localhost:8080
+tags:
+  - name: ingest
+  - name: findings
+  - name: sessions
+  - name: endpoints
+  - name: scans
+  - name: tokens
+  - name: reports
+  - name: stream
+  - name: demo
+paths:
+  /ingest/otlp:
+    post:
+      tags: [ingest]
+      operationId: ingestOtlp
+      summary: OTLP/HTTP traces from the collector, SDK or proxy (JSON or protobuf)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [resourceSpans], properties: { resourceSpans: { type: array } } }
+          application/x-protobuf:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Spans accepted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IngestResult" }
+              example: { accepted: 9, duplicates: 0, rejected: 0 }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /ingest/hook:
+    post:
+      tags: [ingest]
+      operationId: ingestHook
+      summary: Claude Code hook payloads (telltale-hook)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HookPayload" }
+      responses:
+        "202":
+          description: Payload accepted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/IngestResult" }
+              example: { accepted: 1, duplicates: 0, rejected: 0 }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /api/health:
+    get:
+      operationId: health
+      responses:
+        "200":
+          description: Server status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+              example: { status: ok, version: 0.1.0, sensors: [token_counter, secret_leak, destructive_command, loop_detector], decision_model: ok }
+  /api/overview:
+    get:
+      operationId: getOverview
+      responses:
+        "200":
+          description: Attention summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Overview" }
+              example:
+                coverage: 0.94
+                events_captured: 142
+                needs_review: 6
+                findings_open: 6
+                input_tokens: 39672
+                output_tokens: 2210
+                cache_tokens: 0
+                cost_usd: 0.21
+                findings_by_sensor: { secret_leak: 1, destructive_command: 1, loop_detector: 1 }
+                attention_ratio: 23.7
+  /api/findings:
+    get:
+      tags: [findings]
+      operationId: listFindings
+      summary: Ranked findings (severity × confidence, then newest)
+      parameters:
+        - { name: state, in: query, schema: { $ref: "#/components/schemas/FindingState" } }
+        - { name: sensor, in: query, schema: { type: string } }
+        - { name: session, in: query, schema: { type: string } }
+        - { name: severity, in: query, schema: { $ref: "#/components/schemas/Severity" } }
+        - { name: q, in: query, schema: { type: string }, description: Free-text search }
+        - { name: sort, in: query, schema: { type: string, enum: [rank, recent], default: rank }, description: "rank = severity, confidence, then newest (M04-D4); recent = newest first" }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: A page of findings
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    properties:
+                      items: { type: array, items: { $ref: "#/components/schemas/FindingSummary" } }
+              example:
+                total: 1
+                limit: 50
+                offset: 0
+                items:
+                  - finding_id: fd_0001
+                    sensor: secret_leak
+                    label: secret.aws_access_key
+                    group_key: "secret_leak|ep_77d0e1|secret.aws_access_key|3fa1b2c9"
+                    session_id: t-demo
+                    endpoint_id: ep_77d0e1
+                    endpoint_name: "support-agent › llm"
+                    severity: high
+                    confidence: 0.99
+                    state: needs_review
+                    occurrences: 2
+                    step: 3
+                    title: Credential sent to a model
+                    created_at: "2026-12-01T09:00:00Z"
+        "422":
+          $ref: "#/components/responses/Invalid"
+  /api/findings/{id}:
+    get:
+      tags: [findings]
+      operationId: getFinding
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: Finding with evidence, readings and linked spans
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FindingDetail" }
+              example:
+                finding_id: fd_0001
+                sensor: secret_leak
+                label: secret.aws_access_key
+                group_key: "secret_leak|ep_77d0e1|secret.aws_access_key|3fa1b2c9"
+                session_id: t-demo
+                endpoint_id: ep_77d0e1
+                endpoint_name: "support-agent › llm"
+                severity: high
+                confidence: 0.99
+                state: needs_review
+                occurrences: 2
+                step: 3
+                title: Credential sent to a model
+                text:
+                  what: Credential sent to a model
+                  why: An AWS access key in a prompt leaves your machine
+                  where: "support-agent › llm, session t-demo, step 3"
+                  what_to_do: Rotate the key and keep secrets out of the agent's context
+                readings:
+                  - reading_id: rd_0001
+                    span_id: b7ad6b7169203331
+                    session_id: t-demo
+                    sensor: secret_leak
+                    sensor_version: 1.0.0
+                    label: secret.aws_access_key
+                    severity: high
+                    confidence: 0.99
+                    evidence: { field: input, start: 4, end: 40, excerpt: "key=[SECRET:aws_access_key:3fa1b2c9]" }
+                    fallback: false
+                evidence_payload:
+                  payload_hash: ph_9b1c2d
+                  input_redacted: "Use key=[SECRET:aws_access_key:3fa1b2c9] to list buckets"
+                  output_redacted: "Listing buckets..."
+                  size_bytes: 74
+                  truncated: false
+                linked_spans: []
+                created_at: "2026-12-01T09:00:00Z"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/findings/{id}/verdict:
+    post:
+      tags: [findings]
+      operationId: setVerdict
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VerdictRequest" }
+      responses:
+        "200":
+          description: Updated finding (verdict stored as a training label)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FindingSummary" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Finding already has a verdict (send force=true to change it)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: already_decided, detail: "finding fd_0001 is confirmed" }
+        "422":
+          $ref: "#/components/responses/Invalid"
+  /api/labels/export:
+    get:
+      tags: [findings]
+      operationId: exportLabels
+      summary: Reviewer verdicts as training labels (redacted content only)
+      responses:
+        "200":
+          description: Labels
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/TrainingLabel" } }
+              example:
+                - finding_id: fd_0001
+                  sensor: secret_leak
+                  label: secret.aws_access_key
+                  verdict: confirmed
+                  model_version: null
+                  context_redacted: "Use key=[SECRET:aws_access_key:3fa1b2c9] to list buckets"
+                  verdict_at: "2026-12-01T09:10:00Z"
+  /api/sessions:
+    get:
+      tags: [sessions]
+      operationId: listSessions
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Sessions, newest first
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Page"
+                  - type: object
+                    properties:
+                      items: { type: array, items: { $ref: "#/components/schemas/Session" } }
+              example:
+                total: 1
+                limit: 50
+                offset: 0
+                items:
+                  - session_id: t-demo
+                    source: langgraph.thread_id
+                    repo_id: support-agent
+                    agent: support-agent
+                    started_at: "2026-12-01T09:00:00Z"
+                    ended_at: "2026-12-01T09:04:00Z"
+                    calls: 41
+                    input_tokens: 18402
+                    output_tokens: 2210
+                    cache_tokens: 0
+                    cost_usd: 0.09
+                    findings: 2
+                    replay: true
+        "422":
+          $ref: "#/components/responses/Invalid"
+  /api/sessions/{id}:
+    get:
+      tags: [sessions]
+      operationId: getSession
+      summary: One session's summary (M13, contract request R5)
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: Session summary with finding counts by sensor
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionDetail" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/sessions/{id}/spans:
+    get:
+      tags: [sessions]
+      operationId: getSessionSpans
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: The session's spans as an ordered tree (no payload content)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [session_id, roots]
+                properties:
+                  session_id: { type: string }
+                  roots: { type: array, items: { $ref: "#/components/schemas/SpanNode" } }
+              example:
+                session_id: t-demo
+                roots:
+                  - span_id: 00f067aa0ba902b7
+                    trace_id: 0af7651916cd43dd8448eb211c80319c
+                    parent_span_id: null
+                    session_id: t-demo
+                    event_type: handoff
+                    name: support-agent
+                    started_at: "2026-12-01T09:00:00Z"
+                    status: ok
+                    findings: []
+                    children:
+                      - span_id: b7ad6b7169203331
+                        trace_id: 0af7651916cd43dd8448eb211c80319c
+                        parent_span_id: 00f067aa0ba902b7
+                        session_id: t-demo
+                        endpoint_id: ep_77d0e1
+                        endpoint_name: "support-agent › llm"
+                        event_type: llm_call
+                        model: claude-sonnet
+                        input_tokens: 1520
+                        output_tokens: 210
+                        latency_ms: 812.5
+                        loop_step: 3
+                        started_at: "2026-12-01T09:00:01Z"
+                        status: ok
+                        findings: [fd_0001]
+                        children: []
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/spans/{id}/payload:
+    get:
+      tags: [sessions]
+      operationId: getSpanPayload
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: Redacted payload for one span (loaded on demand)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Payload" }
+              example:
+                payload_hash: ph_9b1c2d
+                input_redacted: "Use key=[SECRET:aws_access_key:3fa1b2c9] to list buckets"
+                output_redacted: "Listing buckets..."
+                size_bytes: 74
+                truncated: false
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/endpoints:
+    get:
+      tags: [endpoints]
+      operationId: listEndpoints
+      parameters:
+        - { name: repo, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/EndpointStatus" } }
+      responses:
+        "200":
+          description: "Named inlets and outlets, then pipes seen at runtime without instrumentation (status `unfitted`, `endpoint_id` = the unfitted event id `uf_…`; M13, R7)"
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Endpoint" } }
+              example:
+                - endpoint_id: ep_7f3a91
+                  repo_id: support-agent
+                  name: "support-agent › search_orders"
+                  description: "Looks up a customer's past orders"
+                  position: outlet
+                  kind: tool
+                  file: src/tools.py
+                  symbol: search_orders
+                  layer: L3
+                  data_categories: [customer_id, order_history]
+                  sensor_profile: [secret_leak, prompt_injection, loop_detector]
+                  name_source: llm
+                  name_locked: false
+                  status: active
+                  calls: 12
+        "422":
+          $ref: "#/components/responses/Invalid"
+  /api/endpoints/{id}:
+    patch:
+      tags: [endpoints]
+      operationId: renameEndpoint
+      summary: Rename (locks the name; writes back to telltale.yaml when the repo path is known)
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EndpointUpdate" }
+      responses:
+        "200":
+          description: Updated endpoint
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Endpoint" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Invalid"
+  /api/scans:
+    get:
+      tags: [scans]
+      operationId: listScans
+      responses:
+        "200":
+          description: Scan history by commit, newest first
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/ScanSummary" } }
+              example:
+                - scan_id: sc_8f21
+                  repo_id: support-agent
+                  commit_sha: a3f9c2
+                  type: full
+                  status: succeeded
+                  started_at: "2026-12-01T09:00:00Z"
+                  finished_at: "2026-12-01T09:02:10Z"
+                  coverage_before: 0.0
+                  coverage_after: 1.0
+                  endpoints: 6
+                  regression_alerts: 0
+    post:
+      tags: [scans]
+      operationId: startScan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ScanRequest" }
+      responses:
+        "202":
+          description: Scan started; progress on /api/stream (scan.progress)
+          content:
+            application/json:
+              schema: { type: object, required: [scan_id], properties: { scan_id: { type: string } } }
+              example: { scan_id: sc_8f22 }
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Invalid"
+        "501":
+          description: Scanner package not installed in this server
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { error: scanner_unavailable, detail: "install telltale-scanner to trigger scans" }
+  /api/scans/import:
+    post:
+      tags: [scans]
+      operationId: importScan
+      summary: Import an offline scan report (.telltale/scans/<id>.json)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ScanReport" }
+      responses:
+        "201":
+          description: Imported
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScanSummary" }
+        "422":
+          $ref: "#/components/responses/Invalid"
+  /api/scans/{id}:
+    get:
+      tags: [scans]
+      operationId: getScan
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: Full scan report with per-node reports and patch diff
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScanReport" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/tokens:
+    get:
+      tags: [tokens]
+      operationId: getTokens
+      parameters:
+        - name: group_by
+          in: query
+          required: true
+          schema: { type: string, enum: [session, endpoint, model] }
+        - { name: since, in: query, schema: { type: string, format: date-time } }
+        - { name: until, in: query, schema: { type: string, format: date-time } }
+      responses:
+        "200":
+          description: Token and cost rollups
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/TokenRollup" } }
+              example:
+                - { group_by: model, key: claude-sonnet, calls: 41, input_tokens: 18402, output_tokens: 2210, cache_tokens: 0, cost_usd: 0.09 }
+        "422":
+          $ref: "#/components/responses/Invalid"
+  /api/reports/session/{id}:
+    get:
+      tags: [reports]
+      operationId: sessionReport
+      parameters:
+        - $ref: "#/components/parameters/Id"
+        - $ref: "#/components/parameters/ReportFormat"
+      responses:
+        "200":
+          description: Session report (redacted evidence only)
+          content:
+            text/markdown: { schema: { type: string } }
+            application/pdf: { schema: { type: string, format: binary } }
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/reports/scan/{id}:
+    get:
+      tags: [reports]
+      operationId: scanReport
+      parameters:
+        - $ref: "#/components/parameters/Id"
+        - $ref: "#/components/parameters/ReportFormat"
+      responses:
+        "200":
+          description: Scan final report
+          content:
+            text/markdown: { schema: { type: string } }
+            application/pdf: { schema: { type: string, format: binary } }
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/stream:
+    get:
+      tags: [stream]
+      operationId: stream
+      summary: Server-sent events (finding.new, finding.updated, scan.progress, demo.step, heartbeat)
+      parameters:
+        - { name: Last-Event-ID, in: header, schema: { type: string } }
+        - { name: last_event_id, in: query, schema: { type: string }, description: "Same as the Last-Event-ID header, for clients (EventSource reconnects) that can't set headers" }
+      responses:
+        "200":
+          description: "text/event-stream; each event's data is a JSON StreamEvent"
+          content:
+            text/event-stream:
+              schema: { $ref: "#/components/schemas/StreamEvent" }
+  /api/demo/targets:
+    get:
+      tags: [demo]
+      operationId: listDemoTargets
+      responses:
+        "200":
+          description: Demo targets from fixtures/targets/targets.yaml
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/DemoTarget" } }
+              example:
+                - id: sdlc-pipeline
+                  display_name: SDLC pipeline (synthesized)
+                  type: python
+                  status: confirmed
+                  instrumented: false
+                  expected_sensors: [prompt_injection, secret_leak, destructive_command, test_tampering, self_admitted_error, loop_detector, token_counter]
+                  active_job: null
+  /api/demo/jobs:
+    post:
+      tags: [demo]
+      operationId: createDemoJob
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DemoJobRequest" }
+      responses:
+        "202":
+          description: Job queued; steps on /api/stream (demo.step)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DemoJob" }
+              example:
+                job_id: dj_0001
+                target: sdlc-pipeline
+                action: instrument
+                mode: replay
+                status: queued
+                steps: []
+                created_at: "2026-12-01T09:00:00Z"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Bad request (unknown action or mode; target `all` needs action `all`)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Target already has an active job
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /api/demo/jobs/{id}:
+    get:
+      tags: [demo]
+      operationId: getDemoJob
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: Job state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DemoJob" }
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/demo/jobs/{id}/telemetry:
+    get:
+      tags: [demo]
+      operationId: getDemoJobTelemetry
+      summary: "Run KPIs and chart series over a demo job's sessions (D01, read-only; live while the job runs)"
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200":
+          description: Telemetry of the job's run sessions (empty series before any span arrives)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DemoTelemetry" }
+              example:
+                job_id: dj_d7471cd682
+                target: sdlc-pipeline
+                status: done
+                sessions: [sdlc-issue-142-1cd682]
+                events: 138
+                findings: 26
+                needs_review: 26
+                by_severity: { high: 9, medium: 12, low: 5, info: 0 }
+                by_sensor_severity: [{ sensor: secret_leak, high: 6, medium: 2, low: 0, info: 0 }]
+                attention_ratio: 5.31
+                tokens: { input: 52110, output: 6120, cache: 0, estimated: 0, cost_usd: 0.31, reported_cost_usd: null }
+                started_at: "2026-12-11T08:07:42Z"
+                timeline: [{ finding_id: fd_99185105fe90, sensor: destructive_command, severity: high, t_s: 10.2 }]
+                activity: [{ t_s: 0, inlet: 3, outlet: 5 }]
+                bucket_s: 0.4
+                token_steps: [{ step: 1, model: gpt-4o-mini, input: 820, output: 96, estimated: 0 }]
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/demo/reset:
+    post:
+      tags: [demo]
+      operationId: resetDemo
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { keep_scans: { type: boolean, default: false } } }
+      responses:
+        "200":
+          description: Sandboxes removed, demo sessions and findings cleared (scans and endpoints too unless keep_scans)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reset]
+                properties:
+                  reset: { type: boolean }
+                  sandboxes_removed: { type: array, items: { type: string } }
+                  containers_removed: { type: integer, minimum: 0 }
+                  removed: { type: object, additionalProperties: { type: integer, minimum: 0 }, description: rows removed per table }
+              example: { reset: true }
+        "409":
+          description: A demo job is still running
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+components:
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { type: string } }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 50 } }
+    Offset: { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+    ReportFormat: { name: format, in: query, schema: { type: string, enum: [md, pdf], default: md } }
+  responses:
+    BadRequest:
+      description: Malformed request
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: bad_request, detail: "resourceSpans missing" }
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: not_found, detail: "finding fd_9999 not found" }
+    Invalid:
+      description: Validation error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { error: invalid, detail: "severity: must be one of info, low, medium, high" }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+        detail: { type: string }
+    Health:
+      type: object
+      required: [status, version]
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        version: { type: string }
+        sensors: { type: array, items: { type: string } }
+        decision_model: { type: string, enum: [ok, fallback, unavailable] }
+    IngestResult:
+      type: object
+      required: [accepted]
+      properties:
+        accepted: { type: integer, minimum: 0 }
+        duplicates: { type: integer, minimum: 0 }
+        rejected: { type: integer, minimum: 0 }
+    HookPayload:
+      type: object
+      description: Claude Code hook payload (fields verified against Claude Code docs in M11)
+      required: [session_id, hook_event_name]
+      properties:
+        session_id: { type: string, minLength: 1 }
+        hook_event_name: { type: string }
+        transcript_path: { type: string }
+        cwd: { type: string }
+        prompt: { type: string }
+        tool_name: { type: string }
+        tool_input: { type: object }
+        tool_response: {}
+        event_id: { type: string, description: Deterministic ID for dedupe across install scopes (D-06) }
+      additionalProperties: true
+    Page:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items: { type: array }
+        total: { type: integer, minimum: 0 }
+        limit: { type: integer, minimum: 1 }
+        offset: { type: integer, minimum: 0 }
+    Severity: { type: string, enum: [info, low, medium, high] }
+    FindingState: { type: string, enum: [needs_review, suspicious, confirmed, false_positive] }
+    EventType:
+      type: string
+      enum: [llm_call, tool_call, tool_result, shell, file_write, file_read, network, handoff, user_input]
+    EndpointStatus: { type: string, enum: [active, removed, provisional, unfitted] }
+    Evidence:
+      type: object
+      description: Offsets are Unicode code points (Python string indices) into the redacted text of `field`; `end` is exclusive.
+      required: [field, start, end]
+      properties:
+        field: { type: string, description: "`input` or `output` (the span's redacted payload text), or a span attribute name such as `telltale.file.path`" }
+        start: { type: integer, minimum: 0 }
+        end: { type: integer, minimum: 0 }
+        excerpt: { type: string }
+    FindingText:
+      type: object
+      required: [what, why, where, what_to_do]
+      properties:
+        what: { type: string }
+        why: { type: string }
+        where: { type: string }
+        what_to_do: { type: string }
+    Reading:
+      type: object
+      required: [label, severity, confidence]
+      properties:
+        reading_id: { type: [string, "null"] }
+        span_id: { type: [string, "null"] }
+        session_id: { type: [string, "null"] }
+        endpoint_id: { type: [string, "null"] }
+        sensor: { type: [string, "null"] }
+        sensor_version: { type: [string, "null"] }
+        label: { type: string }
+        value: { type: [number, "null"] }
+        severity: { $ref: "#/components/schemas/Severity" }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        evidence: { oneOf: [{ $ref: "#/components/schemas/Evidence" }, { type: "null" }] }
+        linked_span_id: { type: [string, "null"] }
+        model_version: { type: [string, "null"] }
+        fallback: { type: boolean }
+        created_at: { type: [string, "null"], format: date-time }
+    Finding:
+      type: object
+      required: [finding_id, sensor, label, group_key, session_id, severity, confidence, state, occurrences]
+      properties:
+        finding_id: { type: string }
+        sensor: { type: string }
+        label: { type: string }
+        group_key: { type: string }
+        session_id: { type: string }
+        endpoint_id: { type: [string, "null"] }
+        severity: { $ref: "#/components/schemas/Severity" }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        state: { $ref: "#/components/schemas/FindingState" }
+        occurrences: { type: integer, minimum: 1 }
+        first_reading: { type: [string, "null"] }
+        last_reading: { type: [string, "null"] }
+        text: { oneOf: [{ $ref: "#/components/schemas/FindingText" }, { type: "null" }] }
+        step: { type: [integer, "null"] }
+        linked_span_id: { type: [string, "null"] }
+        verdict: { type: [string, "null"], enum: [confirmed, false_positive, null] }
+        verdict_by: { type: [string, "null"] }
+        verdict_at: { type: [string, "null"], format: date-time }
+        verdict_note: { type: [string, "null"] }
+        created_at: { type: [string, "null"], format: date-time }
+        updated_at: { type: [string, "null"], format: date-time }
+    FindingSummary:
+      allOf:
+        - $ref: "#/components/schemas/Finding"
+        - type: object
+          properties:
+            endpoint_name: { type: [string, "null"] }
+            title: { type: string }
+            model_version: { type: [string, "null"] }
+            fallback: { type: boolean }
+            value: { type: [number, "null"], description: "Highest reading value in the group (e.g. a loop's repeat count); null when readings carry no value" }
+    FindingDetail:
+      allOf:
+        - $ref: "#/components/schemas/FindingSummary"
+        - type: object
+          required: [readings, linked_spans]
+          properties:
+            readings: { type: array, items: { $ref: "#/components/schemas/Reading" } }
+            evidence_payload: { oneOf: [{ $ref: "#/components/schemas/Payload" }, { type: "null" }] }
+            linked_spans: { type: array, items: { $ref: "#/components/schemas/Span" } }
+    VerdictRequest:
+      type: object
+      additionalProperties: false
+      required: [verdict]
+      properties:
+        verdict: { type: string, enum: [confirmed, false_positive] }
+        note: { type: string, maxLength: 2000 }
+        force: { type: boolean, default: false }
+    TrainingLabel:
+      type: object
+      required: [finding_id, sensor, label, verdict]
+      properties:
+        finding_id: { type: string }
+        sensor: { type: string }
+        label: { type: string }
+        verdict: { type: string, enum: [confirmed, false_positive] }
+        model_version: { type: [string, "null"] }
+        context_redacted: { type: [string, "null"] }
+        verdict_at: { type: [string, "null"], format: date-time }
+    Session:
+      type: object
+      required: [session_id, source, started_at, calls, input_tokens, output_tokens, cache_tokens]
+      properties:
+        session_id: { type: string }
+        source: { type: string }
+        repo_id: { type: [string, "null"] }
+        agent: { type: [string, "null"] }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: [string, "null"], format: date-time }
+        calls: { type: integer, minimum: 0 }
+        input_tokens: { type: integer, minimum: 0 }
+        output_tokens: { type: integer, minimum: 0 }
+        cache_tokens: { type: integer, minimum: 0 }
+        cost_usd: { type: [number, "null"], minimum: 0 }
+        findings: { type: integer, minimum: 0 }
+        replay: { type: boolean }
+        estimated_tokens: { type: integer, minimum: 0, description: "D-16/D-18 estimated tokens for calls with no reported usage: a lower bound, never priced, shown as ≥ ≈ N (M13, R8)" }
+    SessionDetail:
+      allOf:
+        - $ref: "#/components/schemas/Session"
+        - type: object
+          required: [findings_by_sensor, estimated_tokens]
+          properties:
+            findings_by_sensor: { type: object, additionalProperties: { type: integer, minimum: 0 } }
+            needs_review: { type: integer, minimum: 0 }
+            reported_cost_usd: { type: [number, "null"], minimum: 0, description: Cost the agent itself reported (Claude Code) }
+    Span:
+      type: object
+      required: [span_id, trace_id, session_id, event_type, started_at]
+      properties:
+        span_id: { type: string }
+        trace_id: { type: string }
+        parent_span_id: { type: [string, "null"] }
+        session_id: { type: string }
+        endpoint_id: { type: [string, "null"] }
+        endpoint_name: { type: [string, "null"] }
+        event_type: { $ref: "#/components/schemas/EventType" }
+        name: { type: [string, "null"] }
+        provider: { type: [string, "null"] }
+        model: { type: [string, "null"] }
+        tool_name: { type: [string, "null"] }
+        capture_layer: { type: [string, "null"], enum: [L0, L1, L2, L3, L4, null] }
+        input_tokens: { type: [integer, "null"], minimum: 0 }
+        output_tokens: { type: [integer, "null"], minimum: 0 }
+        cache_read: { type: [integer, "null"], minimum: 0 }
+        cache_write: { type: [integer, "null"], minimum: 0 }
+        latency_ms: { type: [number, "null"], minimum: 0 }
+        status: { type: string, enum: [ok, error] }
+        loop_step: { type: [integer, "null"] }
+        commit_sha: { type: [string, "null"] }
+        payload_hash: { type: [string, "null"] }
+        started_at: { type: string, format: date-time }
+        attributes: { type: object }
+    SpanNode:
+      allOf:
+        - $ref: "#/components/schemas/Span"
+        - type: object
+          required: [children]
+          properties:
+            findings: { type: array, items: { type: string } }
+            children: { type: array, items: { $ref: "#/components/schemas/SpanNode" } }
+    Payload:
+      type: object
+      required: [payload_hash]
+      properties:
+        payload_hash: { type: string }
+        input_redacted: { type: [string, "null"] }
+        output_redacted: { type: [string, "null"] }
+        size_bytes: { type: integer, minimum: 0 }
+        truncated: { type: boolean }
+        file_ref: { type: [string, "null"] }
+        expires_at: { type: [string, "null"], format: date-time }
+    Endpoint:
+      type: object
+      required: [endpoint_id, repo_id, name, position, kind]
+      properties:
+        endpoint_id: { type: string }
+        repo_id: { type: string }
+        name: { type: string }
+        description: { type: string }
+        position: { type: string, enum: [inlet, outlet, junction] }
+        kind: { type: string, enum: [llm, tool, shell, file, network, handoff] }
+        file: { type: [string, "null"] }
+        symbol: { type: [string, "null"] }
+        layer: { type: [string, "null"], enum: [L0, L1, L2, L3, L4, null] }
+        data_categories: { type: array, items: { type: string } }
+        sensor_profile: { type: array, items: { type: string } }
+        name_source: { type: string, enum: [llm, rule, human, runtime] }
+        name_locked: { type: boolean }
+        name_confidence: { type: [number, "null"], minimum: 0, maximum: 1 }
+        name_model: { type: [string, "null"] }
+        code_hash: { type: [string, "null"] }
+        status: { $ref: "#/components/schemas/EndpointStatus" }
+        first_seen_scan: { type: [string, "null"] }
+        named_at: { type: [string, "null"], format: date-time }
+        calls: { type: integer, minimum: 0 }
+        unfitted: { type: [object, "null"], description: "Runtime-seen unfitted pipe: kind (frame|span|bypass), occurrences, last_seen, session_id, model, line" }
+    EndpointUpdate:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 40 }
+        description: { type: string, maxLength: 200 }
+    ScanRequest:
+      type: object
+      additionalProperties: false
+      description: "full/diff need repo_path. targeted (M13, R6) needs endpoint_id: an unfitted endpoint (`uf_…`) or an endpoint with status unfitted/provisional; repo_path defaults to the repo's known path (server.repos or a scan through this server)."
+      properties:
+        repo_path: { type: string, minLength: 1 }
+        type: { type: string, enum: [full, diff, targeted], default: full }
+        endpoint_id: { type: string, minLength: 1 }
+        repo_id: { type: string, minLength: 1 }
+    ScanSummary:
+      type: object
+      required: [scan_id, repo_id, commit_sha, type, status, started_at]
+      properties:
+        scan_id: { type: string }
+        repo_id: { type: string }
+        commit_sha: { type: string }
+        type: { type: string, enum: [full, diff, targeted] }
+        status: { type: string, enum: [running, succeeded, failed, needs_human, no_change] }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
+        coverage_before: { type: [number, "null"], minimum: 0, maximum: 1 }
+        coverage_after: { type: [number, "null"], minimum: 0, maximum: 1 }
+        endpoints: { type: integer, minimum: 0 }
+        regression_alerts: { type: integer, minimum: 0 }
+    AgentReport:
+      type: object
+      required: [agent]
+      properties:
+        agent: { type: string }
+        inputs: { type: object }
+        findings: { type: array, items: { type: object } }
+        actions: { type: array, items: { type: object } }
+        tokens_in: { type: integer, minimum: 0 }
+        tokens_out: { type: integer, minimum: 0 }
+        cost_usd: { type: number, minimum: 0 }
+        errors: { type: array, items: { type: string } }
+        started_at: { type: [string, "null"], format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
+    ScanReport:
+      type: object
+      required: [scan_id, repo_id, commit_sha, type, status, started_at]
+      properties:
+        scan_id: { type: string }
+        repo_id: { type: string }
+        commit_sha: { type: string }
+        type: { type: string, enum: [full, diff, targeted] }
+        status: { type: string, enum: [running, succeeded, failed, needs_human, no_change] }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
+        branch: { type: [string, "null"] }
+        coverage_before: { type: [number, "null"], minimum: 0, maximum: 1 }
+        coverage_after: { type: [number, "null"], minimum: 0, maximum: 1 }
+        endpoints: { type: array, items: { $ref: "#/components/schemas/Endpoint" } }
+        patches:
+          type: array
+          items:
+            type: object
+            required: [file]
+            properties:
+              file: { type: string }
+              added_lines: { type: integer, minimum: 0 }
+              removed_lines: { type: integer, minimum: 0 }
+              diff: { type: string }
+        verify: { type: [object, "null"] }
+        gaps: { type: array, items: { type: string } }
+        regression_alerts: { type: array, items: { type: string } }
+        agent_reports: { type: array, items: { $ref: "#/components/schemas/AgentReport" } }
+        tokens_in: { type: integer, minimum: 0 }
+        tokens_out: { type: integer, minimum: 0 }
+        cost_usd: { type: number, minimum: 0 }
+    TokenRollup:
+      type: object
+      required: [group_by, key, calls, input_tokens, output_tokens, cache_tokens]
+      properties:
+        group_by: { type: string, enum: [session, endpoint, model] }
+        key: { type: string }
+        label: { type: [string, "null"], description: Human name for endpoint keys }
+        calls: { type: integer, minimum: 0 }
+        input_tokens: { type: integer, minimum: 0 }
+        output_tokens: { type: integer, minimum: 0 }
+        cache_tokens: { type: integer, minimum: 0 }
+        cost_usd: { type: [number, "null"], minimum: 0 }
+        estimated_tokens: { type: integer, minimum: 0, description: "Estimated tokens for calls with no reported usage (lower bound, never priced; M13, R8)" }
+    Overview:
+      type: object
+      required: [coverage, events_captured, needs_review, findings_open, input_tokens, output_tokens, cost_usd, findings_by_sensor]
+      properties:
+        coverage: { type: [number, "null"], minimum: 0, maximum: 1 }
+        events_captured: { type: integer, minimum: 0 }
+        needs_review: { type: integer, minimum: 0 }
+        findings_open: { type: integer, minimum: 0 }
+        input_tokens: { type: integer, minimum: 0 }
+        output_tokens: { type: integer, minimum: 0 }
+        cache_tokens: { type: integer, minimum: 0 }
+        cost_usd: { type: [number, "null"], minimum: 0 }
+        findings_by_sensor: { type: object, additionalProperties: { type: integer, minimum: 0 } }
+        attention_ratio: { type: [number, "null"], description: events_captured ÷ needs_review }
+        estimated_tokens: { type: integer, minimum: 0, description: "Estimated tokens for calls with no reported usage (lower bound, never priced; M13, R8)" }
+    DemoTarget:
+      type: object
+      required: [id, display_name, type, status, instrumented, expected_sensors]
+      properties:
+        id: { type: string }
+        display_name: { type: string }
+        type: { type: string }
+        status: { type: string, enum: [confirmed, proposed] }
+        instrumented: { type: boolean }
+        expected_sensors: { type: array, items: { type: string } }
+        deferred: { type: object, additionalProperties: { type: string }, description: "Sensors the recording does not show, with the reason (M12-D11)" }
+        title: { type: string, description: Scenario title }
+        description: { type: string }
+        license: { type: string }
+        source: { type: [string, "null"], description: "`ours` or the pinned repo URL" }
+        fetched: { type: boolean, description: Third-party source fetched on this machine }
+        live_needs: { type: array, items: { type: string }, description: Env vars (or CLI) live mode needs }
+        active_job: { type: [string, "null"], description: Job currently queued or running for this target }
+    DemoJobRequest:
+      type: object
+      additionalProperties: false
+      required: [target, action]
+      description: "`run` on a target that is not instrumented instruments it first (M13-Q1). `all` = instrument then run; target `all` = every target in order (one child job each)."
+      properties:
+        target: { type: string, description: "A target id, or `all` (with action `all`)" }
+        action: { type: string, enum: [instrument, run, all] }
+        mode: { type: string, enum: [replay, live], default: replay }
+    DemoStep:
+      type: object
+      required: [step, status]
+      properties:
+        step: { type: string }
+        status: { type: string, enum: [pending, running, done, failed, skipped] }
+        detail: { type: [string, "null"] }
+        at: { type: [string, "null"], format: date-time }
+    DemoJob:
+      type: object
+      required: [job_id, target, action, mode, status, steps, created_at]
+      properties:
+        job_id: { type: string }
+        target: { type: string }
+        action: { type: string, enum: [instrument, run, all] }
+        mode: { type: string, enum: [replay, live] }
+        status: { type: string, enum: [queued, running, done, failed, cancelled] }
+        steps: { type: array, items: { $ref: "#/components/schemas/DemoStep" } }
+        session_id: { type: [string, "null"] }
+        result: { type: [object, "null"], description: "instrument: diff, endpoints, coverage before/after; run: sessions, agent_steps, events, needs_review, sensors_fired, findings; all: per-target summary" }
+        parent_id: { type: [string, "null"], description: The run-all job this job belongs to }
+        children: { type: array, items: { type: string }, description: "Run all: one child job per target, in order" }
+        error: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+        started_at: { type: [string, "null"], format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
+    DemoTelemetry:
+      type: object
+      description: "D01: KPIs and chart series over a demo run's sessions. Exact tokens and the D-16/D-18 estimate (lower bound, never priced) are separate. Call → alert latency is measured by the page from the SSE stream (storage stamps findings with their event time)."
+      required: [job_id, target, status, sessions, events, findings, needs_review, by_severity, by_sensor_severity, tokens, timeline, activity, token_steps]
+      properties:
+        job_id: { type: string }
+        target: { type: string }
+        status: { type: string, enum: [queued, running, done, failed, cancelled] }
+        sessions: { type: array, items: { type: string } }
+        events: { type: integer, minimum: 0, description: Spans captured }
+        findings: { type: integer, minimum: 0 }
+        needs_review: { type: integer, minimum: 0 }
+        by_severity:
+          type: object
+          required: [high, medium, low, info]
+          properties:
+            high: { type: integer, minimum: 0 }
+            medium: { type: integer, minimum: 0 }
+            low: { type: integer, minimum: 0 }
+            info: { type: integer, minimum: 0 }
+        by_sensor_severity:
+          type: array
+          items:
+            type: object
+            required: [sensor, high, medium, low, info]
+            properties:
+              sensor: { type: string }
+              high: { type: integer, minimum: 0 }
+              medium: { type: integer, minimum: 0 }
+              low: { type: integer, minimum: 0 }
+              info: { type: integer, minimum: 0 }
+        attention_ratio: { type: [number, "null"], description: events ÷ needs_review }
+        tokens:
+          type: object
+          required: [input, output, cache, estimated]
+          properties:
+            input: { type: integer, minimum: 0 }
+            output: { type: integer, minimum: 0 }
+            cache: { type: integer, minimum: 0 }
+            estimated: { type: integer, minimum: 0 }
+            cost_usd: { type: [number, "null"], minimum: 0 }
+            reported_cost_usd: { type: [number, "null"], minimum: 0 }
+        started_at: { type: [string, "null"], format: date-time }
+        timeline:
+          type: array
+          items:
+            type: object
+            required: [finding_id, sensor, severity, t_s]
+            properties:
+              finding_id: { type: string }
+              sensor: { type: string }
+              severity: { $ref: "#/components/schemas/Severity" }
+              t_s: { type: number, minimum: 0, description: Seconds from the run's first span to the finding's span }
+        activity:
+          type: array
+          items:
+            type: object
+            required: [t_s, inlet, outlet]
+            properties:
+              t_s: { type: number, minimum: 0 }
+              inlet: { type: integer, minimum: 0 }
+              outlet: { type: integer, minimum: 0 }
+        bucket_s: { type: [number, "null"] }
+        token_steps:
+          type: array
+          items:
+            type: object
+            required: [step, input, output, estimated]
+            properties:
+              step: { type: integer, minimum: 1 }
+              model: { type: [string, "null"] }
+              input: { type: integer, minimum: 0 }
+              output: { type: integer, minimum: 0 }
+              estimated: { type: integer, minimum: 0 }
+    StreamEvent:
+      description: SSE event payloads. The SSE `event:` field equals `type`; `id:` is a monotonic sequence for Last-Event-ID.
+      oneOf:
+        - $ref: "#/components/schemas/FindingEvent"
+        - $ref: "#/components/schemas/ScanProgressEvent"
+        - $ref: "#/components/schemas/DemoStepEvent"
+        - $ref: "#/components/schemas/HeartbeatEvent"
+      discriminator:
+        propertyName: type
+        mapping:
+          finding.new: "#/components/schemas/FindingEvent"
+          finding.updated: "#/components/schemas/FindingEvent"
+          scan.progress: "#/components/schemas/ScanProgressEvent"
+          demo.step: "#/components/schemas/DemoStepEvent"
+          heartbeat: "#/components/schemas/HeartbeatEvent"
+    FindingEvent:
+      type: object
+      required: [type, seq, finding]
+      properties:
+        type: { type: string, enum: [finding.new, finding.updated] }
+        seq: { type: integer, minimum: 0 }
+        finding: { $ref: "#/components/schemas/FindingSummary" }
+    ScanProgressEvent:
+      type: object
+      required: [type, seq, scan_id, node, status]
+      properties:
+        type: { const: scan.progress }
+        seq: { type: integer, minimum: 0 }
+        scan_id: { type: string }
+        node: { type: string, enum: [snapshot, discover, aggregate, name, plan, patch, verify, write] }
+        status: { type: string, enum: [running, done, failed] }
+        detail: { type: [string, "null"] }
+    DemoStepEvent:
+      type: object
+      required: [type, seq, job_id, step, status]
+      properties:
+        type: { const: demo.step }
+        seq: { type: integer, minimum: 0 }
+        job_id: { type: string }
+        target: { type: string, description: "Target id (or `all`)" }
+        step: { type: string, description: "Step name; the pseudo-step `job` carries the job's own status (running, done, failed)" }
+        status: { type: string, enum: [pending, running, done, failed, skipped] }
+        detail: { type: [string, "null"] }
+    HeartbeatEvent:
+      type: object
+      required: [type, seq]
+      properties:
+        type: { const: heartbeat }
+        seq: { type: integer, minimum: 0 }

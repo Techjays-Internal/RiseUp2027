@@ -1,0 +1,49 @@
+{
+ "brief": {
+  "id": "e01_async_stream",
+  "category": "async",
+  "difficulty": "hard",
+  "framework": "litellm",
+  "brief": "An async generator that streams tokens from litellm.acompletion(stream=True) and a second function that calls it and writes the transcript to disk with aiofiles-like plain open() in a thread (asyncio.to_thread). Endpoints: the streaming LLM function and the file write."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.050195699999999996,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"async-stream-transcript\"\nversion = \"0.1.0\"\ndescription = \"Async litellm token streaming with a threaded transcript write (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"litellm>=1.40\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# async-stream-transcript\n\nAn async generator, `stream_tokens`, streams tokens from\n`litellm.acompletion(stream=True)`. `record` consumes it, joins the tokens and\nwrites the transcript to disk with a plain `open()` run in a worker thread via\n`asyncio.to_thread`.\n\nSet `STREAM_MODEL` to choose the model; provider keys come from the environment.\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "streamer/__init__.py",
+    "content": ""
+   },
+   {
+    "path": "streamer/stream.py",
+    "content": "\"\"\"Async generator that streams tokens from litellm.\"\"\"\n\nimport os\nfrom collections.abc import AsyncIterator\n\nimport litellm\n\nMODEL = os.environ.get(\"STREAM_MODEL\", \"gpt-4o-mini\")\n\n\nasync def stream_tokens(prompt: str) -> AsyncIterator[str]:\n    response = await litellm.acompletion(\n        model=MODEL,\n        messages=[{\"role\": \"user\", \"content\": prompt}],\n        stream=True,\n    )\n    async for chunk in response:\n        delta = chunk.choices[0].delta.content\n        if delta:\n            yield delta\n"
+   },
+   {
+    "path": "streamer/transcript.py",
+    "content": "\"\"\"Blocking transcript writer, meant to be run in a thread.\"\"\"\n\nfrom pathlib import Path\n\n\ndef write_transcript(path: str, text: str) -> int:\n    target = Path(path)\n    target.parent.mkdir(parents=True, exist_ok=True)\n    with open(target, \"w\", encoding=\"utf-8\") as fh:\n        fh.write(text)\n    return len(text)\n"
+   },
+   {
+    "path": "streamer/session.py",
+    "content": "\"\"\"Stream a reply and persist the transcript.\"\"\"\n\nimport asyncio\n\nfrom streamer.stream import stream_tokens\nfrom streamer.transcript import write_transcript\n\n\nasync def record(prompt: str, path: str) -> int:\n    parts: list[str] = []\n    async for token in stream_tokens(prompt):\n        parts.append(token)\n    text = f\"user: {prompt}\\nassistant: {''.join(parts)}\\n\"\n    return await asyncio.to_thread(write_transcript, path, text)\n\n\nif __name__ == \"__main__\":\n    n = asyncio.run(record(\"Say hello in five words.\", \"out/transcript.txt\"))\n    print(f\"wrote {n} characters\")\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\nlitellm = types.ModuleType(\"litellm\")\nlitellm.acompletion = None\nsys.modules[\"litellm\"] = litellm\n"
+   },
+   {
+    "path": "tests/test_session.py",
+    "content": "import asyncio\nimport types\n\nfrom streamer import session, stream\n\n\ndef _chunk(text):\n    delta = types.SimpleNamespace(content=text)\n    return types.SimpleNamespace(choices=[types.SimpleNamespace(delta=delta)])\n\n\ndef _fake_acompletion(texts):\n    async def acompletion(**kwargs):\n        assert kwargs[\"stream\"] is True\n\n        async def gen():\n            for t in texts:\n                yield _chunk(t)\n\n        return gen()\n\n    return acompletion\n\n\ndef test_stream_skips_empty_deltas(monkeypatch):\n    monkeypatch.setattr(stream.litellm, \"acompletion\", _fake_acompletion([\"Hel\", None, \"lo\"]))\n\n    async def collect():\n        return [t async for t in stream.stream_tokens(\"hi\")]\n\n    assert asyncio.run(collect()) == [\"Hel\", \"lo\"]\n\n\ndef test_record_writes_transcript(monkeypatch, tmp_path):\n    monkeypatch.setattr(stream.litellm, \"acompletion\", _fake_acompletion([\"a\", \"b\", \"c\"]))\n    out = tmp_path / \"sub\" / \"t.txt\"\n    n = asyncio.run(session.record(\"q\", str(out)))\n    assert out.read_text(encoding=\"utf-8\") == \"user: q\\nassistant: abc\\n\"\n    assert n == len(out.read_text(encoding=\"utf-8\"))\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: async generator streaming litellm.acompletion(stream=True); file write is a plain open() run via asyncio.to_thread from a wrapper (record), which is not an endpoint.\nrepo: async-stream-transcript\nframeworks: [litellm]\nsession_source: generated\nendpoints:\n  - {file: streamer/stream.py, symbol: stream_tokens, kind: llm, position: outlet}\n  - {file: streamer/transcript.py, symbol: write_transcript, kind: file, position: outlet}\ngaps: [streamer/transcript.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "Tests not executed here; the logic should pass with stdlib and pytest only (litellm is stubbed in conftest). Check that `record` in session.py is labelled a wrapper, not an endpoint. The write_transcript function is passed to asyncio.to_thread as a reference rather than called directly, which is the intended hard case. The brief says \"aiofiles-like\", but the repo uses plain open() and does not depend on aiofiles."
+ }
+}

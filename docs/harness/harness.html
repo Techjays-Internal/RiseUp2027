@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<!-- Source of docs/images/harness.png (H03-T07). Render: node docs/harness/render_png.mjs -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Telltale's own agent harness</title>
+<style>
+  :root { --ink:#1d2433; --muted:#5b6478; --line:#c9cfdb; --loop:#eef3fb; --guard:#fff4e5;
+          --guardb:#e8a33d; --llm:#f1f8f2; --llmb:#4f9d69; --state:#f6f1fb; --stateb:#8a64b8;
+          --self:#fdeff0; --selfb:#c5534f; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:28px 32px; font:14px/1.35 -apple-system,"Segoe UI",Helvetica,Arial,sans-serif;
+         color:var(--ink); background:#fff; width:1400px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 18px; }
+  .grid { display:grid; grid-template-columns: 250px 1fr 300px; gap:18px; align-items:start; }
+  .panel { border:1.5px solid var(--line); border-radius:10px; padding:12px 14px; background:#fafbfd; }
+  .panel h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; margin:0 0 8px; color:var(--muted); }
+  .node { display:inline-block; border:1.5px solid #7d8bb0; background:#fff; border-radius:8px;
+          padding:6px 10px; margin:4px 2px; font-weight:600; }
+  .flow { display:flex; align-items:center; flex-wrap:wrap; gap:2px; }
+  .arrow { color:#7d8bb0; font-weight:700; padding:0 3px; }
+  .loopbox { background:var(--loop); border-color:#9fb3dc; }
+  .guard { display:inline-block; background:var(--guard); border:1.5px solid var(--guardb); color:#7a4b06;
+           border-radius:14px; padding:2px 9px; margin:3px 3px 0 0; font-size:12px; font-weight:600; }
+  .llm { background:var(--llm); border-color:var(--llmb); }
+  .state { background:var(--state); border-color:var(--stateb); }
+  .self { background:var(--self); border-color:var(--selfb); }
+  .item { margin:6px 0; }
+  .k { font-family: ui-monospace, Menlo, monospace; font-size:12px; color:#3b4a6b; }
+  .fix { margin-top:8px; padding:6px 8px; border:1.5px dashed #9fb3dc; border-radius:8px; background:#fff; }
+  .legend { margin-top:16px; color:var(--muted); font-size:12px; }
+</style>
+</head>
+<body>
+<h1>Telltale's own agent harness: the scanner loop and the LLM adapter</h1>
+<p class="sub">The graph decides the order of steps (no model picks the next node). Guards (orange) sit on the entry, every node, every model call and the write.</p>
+<div class="grid">
+  <div class="panel">
+    <h2>Entry</h2>
+    <div class="item"><span class="node">telltale scan</span></div>
+    <div class="item"><span class="node">API / demo job</span></div>
+    <span class="guard">confirmation gate</span>
+    <div class="item k">--yes · interactive prompt ·<br>API confirm · demo auto-confirms (says so)</div>
+    <div class="item k">non-interactive without --yes → refuse before any work</div>
+  </div>
+
+  <div class="panel loopbox">
+    <h2>Scanner loop (LangGraph) · RunGuard on every node</h2>
+    <div class="flow">
+      <span class="node">snapshot</span><span class="arrow">→</span>
+      <span class="node">discover ×8 ‖</span><span class="arrow">→</span>
+      <span class="node">fallback</span><span class="arrow">→</span>
+      <span class="node">aggregate</span><span class="arrow">→</span>
+      <span class="node">name</span><span class="arrow">→</span>
+      <span class="node">plan</span>
+    </div>
+    <div class="fix">
+      <b>fix loop</b>
+      <div class="flow"><span class="node">patch</span><span class="arrow">⇄</span><span class="node">verify</span>
+        <span class="arrow">→</span><span class="node">write: branch + commit</span></div>
+      <span class="guard">fix_attempts 3</span><span class="guard">loop guard (same patch ×2)</span><span class="guard">history ≤ 1,500 tokens</span>
+    </div>
+    <div style="margin-top:8px">
+      <span class="guard">step cap 60</span><span class="guard">node-visit cap 10</span><span class="guard">typed clean failures (killed tool, malformed data, empty result)</span><span class="guard">next_action on a stop</span>
+    </div>
+    <div class="item k" style="margin-top:8px">tools: tree-sitter, semgrep, LibCST, git, pytest, smoke run · a stop → write records the reason, nothing committed</div>
+  </div>
+
+  <div class="panel llm">
+    <h2>LLM adapter · telltale_core.llm</h2>
+    <div class="item">name · fallback · plan · parse mapping → <span class="k">claude -p --tools ""</span></div>
+    <span class="guard">tool output untrusted: &lt;repo_data&gt; + system rule</span>
+    <span class="guard">self prompt_injection check → don't send</span>
+    <span class="guard">cost cap $1 / run</span>
+    <span class="guard">retry ×3, 1→8 s + jitter, ≤30 s</span>
+    <span class="guard">schema validation + 1 repair</span>
+    <span class="guard">actionable errors back</span>
+    <div class="item k">typed errors: timeout · transient · auth · schema</div>
+  </div>
+
+  <div class="panel state">
+    <h2>State</h2>
+    <div class="item">checkpoints.sqlite <span class="k">(per scan_id, resume)</span></div>
+    <div class="item">name_cache.json</div>
+    <div class="item">branch · telltale.yaml · .telltale/</div>
+    <div class="item k">no model conversation memory</div>
+  </div>
+
+  <div class="panel self">
+    <h2>Self-telemetry (dogfooding)</h2>
+    <div class="item">self-trace: node · llm_call · file_read · tool_call spans, scan ID as session, chat spans nested under their node</div>
+    <div class="item"><b>Telltale's own sensors:</b> loop_detector (loop.repeat → stop) · token_counter · prompt_injection</div>
+    <div class="item k">&lt;work_dir&gt;/selftrace/&lt;scan_id&gt;.jsonl · reports/&lt;scan_id&gt;.harness.json (cost and latency by node and by model)</div>
+  </div>
+
+  <div class="panel">
+    <h2>Config</h2>
+    <div class="k">harness.max_steps · max_node_visits · max_cost_usd · fix_attempts · retry_* · repair_retries · history_* · prompt_excerpt_* · loop_repeat_threshold · injection_policy · self_sensors</div>
+  </div>
+</div>
+<p class="legend">Orange = guard. Details, config keys and tests: docs/harness/README.md · prompts and state: docs/harness/CONTEXT.md · failure analysis: docs/harness/FAILURE_ANALYSIS.md</p>
+</body>
+</html>

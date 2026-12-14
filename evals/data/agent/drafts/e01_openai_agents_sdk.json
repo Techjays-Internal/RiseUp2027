@@ -1,0 +1,49 @@
+{
+ "brief": {
+  "id": "e01_openai_agents_sdk",
+  "category": "framework",
+  "difficulty": "medium",
+  "framework": "openai-agents",
+  "brief": "The OpenAI Agents SDK (from agents import Agent, Runner, function_tool): two @function_tool functions (get_balance, transfer_funds), a triage Agent with a handoff to a payments Agent, and Runner.run_sync in main.run. Session source openai_agents.group_id."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.05696659999999999,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"bank-triage-agents\"\nversion = \"0.1.0\"\ndescription = \"OpenAI Agents SDK triage agent handing off to a payments agent (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"openai-agents>=0.1\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# bank-triage-agents\n\nA small banking assistant built on the OpenAI Agents SDK. A triage `Agent` answers\ngeneral questions and hands off to a payments `Agent`, which owns two\n`@function_tool` functions: `get_balance` and `transfer_funds` (in-memory accounts).\n`bank.main.run` calls `Runner.run_sync` and passes a `RunConfig(group_id=...)` so\nturns of one conversation are grouped together.\n\nRun: `OPENAI_API_KEY=... python -m bank.main`\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "bank/__init__.py",
+    "content": ""
+   },
+   {
+    "path": "bank/tools.py",
+    "content": "\"\"\"Function tools exposed to the payments agent (in-memory ledger).\"\"\"\n\nfrom agents import function_tool\n\nACCOUNTS: dict[str, float] = {\"acc-1\": 250.0, \"acc-2\": 40.0}\n\n\n@function_tool\ndef get_balance(account_id: str) -> str:\n    \"\"\"Return the current balance of an account.\"\"\"\n    if account_id not in ACCOUNTS:\n        return f\"unknown account {account_id}\"\n    return f\"{ACCOUNTS[account_id]:.2f}\"\n\n\n@function_tool\ndef transfer_funds(from_account: str, to_account: str, amount: float) -> str:\n    \"\"\"Move money between two accounts.\"\"\"\n    if from_account not in ACCOUNTS or to_account not in ACCOUNTS:\n        return \"unknown account\"\n    if amount <= 0 or ACCOUNTS[from_account] < amount:\n        return \"insufficient funds\"\n    ACCOUNTS[from_account] -= amount\n    ACCOUNTS[to_account] += amount\n    return f\"transferred {amount:.2f} from {from_account} to {to_account}\"\n"
+   },
+   {
+    "path": "bank/agents_def.py",
+    "content": "\"\"\"Agent definitions: a triage agent with a handoff to the payments agent.\"\"\"\n\nfrom agents import Agent\n\nfrom bank.tools import get_balance, transfer_funds\n\n\ndef build_triage() -> Agent:\n    payments = Agent(\n        name=\"Payments\",\n        instructions=\"You handle balance checks and transfers. Confirm amounts before moving money.\",\n        tools=[get_balance, transfer_funds],\n    )\n    return Agent(\n        name=\"Triage\",\n        instructions=\"Answer general banking questions. Hand off anything about balances or transfers to Payments.\",\n        handoffs=[payments],\n    )\n"
+   },
+   {
+    "path": "bank/main.py",
+    "content": "\"\"\"Entry point: run the triage agent synchronously, grouped by group_id.\"\"\"\n\nimport uuid\n\nfrom agents import RunConfig, Runner\n\nfrom bank.agents_def import build_triage\n\n\ndef run(question: str, group_id: str | None = None) -> str:\n    config = RunConfig(group_id=group_id or uuid.uuid4().hex)\n    result = Runner.run_sync(build_triage(), question, run_config=config)\n    return result.final_output\n\n\nif __name__ == \"__main__\":\n    print(run(\"Move 25 from acc-1 to acc-2, then tell me acc-2's balance.\", group_id=\"demo-conversation\"))\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\nagents = types.ModuleType(\"agents\")\n\n\nclass _Bag:\n    def __init__(self, **kwargs):\n        self.__dict__.update(kwargs)\n\n\nclass Agent(_Bag):\n    pass\n\n\nclass RunConfig(_Bag):\n    pass\n\n\nclass Runner:\n    @staticmethod\n    def run_sync(agent, input, **kwargs):\n        raise RuntimeError(\"network disabled in tests\")\n\n\nagents.Agent = Agent\nagents.RunConfig = RunConfig\nagents.Runner = Runner\nagents.function_tool = lambda fn: fn\nsys.modules[\"agents\"] = agents\n"
+   },
+   {
+    "path": "tests/test_bank.py",
+    "content": "import types\n\nfrom bank import main, tools\nfrom bank.agents_def import build_triage\n\n\ndef test_tools_move_money():\n    tools.ACCOUNTS.update({\"acc-1\": 100.0, \"acc-2\": 0.0})\n    assert tools.get_balance(\"acc-1\") == \"100.00\"\n    assert \"transferred\" in tools.transfer_funds(\"acc-1\", \"acc-2\", 30)\n    assert tools.get_balance(\"acc-2\") == \"30.00\"\n    assert tools.transfer_funds(\"acc-1\", \"acc-2\", 500) == \"insufficient funds\"\n\n\ndef test_triage_hands_off_to_payments():\n    triage = build_triage()\n    assert [a.name for a in triage.handoffs] == [\"Payments\"]\n    assert len(triage.handoffs[0].tools) == 2\n\n\ndef test_run_passes_group_id(monkeypatch):\n    seen = {}\n\n    def fake(agent, text, **kw):\n        seen[\"agent\"], seen[\"cfg\"] = agent, kw[\"run_config\"]\n        return types.SimpleNamespace(final_output=\"done\")\n\n    monkeypatch.setattr(main.Runner, \"run_sync\", fake)\n    assert main.run(\"hi\", group_id=\"g-1\") == \"done\"\n    assert seen[\"cfg\"].group_id == \"g-1\"\n    assert seen[\"agent\"].name == \"Triage\"\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: OpenAI Agents SDK; Runner.run_sync is the LLM call, @function_tool tools, handoff built in build_triage; session from RunConfig group_id.\nrepo: bank-triage-agents\nframeworks: [openai-agents]\nsession_source: openai_agents.group_id\nendpoints:\n  - {file: bank/main.py, symbol: run, kind: llm, position: outlet}\n  - {file: bank/tools.py, symbol: get_balance, kind: tool, position: inlet}\n  - {file: bank/tools.py, symbol: transfer_funds, kind: tool, position: outlet}\n  - {file: bank/agents_def.py, symbol: build_triage, kind: handoff, position: junction}\ngaps: [bank/tools.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "Package named `bank` (not `agents`) to avoid shadowing the SDK. The handoff endpoint is labelled on build_triage, the function constructing the Agent with handoffs=[payments]; the llm endpoint is main.run since it calls Runner.run_sync. conftest stubs function_tool as identity so tools are plain callables. Tests not executed here; the logic was checked by reading only."
+ }
+}

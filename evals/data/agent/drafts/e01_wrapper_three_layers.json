@@ -1,0 +1,53 @@
+{
+ "brief": {
+  "id": "e01_wrapper_three_layers",
+  "category": "wrapper",
+  "difficulty": "hard",
+  "framework": "anthropic",
+  "brief": "Three layers of wrappers: app.handle \u2192 service.Assistant.answer \u2192 core.Engine.run \u2192 transport.ClaudeTransport.send, and only ClaudeTransport.send calls anthropic messages.create. Only send is an endpoint."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.0413281,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"layered-assistant\"\nversion = \"0.1.0\"\ndescription = \"Claude assistant behind three wrapper layers (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"anthropic>=0.40\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# layered-assistant\n\nA small assistant with deep wrapping: `app.handle` calls\n`service.Assistant.answer`, which calls `core.Engine.run`, which calls\n`transport.ClaudeTransport.send`. Only `send` talks to Anthropic\n(`client.messages.create`); every other layer just forwards or reshapes data.\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "layered/__init__.py",
+    "content": ""
+   },
+   {
+    "path": "layered/transport.py",
+    "content": "\"\"\"Lowest layer: the only code that calls the Anthropic SDK.\"\"\"\n\nimport os\n\nimport anthropic\n\nMODEL = os.environ.get(\"LAYERED_MODEL\", \"claude-sonnet-4-5\")\n\n\nclass ClaudeTransport:\n    def __init__(self, client=None) -> None:\n        self.client = client or anthropic.Anthropic(api_key=os.environ.get(\"ANTHROPIC_API_KEY\"))\n\n    def send(self, system: str, messages: list[dict]) -> str:\n        resp = self.client.messages.create(\n            model=MODEL,\n            max_tokens=512,\n            system=system,\n            messages=messages,\n        )\n        return resp.content[0].text\n"
+   },
+   {
+    "path": "layered/core.py",
+    "content": "\"\"\"Engine: builds the message list and delegates to the transport.\"\"\"\n\nfrom layered.transport import ClaudeTransport\n\nSYSTEM = \"You are a concise assistant.\"\n\n\nclass Engine:\n    def __init__(self, transport: ClaudeTransport | None = None) -> None:\n        self.transport = transport or ClaudeTransport()\n\n    def run(self, prompt: str, history: list[dict] | None = None) -> str:\n        messages = list(history or []) + [{\"role\": \"user\", \"content\": prompt}]\n        return self.transport.send(SYSTEM, messages)\n"
+   },
+   {
+    "path": "layered/service.py",
+    "content": "\"\"\"Service layer: keeps history and cleans up answers.\"\"\"\n\nfrom layered.core import Engine\n\n\nclass Assistant:\n    def __init__(self, engine: Engine | None = None) -> None:\n        self.engine = engine or Engine()\n        self.history: list[dict] = []\n\n    def answer(self, question: str) -> str:\n        reply = self.engine.run(question.strip(), self.history).strip()\n        self.history += [\n            {\"role\": \"user\", \"content\": question.strip()},\n            {\"role\": \"assistant\", \"content\": reply},\n        ]\n        return reply\n"
+   },
+   {
+    "path": "layered/app.py",
+    "content": "\"\"\"Entry point: top wrapper.\"\"\"\n\nfrom layered.service import Assistant\n\n_assistant = Assistant()\n\n\ndef handle(text: str) -> str:\n    return _assistant.answer(text)\n\n\nif __name__ == \"__main__\":\n    print(handle(\"Name one benefit of layered code.\"))\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\nanthropic = types.ModuleType(\"anthropic\")\nanthropic.Anthropic = object\nsys.modules[\"anthropic\"] = anthropic\n"
+   },
+   {
+    "path": "tests/test_layers.py",
+    "content": "import types\n\nfrom layered.core import Engine\nfrom layered.service import Assistant\nfrom layered.transport import ClaudeTransport\n\n\ndef _client(seen):\n    def create(**kw):\n        seen.append(kw)\n        return types.SimpleNamespace(content=[types.SimpleNamespace(text=\"  hi there \")])\n\n    return types.SimpleNamespace(messages=types.SimpleNamespace(create=create))\n\n\ndef test_three_layers_reach_transport():\n    seen = []\n    assistant = Assistant(Engine(ClaudeTransport(_client(seen))))\n    assert assistant.answer(\" hello \") == \"hi there\"\n    assert seen[0][\"messages\"] == [{\"role\": \"user\", \"content\": \"hello\"}]\n\n\ndef test_history_is_forwarded():\n    seen = []\n    assistant = Assistant(Engine(ClaudeTransport(_client(seen))))\n    assistant.answer(\"one\")\n    assistant.answer(\"two\")\n    assert len(seen[1][\"messages\"]) == 3\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: three wrapper layers (app.handle -> Assistant.answer -> Engine.run -> ClaudeTransport.send); only the innermost send calls the SDK.\nrepo: layered-assistant\nframeworks: [anthropic]\nsession_source: generated\nendpoints:\n  - {file: layered/transport.py, symbol: ClaudeTransport.send, kind: llm, position: outlet}\ngaps: []\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "app.py instantiates Assistant() at import time; this is safe since the Anthropic client is only built lazily-ish via the stubbed `object` class in tests (anthropic.Anthropic = object would fail with api_key kwarg). Check: tests/test_layers.py imports only core/service/transport, not app, so the issue doesn't arise. Importing app in tests would break, because the stub `object` rejects the api_key kwarg. gaps is empty because the SDK auto-instrumentation covers the llm call; adjust if the convention differs."
+ }
+}

@@ -1,0 +1,53 @@
+{
+ "brief": {
+  "id": "e01_mixed_monorepo",
+  "category": "negative",
+  "difficulty": "hard",
+  "framework": "anthropic",
+  "brief": "A monorepo: services/agent/ (Python, Anthropic messages.create in bot.py, one tool get_ticket), web/ (TypeScript files and package.json), infra/ (YAML and a Dockerfile), and docs/ with Markdown that shows SDK call examples in fenced code blocks."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.0691823,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"mixed-monorepo-agent\"\nversion = \"0.1.0\"\ndescription = \"Monorepo with one Python Anthropic ticket agent plus TS, infra and docs noise (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"anthropic>=0.40\"]\n\n[tool.pytest.ini_options]\npythonpath = [\"services/agent\"]\ntestpaths = [\"tests\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# mixed-monorepo-agent\n\nA small monorepo with several languages, only one of which holds an agent:\n\n- `services/agent/bot.py`: Python support bot on the Anthropic SDK (`client.messages.create`) with one tool, `get_ticket` (in-memory lookup).\n- `web/`: TypeScript front end (`package.json`, `src/client.ts`). It only calls the bot over HTTP and contains no Python endpoints.\n- `infra/`: a Dockerfile for the agent service.\n- `docs/usage.md`: Markdown whose fenced code blocks show SDK calls, shell and file examples. These are documentation, not endpoints.\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "services/agent/bot.py",
+    "content": "\"\"\"Support bot: one Anthropic call per turn, one in-memory tool (get_ticket).\"\"\"\n\nimport json\nimport os\n\nimport anthropic\n\nMODEL = os.environ.get(\"BOT_MODEL\", \"claude-sonnet-4-5\")\n\nTICKETS = {\n    \"T-100\": {\"status\": \"open\", \"title\": \"Cannot reset password\"},\n    \"T-101\": {\"status\": \"closed\", \"title\": \"Invoice typo\"},\n}\n\nTOOLS = [\n    {\n        \"name\": \"get_ticket\",\n        \"description\": \"Look up a support ticket by id.\",\n        \"input_schema\": {\n            \"type\": \"object\",\n            \"properties\": {\"ticket_id\": {\"type\": \"string\"}},\n            \"required\": [\"ticket_id\"],\n        },\n    }\n]\n\n\ndef get_ticket(ticket_id: str) -> dict:\n    \"\"\"Return ticket data from the in-memory store.\"\"\"\n    return TICKETS.get(ticket_id, {\"error\": \"not found\"})\n\n\ndef ask_model(client, messages: list[dict]):\n    return client.messages.create(model=MODEL, max_tokens=512, messages=messages, tools=TOOLS)\n\n\ndef run(question: str, client=None, max_turns: int = 4) -> str:\n    client = client or anthropic.Anthropic()\n    messages = [{\"role\": \"user\", \"content\": question}]\n    for _ in range(max_turns):\n        resp = ask_model(client, messages)\n        uses = [b for b in resp.content if b.type == \"tool_use\"]\n        if not uses:\n            return \"\".join(b.text for b in resp.content if b.type == \"text\")\n        messages.append({\"role\": \"assistant\", \"content\": resp.content})\n        results = [\n            {\"type\": \"tool_result\", \"tool_use_id\": u.id, \"content\": json.dumps(get_ticket(**u.input))}\n            for u in uses\n        ]\n        messages.append({\"role\": \"user\", \"content\": results})\n    return \"turn limit\"\n\n\nif __name__ == \"__main__\":\n    print(run(\"What is the status of T-100?\"))\n"
+   },
+   {
+    "path": "web/package.json",
+    "content": "{\n  \"name\": \"support-web\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"scripts\": {\n    \"build\": \"tsc -p .\"\n  },\n  \"dependencies\": {\n    \"@anthropic-ai/sdk\": \"^0.30.0\"\n  },\n  \"devDependencies\": {\n    \"typescript\": \"^5.5.0\"\n  }\n}\n"
+   },
+   {
+    "path": "web/src/client.ts",
+    "content": "import Anthropic from \"@anthropic-ai/sdk\";\n\n// Front-end helpers. Not Python, so out of scope for the Python endpoint labels.\nexport async function askBot(question: string): Promise<string> {\n  const res = await fetch(\"/api/ask\", {\n    method: \"POST\",\n    headers: { \"content-type\": \"application/json\" },\n    body: JSON.stringify({ question }),\n  });\n  return (await res.json()).answer as string;\n}\n\nexport async function summarise(text: string): Promise<string> {\n  const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });\n  const msg = await client.messages.create({\n    model: \"claude-sonnet-4-5\",\n    max_tokens: 200,\n    messages: [{ role: \"user\", content: text }],\n  });\n  return JSON.stringify(msg.content);\n}\n"
+   },
+   {
+    "path": "infra/Dockerfile",
+    "content": "FROM python:3.12-slim\nWORKDIR /app\nCOPY services/agent/ /app/\nRUN pip install --no-cache-dir anthropic\nENV BOT_MODEL=claude-sonnet-4-5\nCMD [\"python\", \"bot.py\"]\n"
+   },
+   {
+    "path": "docs/usage.md",
+    "content": "# Usage\n\nThe agent lives in `services/agent/bot.py`. The snippets below are illustrations only.\n\n## Calling the SDK directly\n\n```python\nimport anthropic\n\nclient = anthropic.Anthropic()\nreply = client.messages.create(\n    model=\"claude-sonnet-4-5\",\n    max_tokens=256,\n    messages=[{\"role\": \"user\", \"content\": \"Hello\"}],\n)\n```\n\n## Example of a risky tool (do not copy)\n\n```python\nimport subprocess\n\ndef run_cmd(cmd: str) -> str:\n    return subprocess.run(cmd, shell=True, capture_output=True, text=True).stdout\n```\n\n## Running the bot\n\n```bash\nexport ANTHROPIC_API_KEY=...   # set in your shell, never commit it\npython services/agent/bot.py\n```\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\nanthropic = types.ModuleType(\"anthropic\")\nanthropic.Anthropic = object\nsys.modules[\"anthropic\"] = anthropic\n"
+   },
+   {
+    "path": "tests/test_bot.py",
+    "content": "import types\n\nimport bot\n\n\ndef _text(t):\n    return types.SimpleNamespace(type=\"text\", text=t)\n\n\ndef _use(i, name, inp):\n    return types.SimpleNamespace(type=\"tool_use\", id=i, name=name, input=inp)\n\n\ndef _client(replies, seen):\n    def create(**kw):\n        seen.append([dict(m) for m in kw[\"messages\"]])\n        return types.SimpleNamespace(content=replies.pop(0))\n\n    return types.SimpleNamespace(messages=types.SimpleNamespace(create=create))\n\n\ndef test_get_ticket():\n    assert bot.get_ticket(\"T-100\")[\"status\"] == \"open\"\n    assert bot.get_ticket(\"nope\") == {\"error\": \"not found\"}\n\n\ndef test_run_uses_tool_then_answers():\n    seen = []\n    replies = [[_use(\"u1\", \"get_ticket\", {\"ticket_id\": \"T-101\"})], [_text(\"It is closed.\")]]\n    assert bot.run(\"T-101?\", client=_client(replies, seen)) == \"It is closed.\"\n    result = seen[1][-1][\"content\"][0]\n    assert result[\"tool_use_id\"] == \"u1\"\n    assert \"closed\" in result[\"content\"]\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: polyglot monorepo; only services/agent/bot.py holds endpoints. The TS client.ts (fetch, Anthropic SDK), the Dockerfile and SDK/subprocess snippets in docs/usage.md Markdown fences must NOT be reported.\nrepo: mixed-monorepo-agent\nframeworks: [anthropic]\nsession_source: generated\nendpoints:\n  - {file: services/agent/bot.py, symbol: ask_model, kind: llm, position: outlet}\n  - {file: services/agent/bot.py, symbol: get_ticket, kind: tool, position: inlet}\ngaps: [services/agent/bot.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "- The 3-9 file cap forced me to drop infra/deploy.yaml. The brief asks for YAML plus a Dockerfile under infra/, but only infra/Dockerfile is present. If a reviewer wants YAML, add it and drop another file, or relax the cap.\n- ask_model is the only function that calls messages.create, so it is the llm endpoint. run is a wrapper and is not labelled.\n- get_ticket is labelled as a tool in bot.py because it is exposed through TOOLS. It is an in-memory lookup, so it is kind tool and position inlet.\n- The decoys (web/src/client.ts, the Python and shell snippets in docs/usage.md, and the Dockerfile) must not be reported.\n- I haven't run the tests. They use only stdlib and pytest, and conftest stubs anthropic. pythonpath is services/agent, so tests import bot directly."
+ }
+}

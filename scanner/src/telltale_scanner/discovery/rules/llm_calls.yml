@@ -1,0 +1,91 @@
+# Telltale scanner: model call sites per SDK (semgrep OSS, local rules only).
+# The scanner also requires the file to import the SDK (post-filter), so generic method
+# names like `messages.create` only count in files that import anthropic.
+rules:
+  - id: telltale.llm.openai
+    languages: [python]
+    severity: INFO
+    message: OpenAI SDK model call
+    metadata: {sdk: openai, layer: L1}
+    pattern-either:
+      - pattern: $C.chat.completions.create(...)
+      - pattern: $C.chat.completions.parse(...)
+      - pattern: $C.beta.chat.completions.parse(...)
+      - pattern: $C.responses.create(...)
+      - pattern: $C.responses.parse(...)
+      - pattern: $C.completions.create(...)
+      - pattern: $C.embeddings.create(...)
+  - id: telltale.llm.anthropic
+    languages: [python]
+    severity: INFO
+    message: Anthropic SDK model call
+    metadata: {sdk: anthropic, layer: L1}
+    pattern-either:
+      - pattern: $C.messages.create(...)
+      - pattern: $C.messages.stream(...)
+      - pattern: $C.beta.messages.create(...)
+  - id: telltale.llm.litellm
+    languages: [python]
+    severity: INFO
+    message: LiteLLM model call
+    metadata: {sdk: litellm, layer: L1}
+    pattern-either:
+      - pattern: litellm.completion(...)
+      - pattern: litellm.acompletion(...)
+      - pattern: litellm.embedding(...)
+      - pattern: litellm.text_completion(...)
+      - pattern: litellm.responses(...)
+      - patterns:
+          - pattern-inside: |
+              from litellm import $F
+              ...
+          - pattern-either:
+              - pattern: completion(...)
+              - pattern: acompletion(...)
+  - id: telltale.llm.google_genai
+    languages: [python]
+    severity: INFO
+    message: Google GenAI model call
+    metadata: {sdk: google-genai, layer: L1}
+    pattern-either:
+      - pattern: $C.models.generate_content(...)
+      - pattern: $C.models.generate_content_stream(...)
+      - pattern: $C.generate_content(...)
+  - id: telltale.llm.bedrock
+    languages: [python]
+    severity: INFO
+    message: AWS Bedrock runtime call
+    metadata: {sdk: bedrock, layer: L1}
+    pattern-either:
+      - pattern: $C.invoke_model(...)
+      - pattern: $C.invoke_model_with_response_stream(...)
+      - pattern: $C.converse(...)
+      - pattern: $C.converse_stream(...)
+  - id: telltale.llm.openai_agents
+    languages: [python]
+    severity: INFO
+    message: OpenAI Agents SDK run
+    metadata: {sdk: openai-agents, layer: L2}
+    pattern-either:
+      - pattern: Runner.run(...)
+      - pattern: Runner.run_sync(...)
+      - pattern: Runner.run_streamed(...)
+  - id: telltale.llm.langchain
+    languages: [python]
+    severity: INFO
+    message: LangChain chat model invocation
+    metadata: {sdk: langchain, layer: L2}
+    patterns:
+      - pattern-either:
+          - pattern-inside: |
+              from $M import $CHAT
+              ...
+      - metavariable-regex:
+          metavariable: $CHAT
+          regex: ^(Chat\w+|init_chat_model)$
+      - pattern-either:
+          - pattern: $X.invoke(...)
+          - pattern: $X.ainvoke(...)
+          - pattern: $X.stream(...)
+          - pattern: $X.astream(...)
+          - pattern: $X.batch(...)

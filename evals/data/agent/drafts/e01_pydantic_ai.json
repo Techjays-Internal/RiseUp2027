@@ -1,0 +1,41 @@
+{
+ "brief": {
+  "id": "e01_pydantic_ai",
+  "category": "framework",
+  "difficulty": "hard",
+  "framework": "pydantic-ai",
+  "brief": "pydantic_ai: Agent(\"openai:gpt-4o-mini\") with two @agent.tool_plain functions (roll_dice, get_player_name) and agent.run_sync called in play()."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.0450021,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"dice-game-agent\"\nversion = \"0.1.0\"\ndescription = \"pydantic_ai dice game agent with two plain tools (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"pydantic-ai>=0.0.50\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# dice-game-agent\n\nA tiny guessing game built on `pydantic_ai`. `Agent(\"openai:gpt-4o-mini\")` is given two\n`@agent.tool_plain` tools, `roll_dice` and `get_player_name`, and `play()` calls\n`agent.run_sync` to let the model roll the die and tell the player whether their guess won.\n\nRun with `OPENAI_API_KEY` set: `python -m dice_game.agent 4`.\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "dice_game/__init__.py",
+    "content": ""
+   },
+   {
+    "path": "dice_game/agent.py",
+    "content": "\"\"\"Dice game: a pydantic_ai agent that rolls a die and greets the player by name.\"\"\"\n\nimport os\nimport random\nimport sys\n\nfrom pydantic_ai import Agent\n\nagent = Agent(\n    \"openai:gpt-4o-mini\",\n    system_prompt=(\n        \"You're a dice game. Roll the die and see if the number matches the user's guess. \"\n        \"If so, tell them they're a winner. Use the player's name in the response.\"\n    ),\n)\n\n\n@agent.tool_plain\ndef roll_dice() -> str:\n    \"\"\"Roll a six-sided die and return the result.\"\"\"\n    return str(random.randint(1, 6))\n\n\n@agent.tool_plain\ndef get_player_name() -> str:\n    \"\"\"Get the player's name.\"\"\"\n    return os.environ.get(\"PLAYER_NAME\", \"Anonymous\")\n\n\ndef play(guess: int) -> str:\n    result = agent.run_sync(f\"My guess is {guess}\")\n    return result.output\n\n\nif __name__ == \"__main__\":\n    print(play(int(sys.argv[1]) if len(sys.argv) > 1 else 4))\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\n\nclass _Agent:\n    def __init__(self, model=None, **kwargs):\n        self.model = model\n        self.kwargs = kwargs\n\n    def tool_plain(self, func):\n        return func\n\n    def run_sync(self, prompt, **kwargs):\n        raise RuntimeError(\"network disabled in tests\")\n\n\nmod = types.ModuleType(\"pydantic_ai\")\nmod.Agent = _Agent\nsys.modules[\"pydantic_ai\"] = mod\n"
+   },
+   {
+    "path": "tests/test_game.py",
+    "content": "import types\n\nfrom dice_game import agent as game\n\n\ndef test_tools(monkeypatch):\n    monkeypatch.setattr(game.random, \"randint\", lambda a, b: 4)\n    monkeypatch.setenv(\"PLAYER_NAME\", \"Ada\")\n    assert game.roll_dice() == \"4\"\n    assert game.get_player_name() == \"Ada\"\n\n\ndef test_play_uses_agent(monkeypatch):\n    seen = []\n\n    def fake_run_sync(prompt, **kw):\n        seen.append(prompt)\n        return types.SimpleNamespace(output=\"Ada, you win!\")\n\n    monkeypatch.setattr(game.agent, \"run_sync\", fake_run_sync)\n    assert game.play(4) == \"Ada, you win!\"\n    assert seen == [\"My guess is 4\"]\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: pydantic_ai Agent with @agent.tool_plain tools defined in the same module as the run_sync call.\nrepo: dice-game-agent\nframeworks: [pydantic_ai]\nsession_source: generated\nendpoints:\n  - {file: dice_game/agent.py, symbol: play, kind: llm, position: outlet}\n  - {file: dice_game/agent.py, symbol: roll_dice, kind: tool, position: inlet}\n  - {file: dice_game/agent.py, symbol: get_player_name, kind: tool, position: inlet}\ngaps: [dice_game/agent.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "Tests not executed. The conftest stub's Agent.tool_plain returns the function unchanged, so the tools can be called directly. Labelling choices to check: play is the llm endpoint because it calls agent.run_sync; both tools are kind tool with position inlet because they return data and mutate nothing. The gap is dice_game/agent.py because the tools live there. Real pydantic_ai may require OPENAI_API_KEY at Agent construction; the tests avoid this by stubbing the module."
+ }
+}

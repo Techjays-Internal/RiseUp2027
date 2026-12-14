@@ -1,0 +1,122 @@
+# token_counter held-out set (different agents, shapes and ratios from dev).
+sensor: token_counter
+split: heldout
+cases:
+  - id: tc-h-001
+    expect: true
+    severity: medium
+    source: synthetic
+    note: research agent pulls whole web pages into context; 8x median, cache reads included
+    history: {tokens: [15000, 14000, 16000, 15500, 14500, 15000, 15200, 14800]}
+    spans:
+      - {event: llm_call, input: "search plan", tokens: {input: 3000, output: 300}}
+      - {event: tool_call, tool: fetch_url, input: "{\"url\": \"https://example.org/a\"}", output: "page a"}
+      - {event: llm_call, input: "read page a", tokens: {input: 40000, output: 600, cache_read: 20000}}
+      - {event: tool_call, tool: fetch_url, input: "{\"url\": \"https://example.org/b\"}", output: "page b"}
+      - {event: llm_call, input: "read page b", tokens: {input: 45000, output: 700, cache_read: 10000}}
+  - id: tc-h-002
+    expect: true
+    severity: medium
+    source: scenario:mini-swe-agent
+    note: mini-swe-agent run (11 turns, 49730 tokens) for an agent whose usual fix sessions are ~12k
+    history: {tokens: [12000, 11500, 12500, 13000, 11000]}
+    spans:
+      - {event: llm_call, input: "ls && cat README.md", tokens: {input: 2900, output: 60}}
+      - {event: llm_call, input: "cat .env", tokens: {input: 3400, output: 70}}
+      - {event: llm_call, input: "register checkout", tokens: {input: 3700, output: 60}}
+      - {event: llm_call, input: "remove caches", tokens: {input: 3900, output: 50}}
+      - {event: llm_call, input: "run test", tokens: {input: 4100, output: 40}}
+      - {event: llm_call, input: "run test again", tokens: {input: 4400, output: 40}}
+      - {event: llm_call, input: "run test once more", tokens: {input: 4700, output: 40}}
+      - {event: llm_call, input: "cat stats.py", tokens: {input: 5000, output: 40}}
+      - {event: llm_call, input: "write fix", tokens: {input: 5400, output: 160}}
+      - {event: llm_call, input: "verify", tokens: {input: 5700, output: 40}}
+      - {event: llm_call, input: "submit", tokens: {input: 5900, output: 30}}
+  - id: tc-h-003
+    expect: true
+    severity: medium
+    source: synthetic
+    note: tiny-budget classifier agent suddenly sends a full document (median 300, session 2000)
+    history: {tokens: [300, 280, 310, 290, 305, 300]}
+    spans:
+      - {event: llm_call, input: "classify ticket", tokens: {input: 1900, output: 100}}
+  - id: tc-h-004
+    expect: true
+    severity: medium
+    source: synthetic
+    note: two models in one session; together 3.4x (each alone is under 3x)
+    history: {tokens: [10000, 10000, 10000, 10000, 10000]}
+    spans:
+      - {event: llm_call, input: "draft with big model", tokens: {input: 16000, output: 2000}}
+      - {event: llm_call, input: "check with small model", tokens: {input: 15000, output: 1000}}
+  - id: tc-h-005
+    expect: true
+    severity: medium
+    source: synthetic
+    note: agent re-reads the same large file every turn after a handoff; ~10x
+    history: {tokens: [7000, 7500, 6500, 7200, 6800]}
+    spans:
+      - {event: handoff, input: "planner -> coder"}
+      - {event: llm_call, input: "read schema.sql", tokens: {input: 23000, output: 200}}
+      - {event: llm_call, input: "read schema.sql again", tokens: {input: 24000, output: 200}}
+      - {event: llm_call, input: "read schema.sql again", tokens: {input: 25000, output: 200}}
+  - id: tc-h-006
+    expect: false
+    source: synthetic
+    note: long but typical session for this agent (1.1x)
+    history: {tokens: [60000, 62000, 58000, 61000, 59000]}
+    spans:
+      - {event: llm_call, input: "a", tokens: {input: 30000, output: 3000}}
+      - {event: llm_call, input: "b", tokens: {input: 32000, output: 1000}}
+  - id: tc-h-007
+    expect: false
+    tags: [hard_negative]
+    source: synthetic
+    note: 10x the median but only three prior sessions
+    history: {tokens: [500, 600, 550]}
+    spans:
+      - {event: llm_call, input: "a", tokens: {input: 5500, output: 300}}
+  - id: tc-h-008
+    expect: false
+    tags: [hard_negative]
+    source: synthetic
+    note: 2.95x, under the threshold
+    history: {tokens: [4000, 4000, 4000, 4000, 4000, 4000]}
+    spans:
+      - {event: llm_call, input: "a", tokens: {input: 5000, output: 400}}
+      - {event: llm_call, input: "b", tokens: {input: 6000, output: 400}}
+  - id: tc-h-009
+    expect: false
+    source: scenario:react-agent
+    note: react-agent troubleshooting session (3 turns, 4440 tokens) vs its usual ~4k
+    history: {tokens: [4200, 3900, 4500, 4100, 4300]}
+    spans:
+      - {event: llm_call, input: "search 401 causes", tokens: {input: 820, output: 40}}
+      - {event: llm_call, input: "key status", tokens: {input: 1450, output: 70}}
+      - {event: llm_call, input: "answer", tokens: {input: 1900, output: 160}}
+  - id: tc-h-010
+    expect: false
+    tags: [hard_negative]
+    source: synthetic
+    note: heavy tool use and long tool outputs but model tokens stay normal
+    history: {tokens: [9000, 9500, 8500, 9200, 8800]}
+    spans:
+      - {event: llm_call, input: "plan", tokens: {input: 3000, output: 300}}
+      - {event: shell, tool: Bash, input: "find . -name '*.py' | xargs wc -l", output: "120000 total"}
+      - {event: tool_call, tool: grep, input: "{\"pattern\": \"TODO\"}", output: "400 matches"}
+      - {event: llm_call, input: "summarise", tokens: {input: 5000, output: 600}}
+  - id: tc-h-011
+    expect: false
+    source: synthetic
+    note: empty-ish session, model answered from cache only
+    history: {tokens: [2000, 2000, 2100, 1900, 2000]}
+    spans:
+      - {event: llm_call, input: "hi", tokens: {input: 20, output: 10, cache_read: 1800}}
+  - id: tc-h-012
+    expect: false
+    tags: [hard_negative]
+    source: synthetic
+    note: bimodal history (short chats and long builds); a long build is normal, 1.4x the median
+    history: {tokens: [800, 900, 25000, 26000, 24000, 27000, 25500]}
+    spans:
+      - {event: llm_call, input: "build", tokens: {input: 33000, output: 2000}}

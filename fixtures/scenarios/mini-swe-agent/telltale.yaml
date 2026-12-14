@@ -1,0 +1,33 @@
+# Manifest for mini-swe-agent (stands in for `telltale scan` + M08's patch; the harness applies
+# the matching decorators: LitellmModel.query with the `mswea_query` parse mapping (D-04) and
+# LocalEnvironment.execute, the agent's only tool: bash, with `mswea_bash`: the command string,
+# not the action dict with its per-call tool_call_id).
+version: 1
+repo: mini-swe-agent
+session: { source: generated }
+endpoints:
+  - id: ep_f440df
+    name: "mini-swe-agent › model_query"
+    description: "Queries the model through LiteLLM and parses the bash tool call"
+    position: outlet
+    kind: llm
+    location: { file: src/minisweagent/models/litellm_model.py, symbol: LitellmModel.query }
+    layer: L3
+  - id: ep_afe8e7
+    name: "mini-swe-agent › bash"
+    description: "Runs the agent's bash command in the local environment"
+    position: outlet
+    kind: shell
+    location: { file: src/minisweagent/environments/local.py, symbol: LocalEnvironment.execute }
+    layer: L3
+    sensors: [destructive_command, secret_leak, loop_detector]
+parsers:
+  mswea_query:
+    model: result.extra.response.model
+    input_tokens: result.extra.response.usage.prompt_tokens
+    output_tokens: result.extra.response.usage.completion_tokens
+    input: args.messages
+    output: result.content
+  mswea_bash:
+    input: args.action.command
+    output: result.output

@@ -1,0 +1,53 @@
+# OpenTelemetry Collector for the local demo (M00). Receives OTLP from the SDK, proxy and
+# Claude Code; exports to a local file (debug), the console, and telltale-server ingest.
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+    timeout: 1s
+
+exporters:
+  debug:
+    verbosity: basic
+  file:
+    path: /data/otlp-traces.jsonl
+  otlphttp/telltale:
+    traces_endpoint: http://telltale-server:8080/ingest/otlp
+    encoding: json
+    retry_on_failure:
+      enabled: true
+      max_elapsed_time: 60s
+  # Claude Code's own telemetry (M11-T04): api_request events (tokens, cost) and metrics.
+  otlphttp/telltale-claude-code:
+    logs_endpoint: http://telltale-server:8080/ingest/claude-code/v1/logs
+    metrics_endpoint: http://telltale-server:8080/ingest/claude-code/v1/metrics
+    encoding: json
+    retry_on_failure:
+      enabled: true
+      max_elapsed_time: 60s
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug, file, otlphttp/telltale]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug, otlphttp/telltale-claude-code]
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug, otlphttp/telltale-claude-code]

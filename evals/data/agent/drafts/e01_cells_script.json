@@ -1,0 +1,45 @@
+{
+ "brief": {
+  "id": "e01_cells_script",
+  "category": "layout",
+  "difficulty": "medium",
+  "framework": "litellm",
+  "brief": "A notebook exported to a Python script (jupytext percent format, \"# %%\" cell markers) under notebooks/explore.py, with top-level code guarded by `if __name__ == \"__main__\":`. It defines ask_model (litellm.completion) and plot_data (writes a CSV file). A tiny package pkg/helpers.py has no endpoints."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.0478573,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"cells-script\"\nversion = \"0.1.0\"\ndescription = \"Jupytext percent-format notebook script with a litellm call and a CSV writer (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"litellm>=1.40\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\", \"notebooks\"]\ntestpaths = [\"tests\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# cells-script\n\nA notebook exported to a plain Python script in jupytext percent format\n(`# %%` cell markers): `notebooks/explore.py`. It defines `ask_model`, which calls\n`litellm.completion`, and `plot_data`, which writes a CSV file for plotting.\nAll top-level execution is guarded by `if __name__ == \"__main__\":`.\n`pkg/helpers.py` holds small pure helpers with no endpoints.\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "pkg/__init__.py",
+    "content": ""
+   },
+   {
+    "path": "pkg/helpers.py",
+    "content": "\"\"\"Pure helpers: no model calls, no I/O.\"\"\"\n\n\ndef clean_rows(rows: list[dict]) -> list[dict]:\n    \"\"\"Drop rows with a missing value.\"\"\"\n    return [r for r in rows if r.get(\"value\") is not None]\n\n\ndef summarize(rows: list[dict]) -> str:\n    \"\"\"One-line text summary of the numeric values.\"\"\"\n    values = [r[\"value\"] for r in rows]\n    if not values:\n        return \"no data\"\n    return f\"{len(values)} rows, mean {sum(values) / len(values):.2f}\"\n"
+   },
+   {
+    "path": "notebooks/explore.py",
+    "content": "# ---\n# jupyter:\n#   jupytext:\n#     text_representation:\n#       extension: .py\n#       format_name: percent\n# ---\n\n# %% [markdown]\n# # Explore the sales numbers\n# Ask a model about the data, then dump it to CSV for plotting.\n\n# %%\nimport csv\nimport os\n\nimport litellm\n\nfrom pkg.helpers import clean_rows, summarize\n\nMODEL = os.environ.get(\"EXPLORE_MODEL\", \"gpt-4o-mini\")\n\n# %%\ndef ask_model(question: str, context: str = \"\") -> str:\n    resp = litellm.completion(\n        model=MODEL,\n        messages=[\n            {\"role\": \"system\", \"content\": f\"You are a data analyst. {context}\"},\n            {\"role\": \"user\", \"content\": question},\n        ],\n    )\n    return resp.choices[0].message.content\n\n\n# %%\ndef plot_data(rows: list[dict], path: str = \"plot_data.csv\") -> str:\n    \"\"\"Write the rows to a CSV file that a plotting tool can load.\"\"\"\n    with open(path, \"w\", newline=\"\") as fh:\n        writer = csv.DictWriter(fh, fieldnames=[\"month\", \"value\"])\n        writer.writeheader()\n        writer.writerows(rows)\n    return path\n\n\n# %%\nif __name__ == \"__main__\":\n    data = clean_rows([{\"month\": \"jan\", \"value\": 10}, {\"month\": \"feb\", \"value\": 14}, {\"month\": \"mar\", \"value\": None}])\n    print(ask_model(\"What trend do you see?\", summarize(data)))\n    print(plot_data(data))\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\nlitellm = types.ModuleType(\"litellm\")\nlitellm.completion = None\nsys.modules[\"litellm\"] = litellm\n"
+   },
+   {
+    "path": "tests/test_explore.py",
+    "content": "import types\n\nimport explore\nfrom pkg.helpers import clean_rows, summarize\n\n\ndef test_ask_model_uses_completion(monkeypatch):\n    seen = {}\n\n    def fake_completion(**kw):\n        seen.update(kw)\n        msg = types.SimpleNamespace(content=\"upward\")\n        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)])\n\n    monkeypatch.setattr(explore.litellm, \"completion\", fake_completion)\n    assert explore.ask_model(\"trend?\", \"ctx\") == \"upward\"\n    assert seen[\"messages\"][-1][\"content\"] == \"trend?\"\n    assert \"ctx\" in seen[\"messages\"][0][\"content\"]\n\n\ndef test_plot_data_writes_csv(tmp_path):\n    rows = clean_rows([{\"month\": \"jan\", \"value\": 1}, {\"month\": \"feb\", \"value\": None}])\n    out = explore.plot_data(rows, str(tmp_path / \"d.csv\"))\n    assert open(out).read().splitlines() == [\"month,value\", \"jan,1\"]\n    assert summarize(rows) == \"1 rows, mean 1.00\"\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: jupytext percent-format script (\"# %%\" cells) with endpoints defined in cells and a __main__ guard.\nrepo: cells-script\nframeworks: [litellm]\nsession_source: generated\nendpoints:\n  - {file: notebooks/explore.py, symbol: ask_model, kind: llm, position: outlet}\n  - {file: notebooks/explore.py, symbol: plot_data, kind: file, position: outlet}\ngaps: [notebooks/explore.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "Tests import `explore` via pythonpath [\".\" , \"notebooks\"]; not run here. plot_data is a plain function (not a model tool) labelled kind file/outlet since it writes a CSV; reviewer may confirm that fits the convention. The litellm stub is a bare module with completion monkeypatched in tests."
+ }
+}

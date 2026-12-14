@@ -1,0 +1,27 @@
+# E01 run index: which recorded runs (evals/data/agent/runs/<tag>.json) play which role.
+# Recorded with `python -m telltale_evals.agent.runs --split dev --variant <v> [--live] --tag <tag>`.
+baseline: [base-r1, base-r2, base-r3]          # 3 live dev runs, the agent as merged (main 0766e58)
+reference: [ref-rules]                         # offline (rules-only) dev run: reference for the offline weakened variants
+weakened:
+  - {tag: w-no-llm, variant: no_llm, title: "naming with no LLM (rules only)", metric: naming.judge_accuracy, min_drop: 0.1, min_drop_before_measuring: 0.3}   # lowered after measuring (DECISIONS.md "E01 weakened-check threshold")
+  - {tag: w-no-callsite-rules, variant: no_callsite_rules, title: "discovery call-site rules disabled (a disabled tool)", metric: discovery.recall, min_drop: 0.10, reference: [ref-rules]}
+  - {tag: w-broken-planner, variant: broken_planner, title: "broken patch planner (decorates the wrong function)", metric: coverage.coverage, min_drop: 0.10, reference: [ref-rules]}
+# T05: one change at a time, dev re-run after each. "before" = the last kept live state (baseline
+# mean first) unless the change names its own reference runs (offline changes).
+changes:
+  - {id: C1a, tag: c1-naming, kept: false, metric: naming.judge_specificity, tolerance: 0.02,
+     title: "naming prompt v2: name the model-call endpoint by its purpose, not 'call_llm'",
+     category: "naming: generic names for the model-call endpoint (H03: hallucinated or invalid endpoint name)",
+     commit: "not kept (superseded by C1b)",
+     why_not_kept: "specificity rose but cost per case ×2.9 (p95 $0.234) and p95 latency 42 s: 9 naming calls hit Claude Code's structured-output retries (names over the 40-char schema limit)"}
+  - {id: C1b, tag: c1b-naming, kept: true, metric: naming.judge_specificity, tolerance: 0.02,
+     title: "naming prompt v3: v2 + the 40-character budget spelled out (agent prefix included)",
+     category: "naming: generic names for the model-call endpoint (H03: hallucinated or invalid endpoint name)",
+     commit: "3fa89e8"}
+  - {id: C2, tag: c2-tools-offline, before: [ref-rules], kept: true, metric: discovery.recall, tolerance: 0.02,
+     title: "discovery: tools whose schemas are built by a helper (TOOLS = [_schema('name', ...)]), incl. methods",
+     category: "discovery miss (H03: discovery miss)",
+     commit: "1ba266a",
+     note: "measured offline (rules-only naming) against the offline reference: discovery does not use the naming model; budget"}
+final: [c1b-naming]                            # live dev after C1b; C2 is measured offline (budget, see E01.md)
+heldout: heldout-final

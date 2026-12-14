@@ -1,0 +1,41 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  lint-unit:
+    name: lint + unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv python install 3.12
+      - run: uv sync --locked
+      - run: uv tool install semgrep==1.188.0
+      - uses: actions/setup-node@v4
+        if: hashFiles('dashboard/package-lock.json') != ''
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - run: npm ci --prefix dashboard
+        if: hashFiles('dashboard/package-lock.json') != ''
+      - run: make lint
+      - run: make fixtures-validate
+      - run: make test-all MARKS="not integration and not sandbox and not slow"
+
+  integration:
+    name: integration tests
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    needs: lint-unit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv python install 3.12
+      - run: uv sync --locked
+      - run: uv tool install semgrep==1.188.0
+      - run: make test-all MARKS="integration and not sandbox and not slow"

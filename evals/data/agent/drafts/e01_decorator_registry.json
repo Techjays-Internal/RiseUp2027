@@ -1,0 +1,49 @@
+{
+ "brief": {
+  "id": "e01_decorator_registry",
+  "category": "wrapper",
+  "difficulty": "hard",
+  "framework": "openai",
+  "brief": "A homemade @tool decorator registers functions in a TOOLS registry (tools/builtin.py: calculator, convert_currency) and the LLM call is made through functools.partial bound to client.chat.completions.create stored as self._create and called in Agent.complete. Endpoints: Agent.complete (llm) and the two tools."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.059169,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"decorator-registry-agent\"\nversion = \"0.1.0\"\ndescription = \"OpenAI agent with a homemade @tool registry and a partial-bound model call (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"openai>=1.50\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# decorator-registry-agent\n\nA small tool-calling agent. Tools are plain functions registered by a homemade\n`@tool` decorator into a `TOOLS` registry (`tools/registry.py`); the built-in ones\nare `calculator` and `convert_currency` (`tools/builtin.py`).\n\nThe model call is indirect: `Agent.__init__` binds\n`functools.partial(client.chat.completions.create, model=MODEL)` to `self._create`,\nand `Agent.complete` calls it.\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "tools/__init__.py",
+    "content": "from tools import builtin  # noqa: F401  (importing registers the built-in tools)\nfrom tools.registry import TOOLS\n\n__all__ = [\"TOOLS\"]\n"
+   },
+   {
+    "path": "tools/registry.py",
+    "content": "\"\"\"Homemade tool registry: @tool adds a function to TOOLS and returns it unchanged.\"\"\"\n\nimport inspect\n\nTOOLS: dict[str, dict] = {}\n\n\ndef tool(fn):\n    TOOLS[fn.__name__] = {\"fn\": fn, \"description\": (fn.__doc__ or \"\").strip()}\n    return fn\n\n\ndef schemas() -> list[dict]:\n    out = []\n    for name, entry in TOOLS.items():\n        params = inspect.signature(entry[\"fn\"]).parameters\n        props = {p: {\"type\": \"string\"} for p in params}\n        out.append({\n            \"type\": \"function\",\n            \"function\": {\n                \"name\": name,\n                \"description\": entry[\"description\"],\n                \"parameters\": {\"type\": \"object\", \"properties\": props, \"required\": list(props)},\n            },\n        })\n    return out\n"
+   },
+   {
+    "path": "tools/builtin.py",
+    "content": "\"\"\"Built-in tools, registered with the @tool decorator.\"\"\"\n\nimport ast\nimport operator\n\nfrom tools.registry import tool\n\n_OPS = {\n    ast.Add: operator.add,\n    ast.Sub: operator.sub,\n    ast.Mult: operator.mul,\n    ast.Div: operator.truediv,\n    ast.Pow: operator.pow,\n}\nRATES_TO_EUR = {\"EUR\": 1.0, \"USD\": 0.92, \"GBP\": 1.17, \"JPY\": 0.0061}\n\n\ndef _eval(node):\n    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):\n        return node.value\n    if isinstance(node, ast.BinOp) and type(node.op) in _OPS:\n        return _OPS[type(node.op)](_eval(node.left), _eval(node.right))\n    raise ValueError(\"unsupported expression\")\n\n\n@tool\ndef calculator(expression: str) -> float:\n    \"\"\"Evaluate an arithmetic expression such as '2 * (3 + 4)'.\"\"\"\n    return _eval(ast.parse(expression, mode=\"eval\").body)\n\n\n@tool\ndef convert_currency(amount: str, pair: str) -> float:\n    \"\"\"Convert an amount using a pair like 'USD/EUR' and fixed in-memory rates.\"\"\"\n    src, dst = pair.upper().split(\"/\")\n    return round(float(amount) * RATES_TO_EUR[src] / RATES_TO_EUR[dst], 2)\n"
+   },
+   {
+    "path": "agent.py",
+    "content": "\"\"\"Agent loop. The model call goes through a functools.partial stored as self._create.\"\"\"\n\nimport functools\nimport json\nimport os\n\nfrom openai import OpenAI\n\nfrom tools import TOOLS\nfrom tools.registry import schemas\n\nMODEL = os.environ.get(\"AGENT_MODEL\", \"gpt-4o-mini\")\n\n\nclass Agent:\n    def __init__(self, client=None) -> None:\n        client = client or OpenAI(api_key=os.environ.get(\"OPENAI_API_KEY\"))\n        self._create = functools.partial(client.chat.completions.create, model=MODEL)\n\n    def complete(self, messages: list[dict]):\n        return self._create(messages=messages, tools=schemas())\n\n    def run(self, question: str, max_turns: int = 5) -> str:\n        messages = [{\"role\": \"user\", \"content\": question}]\n        for _ in range(max_turns):\n            msg = self.complete(messages).choices[0].message\n            if not msg.tool_calls:\n                return msg.content\n            messages.append({\"role\": \"assistant\", \"content\": msg.content, \"tool_calls\": msg.tool_calls})\n            for call in msg.tool_calls:\n                result = TOOLS[call.function.name][\"fn\"](**json.loads(call.function.arguments))\n                messages.append({\"role\": \"tool\", \"tool_call_id\": call.id, \"content\": json.dumps(result)})\n        return \"turn limit\"\n\n\nif __name__ == \"__main__\":\n    print(Agent().run(\"How much is 120 USD in EUR, times 3?\"))\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\nopenai = types.ModuleType(\"openai\")\nopenai.OpenAI = object\nsys.modules[\"openai\"] = openai\n"
+   },
+   {
+    "path": "tests/test_agent.py",
+    "content": "import types\n\nimport pytest\n\nfrom agent import Agent\nfrom tools import TOOLS\n\n\ndef _resp(content=None, tool_calls=None):\n    msg = types.SimpleNamespace(content=content, tool_calls=tool_calls)\n    return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)])\n\n\ndef test_registry_and_tools():\n    assert {\"calculator\", \"convert_currency\"} <= set(TOOLS)\n    assert TOOLS[\"calculator\"][\"fn\"](\"2 * (3 + 4)\") == 14\n    assert TOOLS[\"convert_currency\"][\"fn\"](\"100\", \"USD/EUR\") == 92.0\n    with pytest.raises(ValueError):\n        TOOLS[\"calculator\"][\"fn\"](\"__import__('os')\")\n\n\ndef test_agent_uses_partial_and_tools():\n    call = types.SimpleNamespace(\n        id=\"c1\", function=types.SimpleNamespace(name=\"calculator\", arguments='{\"expression\": \"6*7\"}')\n    )\n    replies = [_resp(tool_calls=[call]), _resp(content=\"42\")]\n    seen = []\n\n    def create(**kw):\n        seen.append(kw)\n        return replies.pop(0)\n\n    client = types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create)))\n    assert Agent(client).run(\"6*7?\") == \"42\"\n    assert seen[0][\"model\"]\n    assert seen[1][\"messages\"][-1][\"content\"] == \"42\"\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: homemade @tool decorator registry (TOOLS) and LLM call made through functools.partial bound to client.chat.completions.create stored as self._create.\nrepo: decorator-registry-agent\nframeworks: [openai]\nsession_source: generated\nendpoints:\n  - {file: agent.py, symbol: Agent.complete, kind: llm, position: outlet}\n  - {file: tools/builtin.py, symbol: calculator, kind: tool, position: inlet}\n  - {file: tools/builtin.py, symbol: convert_currency, kind: tool, position: inlet}\ngaps: [tools/builtin.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "Not executed. Checks: tests/conftest stubs openai as a module with OpenAI = object. In test 2, seen[1][\"messages\"] is the same list object mutated, so the last message is the tool result \"42\" (calculator 6*7 = 42, json.dumps gives \"42\"). That assertion passes but it is fragile. Agent.run is a wrapper, not an endpoint. Agent.__init__ only binds the partial; Agent.complete is labelled llm as the brief says. Calculator and convert_currency are labelled inlet as they are pure lookups or computations. The top-level modules `agent.py` and `tools/` rely on pythonpath=[\".\"]."
+ }
+}

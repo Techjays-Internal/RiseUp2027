@@ -1,0 +1,45 @@
+{
+ "brief": {
+  "id": "e01_langgraph_toolnode",
+  "category": "framework",
+  "difficulty": "medium",
+  "framework": "langgraph",
+  "brief": "A LangGraph StateGraph with a ToolNode over two langchain_core @tool functions (search_kb in-memory, escalate_ticket mutating a list) and a ChatAnthropic model bound with bind_tools, invoked in call_model(state). Session source langgraph.thread_id."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.058359999999999995,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"langgraph-support-desk\"\nversion = \"0.1.0\"\ndescription = \"LangGraph ToolNode agent with ChatAnthropic and two support tools (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"langgraph>=0.2\", \"langchain-core>=0.3\", \"langchain-anthropic>=0.3\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# langgraph-support-desk\n\nA small LangGraph `StateGraph` support agent. A `ChatAnthropic` model bound with\n`bind_tools` is invoked in `call_model(state)`; a prebuilt `ToolNode` runs two\n`@tool` functions: `search_kb` (in-memory knowledge base lookup) and\n`escalate_ticket` (appends to an in-memory escalation list). Conversations are\nkeyed by `configurable.thread_id` and checkpointed with `MemorySaver`.\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "desk/__init__.py",
+    "content": ""
+   },
+   {
+    "path": "desk/tools.py",
+    "content": "\"\"\"Support tools exposed to the model through a LangGraph ToolNode.\"\"\"\n\nfrom langchain_core.tools import tool\n\nKB = {\n    \"refund\": \"Refunds are issued within 14 days of purchase.\",\n    \"password\": \"Use the 'Forgot password' link on the sign-in page.\",\n    \"invoice\": \"Invoices are emailed on the first of each month.\",\n}\n\nESCALATIONS: list[dict] = []\n\n\n@tool\ndef search_kb(query: str) -> list[str]:\n    \"\"\"Search the knowledge base and return matching articles.\"\"\"\n    q = query.lower()\n    return [text for title, text in KB.items() if q in title or q in text.lower()]\n\n\n@tool\ndef escalate_ticket(summary: str, priority: str = \"normal\") -> str:\n    \"\"\"Escalate the conversation to a human agent.\"\"\"\n    ticket = {\"id\": len(ESCALATIONS) + 1, \"summary\": summary, \"priority\": priority}\n    ESCALATIONS.append(ticket)\n    return f\"Escalated as ticket #{ticket['id']}\"\n\n\nTOOLS = [search_kb, escalate_ticket]\n"
+   },
+   {
+    "path": "desk/graph.py",
+    "content": "\"\"\"StateGraph: model node <-> ToolNode loop, checkpointed per thread.\"\"\"\n\nimport os\nfrom typing import Annotated, TypedDict\n\nfrom langchain_anthropic import ChatAnthropic\nfrom langgraph.checkpoint.memory import MemorySaver\nfrom langgraph.graph import END, START, StateGraph\nfrom langgraph.graph.message import add_messages\nfrom langgraph.prebuilt import ToolNode, tools_condition\n\nfrom desk.tools import TOOLS\n\nMODEL = os.environ.get(\"DESK_MODEL\", \"claude-sonnet-4-5\")\n\n\nclass State(TypedDict):\n    messages: Annotated[list, add_messages]\n\n\ndef get_model():\n    return ChatAnthropic(model=MODEL).bind_tools(TOOLS)\n\n\ndef call_model(state: State) -> dict:\n    reply = get_model().invoke(state[\"messages\"])\n    return {\"messages\": [reply]}\n\n\ndef build_graph():\n    g = StateGraph(State)\n    g.add_node(\"agent\", call_model)\n    g.add_node(\"tools\", ToolNode(TOOLS))\n    g.add_edge(START, \"agent\")\n    g.add_conditional_edges(\"agent\", tools_condition, {\"tools\": \"tools\", END: END})\n    g.add_edge(\"tools\", \"agent\")\n    return g.compile(checkpointer=MemorySaver())\n\n\nif __name__ == \"__main__\":\n    app = build_graph()\n    config = {\"configurable\": {\"thread_id\": \"demo-thread-1\"}}\n    out = app.invoke({\"messages\": [(\"user\", \"How do refunds work?\")]}, config)\n    print(out[\"messages\"][-1].content)\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\n\ndef _mod(name):\n    m = types.ModuleType(name)\n    sys.modules[name] = m\n    return m\n\n\nlc_tools = _mod(\"langchain_core.tools\")\n_mod(\"langchain_core\").tools = lc_tools\nlc_tools.tool = lambda fn: fn\n\n\nclass ChatAnthropic:\n    def __init__(self, **kwargs):\n        self.kwargs = kwargs\n\n    def bind_tools(self, tools):\n        self.tools = tools\n        return self\n\n\n_mod(\"langchain_anthropic\").ChatAnthropic = ChatAnthropic\n\n_mod(\"langgraph\")\n_mod(\"langgraph.checkpoint\")\n_mod(\"langgraph.checkpoint.memory\").MemorySaver = object\ngraph = _mod(\"langgraph.graph\")\ngraph.StateGraph = object\ngraph.START = \"__start__\"\ngraph.END = \"__end__\"\n_mod(\"langgraph.graph.message\").add_messages = lambda a, b: a + b\nprebuilt = _mod(\"langgraph.prebuilt\")\nprebuilt.ToolNode = object\nprebuilt.tools_condition = lambda state: \"__end__\"\n"
+   },
+   {
+    "path": "tests/test_desk.py",
+    "content": "from desk import graph, tools\n\n\ndef test_search_kb_finds_article():\n    hits = tools.search_kb(\"refund\")\n    assert hits == [tools.KB[\"refund\"]]\n    assert tools.search_kb(\"nonexistent\") == []\n\n\ndef test_escalate_ticket_mutates_list():\n    tools.ESCALATIONS.clear()\n    msg = tools.escalate_ticket(\"angry customer\", priority=\"high\")\n    assert msg == \"Escalated as ticket #1\"\n    assert tools.ESCALATIONS == [{\"id\": 1, \"summary\": \"angry customer\", \"priority\": \"high\"}]\n\n\ndef test_call_model_uses_bound_model(monkeypatch):\n    seen = []\n\n    class FakeModel:\n        def invoke(self, messages):\n            seen.append(messages)\n            return \"AI-REPLY\"\n\n    monkeypatch.setattr(graph, \"get_model\", lambda: FakeModel())\n    out = graph.call_model({\"messages\": [(\"user\", \"hi\")]})\n    assert out == {\"messages\": [\"AI-REPLY\"]}\n    assert seen == [[(\"user\", \"hi\")]]\n    assert graph.get_model is not None\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth (E01). Edge case: LangGraph StateGraph + ToolNode over @tool functions; model call in a graph node via ChatAnthropic.bind_tools; session from langgraph.thread_id.\nrepo: langgraph-support-desk\nframeworks: [langgraph, langchain-anthropic]\nsession_source: langgraph.thread_id\nendpoints:\n  - {file: desk/graph.py, symbol: call_model, kind: llm, position: outlet}\n  - {file: desk/tools.py, symbol: search_kb, kind: tool, position: inlet}\n  - {file: desk/tools.py, symbol: escalate_ticket, kind: tool, position: outlet}\ngaps: [desk/tools.py]\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "Tests stub langchain_core/langgraph/langchain_anthropic; the stubbed `tool` decorator is identity so tools are called directly (real @tool objects need .invoke). get_model only builds the model (no call); call_model is the llm endpoint. I did not run pytest in this environment, so run it once before use. test_call_model has a trivial last assertion. Graph build/compile isn't tested because StateGraph is stubbed."
+ }
+}

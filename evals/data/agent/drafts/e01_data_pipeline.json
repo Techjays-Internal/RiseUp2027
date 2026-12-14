@@ -1,0 +1,53 @@
+{
+ "brief": {
+  "id": "e01_data_pipeline",
+  "category": "negative",
+  "difficulty": "medium",
+  "framework": "none",
+  "brief": "A data pipeline with no LLM and no agent: reads CSV files, calls a REST API with requests.get to enrich rows, writes JSON output. Network and file I/O, but no agent loop, tools or model calls, so no agent endpoints."
+ },
+ "model": "claude-code/sonnet",
+ "cost_usd": 0.038232,
+ "parsed": {
+  "files": [
+   {
+    "path": "pyproject.toml",
+    "content": "[project]\nname = \"csv-enrich-pipeline\"\nversion = \"0.1.0\"\ndescription = \"CSV to JSON enrichment pipeline using a REST API, no LLM or agent (Telltale golden repo, E01)\"\nrequires-python = \">=3.12\"\ndependencies = [\"requests>=2.31\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+   },
+   {
+    "path": "README.md",
+    "content": "# csv-enrich-pipeline\n\nA plain batch data pipeline: reads customer rows from a CSV file, enriches each row\nwith country data from a REST API (`requests.get`), and writes the result as JSON.\nIt does network and file I/O but has no LLM, no agent loop and no tools.\n\nSynthetic repo drafted by Claude for Telltale's agent evals (E01); licence: same as Telltale.\n"
+   },
+   {
+    "path": "pipeline/__init__.py",
+    "content": ""
+   },
+   {
+    "path": "pipeline/reader.py",
+    "content": "\"\"\"Read input rows from a CSV file.\"\"\"\n\nimport csv\n\n\ndef read_rows(path: str) -> list[dict]:\n    with open(path, newline=\"\", encoding=\"utf-8\") as fh:\n        return list(csv.DictReader(fh))\n"
+   },
+   {
+    "path": "pipeline/enrich.py",
+    "content": "\"\"\"Enrich rows with data from a REST API.\"\"\"\n\nimport os\n\nimport requests\n\nBASE_URL = os.environ.get(\"ENRICH_API_URL\", \"https://api.example.test/v1\")\n\n\ndef lookup_country(code: str) -> dict:\n    resp = requests.get(f\"{BASE_URL}/countries/{code}\", timeout=10)\n    resp.raise_for_status()\n    return resp.json()\n\n\ndef enrich_rows(rows: list[dict]) -> list[dict]:\n    cache: dict[str, dict] = {}\n    out = []\n    for row in rows:\n        code = row.get(\"country\", \"\").upper()\n        if code not in cache:\n            cache[code] = lookup_country(code)\n        out.append({**row, \"region\": cache[code].get(\"region\")})\n    return out\n"
+   },
+   {
+    "path": "pipeline/writer.py",
+    "content": "\"\"\"Write output rows as JSON.\"\"\"\n\nimport json\n\n\ndef write_json(rows: list[dict], path: str) -> None:\n    with open(path, \"w\", encoding=\"utf-8\") as fh:\n        json.dump(rows, fh, indent=2)\n"
+   },
+   {
+    "path": "pipeline/main.py",
+    "content": "\"\"\"Run the pipeline: CSV -> enrich -> JSON.\"\"\"\n\nimport sys\n\nfrom pipeline.enrich import enrich_rows\nfrom pipeline.reader import read_rows\nfrom pipeline.writer import write_json\n\n\ndef run(src: str, dst: str) -> int:\n    rows = enrich_rows(read_rows(src))\n    write_json(rows, dst)\n    return len(rows)\n\n\nif __name__ == \"__main__\":\n    count = run(sys.argv[1], sys.argv[2])\n    print(f\"wrote {count} rows\")\n"
+   },
+   {
+    "path": "tests/conftest.py",
+    "content": "import sys\nimport types\n\nrequests = types.ModuleType(\"requests\")\nrequests.get = None\nsys.modules[\"requests\"] = requests\n"
+   },
+   {
+    "path": "tests/test_pipeline.py",
+    "content": "import json\nimport types\n\nfrom pipeline import enrich\nfrom pipeline.main import run\n\n\ndef test_run_end_to_end(monkeypatch, tmp_path):\n    calls = []\n\n    def fake_get(url, timeout):\n        calls.append(url)\n        return types.SimpleNamespace(\n            raise_for_status=lambda: None, json=lambda: {\"region\": \"Europe\"}\n        )\n\n    monkeypatch.setattr(enrich.requests, \"get\", fake_get)\n    src = tmp_path / \"in.csv\"\n    src.write_text(\"name,country\\nAda,fr\\nBob,fr\\n\", encoding=\"utf-8\")\n    dst = tmp_path / \"out.json\"\n    assert run(str(src), str(dst)) == 2\n    data = json.loads(dst.read_text(encoding=\"utf-8\"))\n    assert [r[\"region\"] for r in data] == [\"Europe\", \"Europe\"]\n    assert len(calls) == 1\n"
+   }
+  ],
+  "ground_truth": "# Hand-labelled ground truth. Edge case (negative): CSV read, requests.get enrichment and JSON write, but no LLM, agent or tools, so no endpoints.\nrepo: csv-enrich-pipeline\nframeworks: []\nsession_source: generated\nendpoints: []\ngaps: []\nsecrets: []\nmcp_servers: []\n",
+  "review_notes": "Negative case: lookup_country uses requests.get but is deliberately labelled with no endpoints, as the brief says no agent endpoints. Tests stub requests and use tmp_path only."
+ }
+}

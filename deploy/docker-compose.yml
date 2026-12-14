@@ -1,0 +1,81 @@
+# Local Telltale stack. `make up` starts what exists today. Services: otel-collector (M00),
+# litellm-proxy (M02), telltale-models (M05), telltale-server (M09).
+name: telltale
+
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.115.1
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
+      - ./data/collector:/data
+    ports:
+      - "127.0.0.1:4317:4317"   # OTLP gRPC
+      - "127.0.0.1:4318:4318"   # OTLP HTTP
+      - "127.0.0.1:13133:13133" # health check
+    restart: unless-stopped
+
+  # --- model proxy (M02): LiteLLM + Telltale cassette upstream, one L0 span per call --------
+  # Keys and modes come from ../.env (gitignored). TELLTALE__PROXY__MASTER_KEY is required:
+  # callers use it as their API key. Provider keys are needed only in live/record mode.
+  # Starts with no cassette unless TELLTALE_CASSETTE is set; load one at runtime via :4001.
+  litellm-proxy:
+    build:
+      context: ..
+      dockerfile: bridges/proxy/Dockerfile
+    image: telltale-proxy:dev
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      TELLTALE__PROXY__MASTER_KEY: ${TELLTALE__PROXY__MASTER_KEY:-}
+      TELLTALE__PROXY__MODE: ${TELLTALE__PROXY__MODE:-replay}
+      TELLTALE_CASSETTE: ${TELLTALE_CASSETTE:-}
+      TELLTALE_PROXY_SCRIPT: ${TELLTALE_PROXY_SCRIPT:-}
+      TELLTALE__COLLECTOR__OTLP_HTTP: http://otel-collector:4318
+      TELLTALE__PROXY__UPSTREAM_HOST: 0.0.0.0   # admin API reachable via the port below
+    volumes:
+      - ../fixtures/scenarios:/app/fixtures/scenarios
+    ports:
+      - "127.0.0.1:4000:4000"   # OpenAI + Anthropic compatible model API
+      - "127.0.0.1:4001:4001"   # Telltale admin: POST /_telltale/load, GET /_telltale/state (master key)
+    restart: unless-stopped
+
+  # --- Telltale server (M09): ingest, sensor workers, REST API, SSE, dashboard -------------
+  # One process owns the DuckDB file on the telltale-data volume (M09-Q1). Bound to
+  # localhost only, no auth (M09-Q3). Model-backed sensors call telltale-models; when it is
+  # down they fall back to rules (fallback=true on readings).
+  telltale-server:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    image: telltale-server:dev
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      TELLTALE__SERVER__HOST: 0.0.0.0   # inside the container; published on 127.0.0.1 below
+      TELLTALE__STORAGE__URL: /data/telltale.duckdb
+      TELLTALE__MODELS__DECISION__URL: http://telltale-models:8090
+    volumes:
+      - telltale-data:/data
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+
+  telltale-models:  # M05 decision model service (CPU, ONNX Runtime); not started by `make up`
+    build:
+      context: ..
+      dockerfile: models/Dockerfile
+    image: telltale-models:dev
+    ports:
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - ../models/artifacts:/artifacts:ro   # fetch + train first (models/README.md)
+    environment:
+      TELLTALE__MODELS__DECISION__ADAPTER_PATH: ${TELLTALE_MODELS_ADAPTER:-/artifacts/current}
+      TELLTALE__MODELS__DECISION__INTERIM_PATH: ${TELLTALE_MODELS_INTERIM:-/artifacts/interim/protectai-deberta-v3-injection-v2}
+    restart: unless-stopped
+
+volumes:
+  telltale-data:
