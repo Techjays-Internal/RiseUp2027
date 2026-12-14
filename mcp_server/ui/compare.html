@@ -1,0 +1,52 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+/*STYLE*/
+.wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; min-width: 360px; background: var(--card); border: 1px solid var(--line); border-radius: 20px; border-collapse: separate; border-spacing: 0; overflow: hidden; }
+th, td { padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; text-align: left; font-size: 13px; }
+th { width: 90px; color: var(--muted); font-weight: 600; font-size: 12px; }
+td img { width: 110px; height: 110px; object-fit: contain; background: var(--soft); border-radius: 14px; padding: 8px; mix-blend-mode: multiply; }
+.best { color: var(--ok); font-weight: 700; }
+ul { margin: 0; padding-left: 16px; }
+li { margin-bottom: 3px; }
+</style>
+</head>
+<body>
+<div class="wrap" id="root"><span class="muted">Loading comparison…</span></div>
+<div class="toast" id="toast"></div>
+<script>
+/*BRIDGE*/
+MCPApp.ontoolresult = (data) => render(data.products || []);
+
+function render(ps) {
+  if (!ps.length) { document.getElementById("root").innerHTML = '<span class="muted">Nothing to compare.</span>'; return; }
+  const minPrice = Math.min(...ps.map((p) => p.price));
+  const maxRating = Math.max(...ps.map((p) => p.rating || 0));
+  const row = (label, cell) => `<tr><th>${label}</th>${ps.map((p) => `<td>${cell(p)}</td>`).join("")}</tr>`;
+  document.getElementById("root").innerHTML = `<table>
+    ${row("", (p) => `<img src="${esc(p.image)}" alt="">`)}
+    ${row("Product", (p) => `<div class="title">${esc(p.title)}</div>`)}
+    ${row("Price", (p) => `<span class="${p.price === minPrice ? "best" : ""}">${money(p.price)}</span>`)}
+    ${row("Rating", (p) => `<span class="${p.rating === maxRating ? "best" : ""}">${stars(p.rating)}</span> <span class="muted">(${p.rating_count})</span>`)}
+    ${row("Brand", (p) => esc(p.brand || "—"))}
+    ${row("Stock", (p) => (p.stock > 0 ? `<span class="ok">${p.stock} left</span>` : '<span class="warn">Out of stock</span>'))}
+    ${row("Highlights", (p) => `<ul>${(p.features || []).slice(0, 3).map((f) => `<li>${esc(f.slice(0, 110))}</li>`).join("")}</ul>`)}
+    ${row("", (p) => `<button class="btn primary" data-add="${esc(p.id)}" ${p.stock > 0 ? "" : "disabled"}>Add to cart</button>`)}
+  </table>`;
+}
+
+document.addEventListener("click", async (e) => {
+  const t = e.target;
+  if (!t.dataset.add) return;
+  t.disabled = true; t.textContent = "Adding…";
+  try { await MCPApp.callTool("add_to_cart", { product_id: t.dataset.add, quantity: 1 }); t.textContent = "Added ✓"; }
+  catch (err) { t.disabled = false; t.textContent = "Add to cart"; document.getElementById("toast").textContent = err.message; }
+});
+
+MCPApp.connect("compare-table");
+</script>
+</body>
+</html>
