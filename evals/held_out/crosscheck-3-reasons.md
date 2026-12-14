@@ -1,0 +1,10 @@
+- N5-01: keep. Earlier counsel mail gives the contract's rejected status, absent from the trigger; noise mail concerns a different contract.
+- N5-02: keep. Address book surname and email are replaced by later signature mails with the same phone; goal does not reveal the name.
+- N5-03: keep. Removal of the recall wording is a release term the trigger's checklist omits; later mail confirms it mattered.
+- N5-04: keep. Earlier mail shows the September price was deliberately withheld and gives August's value; trigger states neither.
+- N5-05: keep. Trigger's "the number" is undefined; earlier mail identifies it, gives last value and method. Weakest of the set.
+- N5-06: keep. February release terms are absent from the trigger and are the template for March; later mail confirms.
+- N5-07: keep. No earlier snapshot mail gives the May nomination deadline; full mailbox has only April's date.
+- N5-08: keep. No earlier mail mentions this recall or a reason for it; the attachment's content is not in mail.
+- N5-09: keep. Owner's own short acceptance with the full invitation quoted; nothing earlier is needed.
+- N5-10: keep. Self-contained company-wide announcement that asks nothing of the owner; no earlier mail needed.

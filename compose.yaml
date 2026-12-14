@@ -1,0 +1,120 @@
+# Everything in containers. Use the Makefile:
+#   make up           app at http://localhost:8080, Temporal UI at :8233
+#   make up-tracing   same, plus Jaeger at http://localhost:16686
+#   make down
+
+name: utility-driven-rag-agent
+
+# Shared by `api` and `worker`: one image, two commands.
+x-backend: &backend
+  build: ./backend
+  # Keys and LLM_MODEL come from .env. The file is optional.
+  env_file:
+    - path: .env
+      required: false
+  # These win over .env, which holds the values for running without Docker.
+  environment:
+    API_HOST: 0.0.0.0
+    TEMPORAL_ADDRESS: temporal:7233
+    # Ollama runs on the host, not in a container.
+    OLLAMA_BASE_URL: http://host.docker.internal:11434/v1
+    # Empty unless started with `make up-tracing`.
+    OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${COMPOSE_TRACES_ENDPOINT:-}
+    # The image holds only the code. The mail, the golden set, the
+    # embedding index and the traces are the folders mounted below.
+    # The `postgres` service below, by its name inside the Compose network.
+    DATABASE_URL: postgresql://postgres:postgres@postgres:5432/utility_rag
+    MAILBOX_PATH: /data/mailbox/messages.jsonl
+    CASES_PATH: /data/evals/cases.jsonl
+    INDEX_DIR: /data/index
+    RUNS_DIR: /data/runs
+  volumes:
+    - ./data/mailbox:/data/mailbox:ro
+    - ./evals:/data/evals:ro
+    # Written by `make index`. Empty: the page shows text ranks only.
+    - ./data/index:/data/index:ro
+    - ./runs:/data/runs
+  extra_hosts:
+    - host.docker.internal:host-gateway
+  depends_on:
+    temporal:
+      condition: service_healthy
+
+services:
+  # Temporal dev server: single binary, workflows kept in memory.
+  # To keep them across restarts, add `--db-filename /data/temporal.db`
+  # and mount a volume at /data.
+  temporal:
+    # Pinned. The UI of older images (seen with UI 2.50.1) stays blank in
+    # Chrome 158: its content security policy blocks its own scripts.
+    image: temporalio/temporal:1.10.1
+    command: ["server", "start-dev", "--ip", "0.0.0.0"]
+    ports:
+      - "7233:7233" # gRPC
+      - "8233:8233" # Web UI
+    healthcheck:
+      test:
+        - CMD
+        - temporal
+        - operator
+        - cluster
+        - health
+        - --address
+        - 127.0.0.1:7233
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # PostgreSQL with pgvector, for the shared pipeline (ADR-1217-2005).
+  # Pinned to what `make db` runs without Docker: PostgreSQL 16 and
+  # pgvector 0.6.2. Start it alone with `docker compose up -d postgres`,
+  # then `make migrate` and `make ingest` from the host.
+  # Checked on 2026-12-17 against `make db`: the same 38 database tests
+  # pass, and 18 saved runs replay to the same ranked ids on both.
+  postgres:
+    image: pgvector/pgvector:0.6.2-pg16
+    environment:
+      POSTGRES_USER: postgres
+      # Local development only. The port is bound to this machine.
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: utility_rag
+    ports:
+      # POSTGRES_PORT moves it, to run it next to `make db` (also 5433).
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d utility_rag"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    <<: *backend
+    command: ["api"]
+    ports:
+      - "8000:8000"
+
+  worker:
+    <<: *backend
+    command: ["worker"]
+
+  # nginx: serves the built frontend and forwards /api to `api`.
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+
+  # Local trace viewer, no account needed. Only with `make up-tracing`.
+  jaeger:
+    profiles: ["tracing"]
+    image: jaegertracing/all-in-one
+    ports:
+      - "16686:16686" # Web UI
+      - "4318:4318" # OTLP over HTTP
+
+volumes:
+  # Source mail, vectors and compiled memory. Kept across `make down`.
+  postgres-data:

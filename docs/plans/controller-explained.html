@@ -1,0 +1,1036 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The utility controller, explained</title>
+<meta name="claude:search" content="An interactive explainer of a proposed utility controller that sits in front of one retrieval pipeline over email. Readers click through a two-lane flow diagram, step through a worked example that computes advice numbers for candidate searches, and compare experiment arms A to G. A clean light or dark page of cards, tables and colour-coded role chips, like an architecture walkthrough or design-doc explainer.">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#faf9f6, #131416);
+  --card: light-dark(#ffffff, #1b1c1f);
+  --ink: light-dark(#1c1c1e, #ececee);
+  --muted: light-dark(#5d5f66, #a3a6ad);
+  --line: light-dark(#e4e1d9, #2f3136);
+  --soft: light-dark(#f3f1eb, #222428);
+  --accent: light-dark(#0d6b6b, #4cc2b8);
+  --accent-soft: light-dark(#dff0ed, #143230);
+  --on-accent: light-dark(#ffffff, #0b1f1e);
+  --gemma: light-dark(#6b46c1, #b39cf0);
+  --gemma-soft: light-dark(#efe9fb, #2a2340);
+  --code: light-dark(#a65300, #f0a55a);
+  --code-soft: light-dark(#fbeee0, #3a2a17);
+  --math: light-dark(#2459a8, #8db4f2);
+  --math-soft: light-dark(#e5eefb, #1c2a40);
+  --good: light-dark(#217a3c, #6cc98a);
+  --radius: 10px;
+}
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+.wrap { max-width: 920px; margin: 0 auto; padding: 32px 20px 80px; }
+h1 { font-size: 2rem; line-height: 1.2; margin: 4px 0 10px; letter-spacing: -0.01em; }
+h2 { font-size: 1.3rem; margin: 0 0 12px; }
+h3 { font-size: 1.05rem; margin: 18px 0 8px; }
+p { margin: 0 0 12px; }
+ul, ol { margin: 0 0 12px; padding-left: 22px; }
+li { margin-bottom: 4px; }
+a { color: var(--accent); }
+code, .mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+}
+code { overflow-wrap: anywhere; }
+.eyebrow { color: var(--muted); font-size: 0.85rem; margin: 0; }
+.lede { font-size: 1.1rem; color: var(--muted); }
+.banner {
+  background: var(--code-soft);
+  border-left: 4px solid var(--code);
+  padding: 10px 14px;
+  border-radius: 6px;
+  font-size: 0.95rem;
+}
+nav.toc { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 0.9rem; margin: 16px 0 0; }
+section, details.sec {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 22px 22px 12px;
+  margin: 22px 0;
+}
+details.sec > summary {
+  cursor: pointer;
+  font-weight: 650;
+  font-size: 1.2rem;
+  list-style: none;
+  padding: 0 70px 10px 0;
+  position: relative;
+}
+details.sec > summary::-webkit-details-marker { display: none; }
+details.sec > summary::after {
+  content: "Show";
+  position: absolute;
+  right: 0;
+  top: 0;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  padding: 1px 10px;
+  margin-top: 3px;
+}
+details.sec[open] > summary::after { content: "Hide"; }
+details.sec > summary .why { display: block; font-size: 0.9rem; font-weight: 400; color: var(--muted); }
+.n { color: var(--muted); font-weight: 500; margin-right: 6px; }
+.note { font-size: 0.87rem; color: var(--muted); }
+
+.chip {
+  display: inline-block;
+  font-size: 0.72rem;
+  font-weight: 650;
+  padding: 1px 8px;
+  border-radius: 999px;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+.chip.gemma { background: var(--gemma-soft); color: var(--gemma); }
+.chip.code { background: var(--code-soft); color: var(--code); }
+.chip.math { background: var(--math-soft); color: var(--math); }
+
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 14px 0; }
+.card { border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px 6px; background: var(--soft); }
+.card h3 { margin-top: 0; }
+.card ol { padding-left: 20px; }
+.roles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 6px 0 12px; }
+.role { border-radius: 8px; padding: 10px 12px; font-size: 0.92rem; }
+.role b { display: block; }
+.role.gemma { background: var(--gemma-soft); }
+.role.code { background: var(--code-soft); }
+.role.math { background: var(--math-soft); }
+
+/* Diagram */
+.lane { margin: 6px 0; }
+.lane-label { font-weight: 650; font-size: 0.95rem; margin-bottom: 8px; }
+.lane-label span { font-weight: 400; color: var(--muted); font-size: 0.85rem; margin-left: 6px; }
+.row { display: flex; align-items: stretch; }
+.node {
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: left;
+  font: inherit;
+  font-size: 0.84rem;
+  line-height: 1.35;
+  color: var(--ink);
+  background: var(--card);
+  border: 1.5px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+.node:hover { border-color: var(--accent); }
+.node b { display: block; font-size: 0.88rem; margin-bottom: 3px; }
+.node .who { display: block; margin-top: 6px; }
+.node.loop { border-style: dashed; border-color: var(--gemma); flex-grow: 1.6; }
+.node.on { border-color: var(--accent); background: var(--accent-soft); }
+.node.here { outline: 2.5px dashed var(--accent); outline-offset: 2px; }
+.arrow { flex: 0 0 22px; display: flex; align-items: center; justify-content: center; color: var(--muted); }
+.arrow::before { content: "\2192"; }
+.between { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 10px 0; font-size: 0.8rem; color: var(--muted); }
+.between .node { flex: 0 1 380px; text-align: center; background: var(--soft); }
+.info {
+  margin-top: 14px;
+  border-left: 4px solid var(--accent);
+  background: var(--soft);
+  padding: 10px 14px;
+  border-radius: 6px;
+  min-height: 3.2em;
+  font-size: 0.95rem;
+}
+.info b { display: block; }
+
+/* Tables */
+.scroll { overflow-x: auto; margin: 0 0 12px; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 0.8rem; color: var(--muted); font-weight: 600; }
+td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.c, th.c { text-align: center; }
+tr.dim td { color: var(--muted); }
+tr.total td { font-weight: 700; border-top: 2px solid var(--ink); border-bottom: none; }
+td.best { color: var(--math); background: var(--math-soft); }
+.yes { color: var(--good); font-weight: 700; }
+.no { color: var(--muted); }
+
+/* Example */
+.trigger {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 8px 0 12px;
+}
+.trigger .q { font-style: italic; }
+.goals { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0; }
+.goal {
+  font: inherit;
+  text-align: left;
+  border: 1.5px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+.goal[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.goal b { display: block; }
+.goal span { display: block; font-size: 0.88rem; }
+.goal small { display: block; color: var(--muted); margin-top: 4px; font-size: 0.82rem; }
+.steps { display: flex; gap: 4px; margin: 14px 0 10px; }
+.steps button {
+  flex: 1;
+  font: inherit;
+  font-size: 0.74rem;
+  padding: 6px 4px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--muted);
+  cursor: pointer;
+  line-height: 1.25;
+}
+.steps button b { display: block; font-size: 0.85rem; }
+.steps button.done { color: var(--ink); }
+.steps button.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.stage { border: 1px solid var(--line); border-radius: 8px; padding: 16px 16px 6px; min-height: 280px; }
+.stage h3 { margin-top: 0; }
+.stage .who { margin-left: 4px; }
+.navrow { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+.btn {
+  font: inherit;
+  font-size: 0.9rem;
+  padding: 7px 16px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  cursor: pointer;
+}
+.btn.ghost { background: transparent; color: var(--accent); }
+.btn:disabled { opacity: 0.4; cursor: default; }
+.meter { display: flex; gap: 18px; font-size: 0.85rem; color: var(--muted); flex-wrap: wrap; }
+.dots { display: inline-flex; gap: 3px; vertical-align: middle; margin-left: 4px; }
+.dots i { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--muted); display: inline-block; }
+.dots i.used { background: var(--accent); border-color: var(--accent); }
+.formula {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9rem;
+  background: var(--math-soft);
+  color: var(--math);
+  padding: 10px 12px;
+  border-radius: 6px;
+  margin: 8px 0 12px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+select.lvl {
+  font: inherit;
+  font-size: 0.82rem;
+  padding: 1px 2px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--ink);
+}
+.searches { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0 12px; }
+.search { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--soft); }
+.search .mono { display: block; margin: 4px 0 8px; }
+.pill { display: inline-block; font-size: 0.78rem; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; margin: 0 4px 4px 0; background: var(--card); }
+.mailq {
+  border-left: 3px solid var(--gemma);
+  padding: 4px 12px;
+  margin: 8px 0;
+  background: var(--soft);
+  border-radius: 0 6px 6px 0;
+  font-size: 0.92rem;
+}
+.mailq .mono { color: var(--muted); display: block; font-size: 0.78rem; }
+.covrow { display: grid; grid-template-columns: 110px 1fr 90px; gap: 10px; align-items: center; font-size: 0.88rem; margin: 6px 0; }
+.bar { height: 10px; background: var(--soft); border-radius: 5px; overflow: hidden; border: 1px solid var(--line); }
+.bar > span { display: block; height: 100%; background: var(--good); }
+
+/* Arms */
+table.arms tbody tr { cursor: pointer; }
+table.arms tbody tr:hover td { background: var(--soft); }
+table.arms tbody tr.on td { background: var(--accent-soft); }
+
+footer { font-size: 0.88rem; color: var(--muted); margin-top: 30px; }
+footer ul { padding-left: 18px; }
+
+@media (max-width: 720px) {
+  .row { flex-direction: column; }
+  .arrow { flex-basis: 20px; }
+  .arrow::before { content: "\2193"; }
+  .between { flex-direction: column; gap: 4px; }
+  .between .node { flex-basis: auto; width: 100%; }
+  .cols, .goals, .searches, .roles { grid-template-columns: 1fr; }
+  .steps button span { display: none; }
+  .covrow { grid-template-columns: 90px 1fr 70px; }
+  .formula { white-space: normal; }
+  section, details.sec { padding: 18px 14px 8px; }
+  h1 { font-size: 1.6rem; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <p class="eyebrow">utility-driven-rag-agent &middot; docs/plans</p>
+  <h1>The utility controller, explained</h1>
+  <p class="lede">How the design in the nine ADRs fits together, with one real
+  case you can step through.</p>
+  <p class="banner"><b>Design only.</b> As of 18 December 2026, arm A (plain
+  RAG) is built and arm B is being added (task T05.4). The controller itself,
+  arms C to G, is planned in tasks T06.1 to T06.5. Nothing on this page
+  describes code that runs yet, except where it says so.</p>
+  <nav class="toc" aria-label="Contents">
+    <a href="#brief">1. In brief</a>
+    <a href="#flow">2. The flow</a>
+    <a href="#roles">3. Who decides what</a>
+    <a href="#example">4. Step through a case</a>
+    <a href="#old">5. Old agent vs new</a>
+    <a href="#limits">6. Limits</a>
+    <a href="#arms">7. Arms A to G</a>
+    <a href="#status">8. What is built</a>
+    <a href="#open">9. Open points</a>
+  </nav>
+</header>
+
+<main>
+
+<!-- 1 -->
+<section id="brief">
+  <h2><span class="n">1</span>In brief</h2>
+  <p>There is <b>one</b> RAG pipeline: search the mail, pack what was found
+  into a fixed token budget, and have Gemma write an evidence brief.</p>
+  <p>The utility controller is <b>not a second search engine</b>. It is an
+  optional layer in front of that same pipeline. It decides three things:
+  <b>which extra searches to run, which results to keep, and when to
+  stop</b>.</p>
+  <div class="roles">
+    <div class="role gemma"><b>Gemma decides</b>What might be missing, what to
+    search for, what to keep, when to stop.</div>
+    <div class="role code"><b>Code enforces</b>What may be seen, the budgets,
+    valid requests. It records every step.</div>
+    <div class="role math"><b>A formula advises</b>Roughly how much each
+    proposed search might be worth. Gemma may ignore it.</div>
+  </div>
+  <div class="cols">
+    <div class="card">
+      <h3>Plain RAG (arm A)</h3>
+      <ol>
+        <li>One search, using the email's own words.</li>
+        <li>Pack the top results into 2,000 tokens.</li>
+        <li>Gemma writes the brief.</li>
+      </ol>
+      <p class="note">Misses mail that uses other words or sits in another
+      thread.</p>
+    </div>
+    <div class="card">
+      <h3>With the controller (arms C to G)</h3>
+      <ol>
+        <li>Start from what memory already knows about this email.</li>
+        <li>Ask: given the goal, what might be missing?</li>
+        <li>Run up to 4 targeted searches, keep what helps, stop when enough.</li>
+        <li>Same packer, same writer, same limits.</li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<!-- 2 -->
+<section id="flow">
+  <h2><span class="n">2</span>The flow</h2>
+  <p>Work happens at two different times. Click any box to see who does it
+  and which decision record (ADR) settled it.</p>
+
+  <div class="lane">
+    <div class="lane-label">When mail arrives <span>once per mail</span></div>
+    <div class="row">
+      <button class="node" data-node="mail"><b>New mail</b>An email lands in
+      the mailbox.</button>
+      <span class="arrow" aria-hidden="true"></span>
+      <button class="node" data-node="store"><b>Store it as is</b>The original
+      mail plus its vector.<span class="who"><span class="chip code">Code</span></span></button>
+      <span class="arrow" aria-hidden="true"></span>
+      <button class="node" data-node="compile"><b>Write short claims</b>Promises,
+      requests, decisions, facts. Each tied to its sentence.<span class="who"><span class="chip gemma">Gemma</span></span></button>
+    </div>
+  </div>
+
+  <div class="between">
+    <span>writes &darr;</span>
+    <button class="node" data-node="db"><b>PostgreSQL with pgvector</b>original
+    mail &middot; vectors &middot; claims</button>
+    <span>&darr; read only</span>
+  </div>
+
+  <div class="lane">
+    <div class="lane-label">When a trigger arrives <span>once per event</span></div>
+    <div class="row">
+      <button class="node" data-node="trigger"><b>Trigger</b>The new email,
+      a goal and a cutoff time.</button>
+      <span class="arrow" aria-hidden="true"></span>
+      <button class="node" data-node="slice"><b>1. Memory slice</b>Stored claims
+      that match this email.<span class="who"><span class="chip code">Code</span></span></button>
+      <span class="arrow" aria-hidden="true"></span>
+      <button class="node loop" data-node="loop"><b>2. Controller loop</b>What
+      is missing? Search, keep, again or stop. Up to 4 searches.<span class="who"><span class="chip gemma">Gemma</span> <span class="chip code">Code</span> <span class="chip math">Advice</span></span></button>
+      <span class="arrow" aria-hidden="true"></span>
+      <button class="node" data-node="pack"><b>3. Packer</b>Fit it all into
+      2,000 tokens.<span class="who"><span class="chip code">Code</span></span></button>
+      <span class="arrow" aria-hidden="true"></span>
+      <button class="node" data-node="write"><b>4. Writer</b>The evidence
+      brief.<span class="who"><span class="chip gemma">Gemma</span></span></button>
+      <span class="arrow" aria-hidden="true"></span>
+      <button class="node" data-node="grade"><b>Grade</b>Did the mail that
+      matters reach the writer?<span class="who"><span class="chip code">Code</span></span></button>
+    </div>
+  </div>
+
+  <div class="info" id="node-info" aria-live="polite">Click a box above.
+  Plain RAG (arm A) skips boxes 1 and 2: it runs one search and goes straight
+  to the packer.</div>
+  <p class="note" style="margin-top:10px">A dashed outline marks where the
+  worked example in section 4 currently is.</p>
+</section>
+
+<!-- 3 -->
+<section id="roles">
+  <h2><span class="n">3</span>Who decides what</h2>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Part</th><th>Job</th><th>Does it decide?</th></tr></thead>
+    <tbody>
+      <tr><td><span class="chip gemma">Gemma</span> as controller</td>
+        <td>Reads the email, the goal and the memory slice. Lists what might
+        be missing, proposes searches, keeps results, stops.</td>
+        <td><b>Yes.</b> Every retrieval choice.</td></tr>
+      <tr><td><span class="chip code">Code</span></td>
+        <td>Picks the memory slice, checks each request, runs the searches,
+        enforces the budgets, computes the advice, records every step.</td>
+        <td>Only the hard limits: what may be seen, and the budgets.</td></tr>
+      <tr><td><span class="chip math">The formula</span></td>
+        <td>One "estimated benefit" number per proposed search.</td>
+        <td><b>No.</b> A low number cannot block a search or force a stop.</td></tr>
+      <tr><td>D3 (<code>d3:9b</code>)</td>
+        <td>Arm F only: one call before any search, rating how likely each
+        kind of need matters.</td>
+        <td>No. It only feeds the formula.</td></tr>
+      <tr><td>Search</td>
+        <td>Word match (PostgreSQL full text) plus meaning match (pgvector),
+        merged by rank. The same for every arm.</td>
+        <td>No.</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="note">This split is ADR 1217-2006: "Gemma can override the
+  advice."</p>
+</section>
+
+<!-- 4 -->
+<section id="example">
+  <h2><span class="n">4</span>Step through a case</h2>
+  <p>A real case from the repo (<code>evals/cases.jsonl</code>). On 25 June
+  2002 a pipeline company emails the mailbox owner:</p>
+  <div class="trigger"><span class="q">"Enron intends to release back to Boston
+  Gas the 35,679 Dth/d beginning July 1, non-recallable, through
+  4/1/07."</span></div>
+  <p>Two test cases use this same email with different goals. Pick one, then
+  step through.</p>
+  <div class="goals" role="group" aria-label="Choose a goal">
+    <button class="goal" data-case="A1" aria-pressed="true">
+      <b>Case A1</b>
+      <span>"What in earlier mail must be known before the capacity release
+      is posted?"</span>
+      <small>Hidden answer: three months earlier, in a thread with another
+      subject, a Keyspan contact asked to be named bidder contact, and the
+      owner agreed.</small>
+    </button>
+    <button class="goal" data-case="E1" aria-pressed="false">
+      <b>Case E1</b>
+      <span>"Check the volume and the dates in this message against what
+      earlier mail says about the same contract."</span>
+      <small>Hidden answer: the owner's own record says 35,465 and
+      3/31/2007, not 35,679 and 4/1/07. A conflict.</small>
+    </button>
+  </div>
+
+  <div class="steps" id="steps" role="tablist" aria-label="Steps"></div>
+  <div class="stage" id="stage" aria-live="polite"></div>
+  <div class="navrow">
+    <button class="btn ghost" id="prev">Back</button>
+    <div class="meter" id="meter"></div>
+    <button class="btn" id="next">Next</button>
+  </div>
+  <p class="note" style="margin-top:12px">The weights L and the level numbers
+  are the real ones from <code>ScoringConfig</code>. The ratings, searches and
+  results are illustrative: the controller is not built, so no real run
+  exists yet.</p>
+</section>
+
+<!-- 5 -->
+<details class="sec" id="old">
+  <summary><span class="n">5</span>Why this differs from the old utility agent
+  <span class="why">The December 5 agent used a similar formula and failed this
+  exact case.</span></summary>
+  <div class="scroll">
+  <table>
+    <thead><tr><th></th><th>Old utility agent (Dec 5, 6 of 12)</th><th>Proposed controller</th></tr></thead>
+    <tbody>
+      <tr><td>What the number scores</td><td>Each candidate mail</td><td>Each proposed search</td></tr>
+      <tr><td>Who acts on it</td><td>Code takes the top mails automatically</td><td>Gemma sees the number and decides</td></tr>
+      <tr><td>Search, packer, writer, limits</td><td>Its own</td><td>Shared with plain RAG</td></tr>
+      <tr><td>Memory between runs</td><td>None</td><td>Claims written when mail arrives</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p><b>What went wrong in A1.</b> Its searches did find the two decisive
+  mails: they were among 179 candidates. But its first reading rated
+  "commitments" and "requests" as <i>none</i>. So the formula scored the
+  request below zero, and code dropped it. The arithmetic did what it was
+  told. What it was told was wrong.</p>
+  <p><b>What changes.</b> The same wrong rating now lowers a number on screen.
+  It cannot remove a mail Gemma can see. And because every arm shares the
+  same search, packer, writer and limits, a difference in results comes from
+  the controller, not from different plumbing.</p>
+  <p><b>What does not change.</b> If Gemma never thinks of the Keyspan search,
+  no number can rank it. Arms F and G (section 7) test how much the first
+  rating matters.</p>
+</details>
+
+<!-- 6 -->
+<details class="sec" id="limits">
+  <summary><span class="n">6</span>Limits every arm shares
+  <span class="why">ADR 1217-2008. Same budget for all, so the comparison is fair.</span></summary>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Per event</th><th class="r">Ceiling</th></tr></thead>
+    <tbody>
+      <tr><td>Searches (one search runs both word and meaning match)</td><td class="r">4</td></tr>
+      <tr><td>Evidence tokens, memory slice included</td><td class="r">2,000</td></tr>
+      <tr><td>Model calls, D3 and the writer included</td><td class="r">6</td></tr>
+      <tr><td>Model tokens, input plus output</td><td class="r">30,000</td></tr>
+      <tr><td>Time</td><td class="r">120 s</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <ul>
+    <li>Room for the writer is held back. A retry counts against the limits.</li>
+    <li>When a limit blocks the next step, the run stops cleanly, says why,
+    and lists what it could not find. That run is still graded.</li>
+    <li>Settings are tuned on development cases only, then frozen before the
+    single held-out run.</li>
+  </ul>
+</details>
+
+<!-- 7 -->
+<details class="sec" id="arms">
+  <summary><span class="n">7</span>Arms A to G: why seven
+  <span class="why">Each arm adds one thing, so a difference between neighbours
+  points at that one thing. ADR 1217-1917.</span></summary>
+  <p>All arms use the same search, packer, writer, source mail, permissions
+  and limits. Click a row.</p>
+  <div class="scroll">
+  <table class="arms" id="arms-table">
+    <thead><tr>
+      <th>Arm</th>
+      <th class="c">Memory slice</th>
+      <th class="c">Gemma plans searches</th>
+      <th class="c">Replans, may stop early</th>
+      <th class="c">Advice numbers</th>
+      <th>Need ratings from</th>
+    </tr></thead>
+    <tbody>
+      <tr data-arm="A"><td><b>A</b></td><td class="c no">&middot;</td><td class="c no">&middot;</td><td class="c no">&middot;</td><td class="c no">&middot;</td><td class="no">&middot;</td></tr>
+      <tr data-arm="B"><td><b>B</b></td><td class="c yes">&#10003;</td><td class="c no">&middot;</td><td class="c no">&middot;</td><td class="c no">&middot;</td><td class="no">&middot;</td></tr>
+      <tr data-arm="C"><td><b>C</b></td><td class="c yes">&#10003;</td><td class="c yes">&#10003; fixed</td><td class="c no">&middot;</td><td class="c no">&middot;</td><td class="no">&middot;</td></tr>
+      <tr data-arm="D"><td><b>D</b></td><td class="c yes">&#10003;</td><td class="c yes">&#10003;</td><td class="c yes">&#10003;</td><td class="c no">&middot;</td><td class="no">&middot;</td></tr>
+      <tr data-arm="E"><td><b>E</b></td><td class="c yes">&#10003;</td><td class="c yes">&#10003;</td><td class="c yes">&#10003;</td><td class="c yes">&#10003;</td><td>Gemma</td></tr>
+      <tr data-arm="F"><td><b>F</b></td><td class="c yes">&#10003;</td><td class="c yes">&#10003;</td><td class="c yes">&#10003;</td><td class="c yes">&#10003;</td><td>D3, one call</td></tr>
+      <tr data-arm="G"><td><b>G</b></td><td class="c yes">&#10003;</td><td class="c yes">&#10003;</td><td class="c yes">&#10003;</td><td class="c yes">&#10003;</td><td>Random, seeded</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <div class="info" id="arm-info" aria-live="polite">Click a row to see what
+  that arm adds and what its comparison answers.</div>
+  <p class="note" style="margin-top:10px">The full utility controller is arm E.
+  F and G are checks on it.</p>
+</details>
+
+<!-- 8 -->
+<details class="sec" id="status">
+  <summary><span class="n">8</span>What is built today
+  <span class="why">As of 18 December 2026.</span></summary>
+  <ul>
+    <li><b>Built.</b> Arm A on the shared search over PostgreSQL
+    (<code>gathering/application/pipeline.py</code>). Budgets and limits
+    (<code>gathering/domain/budgets.py</code>). Memory filters
+    (<code>gathering/domain/memory.py</code>). A frozen snapshot of compiled
+    claims for 500 development mails (<code>dev-500-v7</code>). Graders and a
+    blind judge for briefs.</li>
+    <li><b>In progress.</b> Arm B, memory slice without the controller
+    (task T05.4). CP1 and CP2 have passed, so it is unblocked.</li>
+    <li><b>Not built.</b> Arms C to G, the controller (tasks T06.1 to T06.5).
+    Writing claims for the whole mailbox (T04.3) is subject to the Friday time
+    check.</li>
+  </ul>
+  <p class="note">Check <code>progress.md</code> for the current state. This
+  list will go stale.</p>
+</details>
+
+<!-- 9 -->
+<details class="sec" id="open">
+  <summary><span class="n">9</span>What the ADRs leave open
+  <span class="why">If something still feels vague, it may be the design, not
+  you.</span></summary>
+  <ul>
+    <li><b>How coverage is updated.</b> ADR 1217-2006 says "update coverage
+    from observed support", but not who judges support (Gemma or code) or
+    which p is used. The example uses the existing rule in
+    <code>gathering/domain/needs.py</code> (<code>cover</code>).</li>
+    <li><b>What a "need" is.</b> The formula works on the five fixed kinds.
+    Task T06.1 mentions "typed anticipated needs", which reads like specific
+    questions each tagged with one of the five kinds. That is not stated.</li>
+    <li><b>Starting coverage.</b> If the memory slice already holds the
+    contract volume, should "state" start partly covered? Not stated. The
+    example starts every need at 0.</li>
+  </ul>
+</details>
+
+</main>
+
+<footer>
+  <p><b>Sources.</b></p>
+  <ul>
+    <li><a href="../adr/ADR-1217-1914-utility-is-a-controller-on-one-rag-pipeline.md">ADR 1217-1914</a>:
+    utility is a controller on one RAG pipeline</li>
+    <li><a href="../adr/ADR-1217-1915-producer-stores-records-and-compiled-memory.md">ADR 1217-1915</a>:
+    claims written when mail arrives, memory slice by fixed filters</li>
+    <li><a href="../adr/ADR-1217-1916-judge-retrieved-context-not-a-reply.md">ADR 1217-1916</a>:
+    judge the context retrieved, not a reply</li>
+    <li><a href="../adr/ADR-1217-1917-take-the-evaluation-design-from-the-proposal.md">ADR 1217-1917</a>:
+    arms A to G</li>
+    <li><a href="../adr/ADR-1217-1918-outcomes-not-the-weekly-timeline.md">ADR 1217-1918</a>:
+    outcomes, not the weekly timeline</li>
+    <li><a href="../adr/ADR-1217-2005-postgres-and-pgvector.md">ADR 1217-2005</a>:
+    PostgreSQL and pgvector</li>
+    <li><a href="../adr/ADR-1217-2006-decision-model-advice.md">ADR 1217-2006</a>:
+    the advice formula, Gemma decides, D3 in arm F</li>
+    <li><a href="../adr/ADR-1217-2007-batch-and-live-evaluation.md">ADR 1217-2007</a>:
+    batch D3, measure live latency apart</li>
+    <li><a href="../adr/ADR-1217-2008-shared-budgets-and-costs.md">ADR 1217-2008</a>:
+    shared limits and costs</li>
+    <li><a href="roadmap.md">Roadmap</a> and
+    <a href="../problem/04-gathering-by-utility.md">04 Gathering by utility</a>
+    (the original framing; the formula there scores mails, the ADRs moved it
+    to searches)</li>
+  </ul>
+  <p>The weights L (10, 7, 6, 3, 1) and the levels (none 0, low 0.2, medium
+  0.5, high 0.8) mirror <code>ScoringConfig</code> in
+  <code>backend/src/utility_driven_rag_agent/gathering/domain/scoring.py</code>.
+  If those change, update this page too, as CLAUDE.md asks for
+  <code>frontend/src/routes/guide.tsx</code>.</p>
+</footer>
+
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  // ---------- Data ----------
+  var LEVELS = ["none", "low", "medium", "high"];
+  var VALUE = { none: 0, low: 0.2, medium: 0.5, high: 0.8 };
+  var NEEDS = [
+    { key: "commitments", name: "Commitments", means: "Earlier promises or agreements that must not be broken", L: 10 },
+    { key: "requests", name: "Requests", means: "Open requests or deadlines the email touches", L: 7 },
+    { key: "state", name: "State", means: "Figures, dates, terms or decisions about the same deal", L: 6 },
+    { key: "tone", name: "Tone", means: "History with this person, where it changes a reply", L: 3 },
+    { key: "background", name: "Background", means: "General background, useful only if nothing else is known", L: 1 }
+  ];
+  var SEARCHES = {
+    Q1: {
+      text: "Keyspan bidder contact Boston Gas capacity release",
+      p: { commitments: "high", requests: "high", state: "low", tone: "none", background: "none" }
+    },
+    Q2: {
+      text: "Boston Gas contract volume and term",
+      p: { commitments: "low", requests: "none", state: "high", tone: "none", background: "low" }
+    }
+  };
+  var CASES = {
+    A1: {
+      q: { commitments: "high", requests: "high", state: "medium", tone: "none", background: "none" },
+      why: "The goal asks what must be known before posting, so earlier promises and open requests matter most. The figures matter somewhat.",
+      run: "Q1",
+      support: { commitments: "high", requests: "high" },
+      kept: [
+        { id: "m-5c247f3bc2", text: "instead of using Liz Danehy as the bidder contact, will you use my name?" },
+        { id: "m-2e0738b531", text: "Will do. Thanks for the info." }
+      ],
+      keptNote: "This is the pair plain RAG misses. A word search on the email's own text ranks the request 26th of 4,749 earlier mails.",
+      decide: "Gemma's options: run Q2 to check the volume too, propose a new search, or stop. Suppose it stops, and records why: the agreement the goal asks about is found.",
+      check: "Was <span class=\"mono\">m-5c247f3bc2</span>, or the reply that quotes it (<span class=\"mono\">m-2e0738b531</span>), in the writer's input?"
+    },
+    E1: {
+      q: { commitments: "none", requests: "none", state: "high", tone: "none", background: "none" },
+      why: "The goal asks to check figures and dates, so the state of the contract matters most. Promises and requests do not.",
+      run: "Q2",
+      support: { state: "high" },
+      kept: [
+        { id: "m-42b72cf6df", text: "The term on the Boston Gas capacity, contract 125008, 35,465 MDQ, is 12/1/1998 - 3/31/2007." },
+        { id: "m-72a7a4b1b2", text: "planning to release the 35,465 dth back to Boston Gas this month" }
+      ],
+      keptNote: "35,465 here against 35,679 in the email, and 3/31/2007 against 4/1/07: a conflict the brief should name.",
+      decide: "Little is left to gain. Suppose Gemma stops, and records why. It could also propose a new search, for example to find where 35,679 came from.",
+      check: "Was a mail stating 35,465 in the writer's input? A separate check asks whether the brief names the conflict with 35,679."
+    }
+  };
+  var STEPS = [
+    { label: "Memory slice", node: "slice", searches: 0, calls: 0 },
+    { label: "Rate needs", node: "loop", searches: 0, calls: 1 },
+    { label: "Propose searches", node: "loop", searches: 0, calls: 1 },
+    { label: "Advice", node: "loop", searches: 0, calls: 1 },
+    { label: "Search and keep", node: "loop", searches: 1, calls: 2 },
+    { label: "Update and rethink", node: "loop", searches: 1, calls: 3 },
+    { label: "Pack and write", node: "write", searches: 1, calls: 4 }
+  ];
+
+  // ---------- Diagram ----------
+  var INFO = {
+    mail: "<b>New mail</b>An email lands in the mailbox. No trigger is known yet, so nothing here depends on a question.",
+    store: "<b>Store it as is</b><span class=\"chip code\">Code</span> Saves the original email and its 768-number vector (EmbeddingGemma). All writes happen at this time. Everything at trigger time only reads. ADR 1217-2005.",
+    compile: "<b>Write short claims</b><span class=\"chip gemma\">Gemma</span> Reads the email once and writes short claims: promises, requests with deadlines, decisions, facts about a deal. Each claim keeps the exact sentence it came from, whether it was stated or inferred, when it applies, and links to earlier versions. A later claim can replace an earlier one. Conflicts stay visible. ADR 1217-1915.",
+    db: "<b>PostgreSQL with pgvector</b>One store for the original mail, the vectors and the claims. A search runs word match and meaning match, only over mail sent before the cutoff, and merges the two ranked lists. ADR 1217-2005.",
+    trigger: "<b>Trigger</b>What starts a run: here, a new email. It comes with a goal (what the person wants to do) and a cutoff time (nothing sent after it may be seen).",
+    slice: "<b>1. Memory slice</b><span class=\"chip code\">Code, no model</span> Picks stored claims that are (a) in this mailbox and seen before the cutoff, (b) still valid and not replaced, and (c) share at least one person, organization, contract number, thread or amount with the email. Ordered by how many of those match, then newest. Cut to fit the evidence budget. Same inputs give the same slice, every time. Used by arms B to G. ADR 1217-1915.",
+    loop: "<b>2. Controller loop</b><span class=\"chip gemma\">Gemma</span> lists what might be missing and proposes searches. <span class=\"chip math\">Advice</span> code shows a number per search (arms E to G). <span class=\"chip code\">Code</span> checks each request is valid and within budget, then runs the shared search. Gemma keeps or drops results, then searches again or stops. At most 4 searches. Used by arms C to G. ADR 1217-1914 and 1217-2006. Section 4 steps through it.",
+    pack: "<b>3. Packer</b><span class=\"chip code\">Code</span> Fits the memory slice plus the kept mail into 2,000 evidence tokens. The same packer for every arm. ADR 1217-2008.",
+    write: "<b>4. Writer</b><span class=\"chip gemma\">Gemma</span> Writes the evidence brief: the evidence, why each piece matters, its source, plus conflicts and gaps. Not a reply to the email. ADR 1217-1916.",
+    grade: "<b>Grade</b><span class=\"chip code\">Code</span> Checks whether the mail that matters was in the writer's input. Whether the brief states each claim correctly is a separate check by a judge model. ADR 1217-1916 and 1217-1917."
+  };
+  var nodes = document.querySelectorAll("[data-node]");
+  var nodeInfo = document.getElementById("node-info");
+  Array.prototype.forEach.call(nodes, function (n) {
+    n.addEventListener("click", function () {
+      Array.prototype.forEach.call(nodes, function (m) {
+        m.classList.toggle("on", m === n);
+      });
+      nodeInfo.innerHTML = INFO[n.getAttribute("data-node")];
+    });
+  });
+  function markHere(key) {
+    Array.prototype.forEach.call(nodes, function (m) {
+      m.classList.toggle("here", m.getAttribute("data-node") === key);
+    });
+  }
+
+  // ---------- Example state ----------
+  var state = { caseId: "A1", step: 0, q: null, p: null };
+
+  function resetEdits() {
+    var c = CASES[state.caseId];
+    state.q = Object.assign({}, c.q);
+    state.p = {
+      Q1: Object.assign({}, SEARCHES.Q1.p),
+      Q2: Object.assign({}, SEARCHES.Q2.p)
+    };
+  }
+
+  function zeroCoverage() {
+    var c = {};
+    NEEDS.forEach(function (n) { c[n.key] = 0; });
+    return c;
+  }
+
+  function coverageAfter() {
+    var cov = zeroCoverage();
+    var support = CASES[state.caseId].support;
+    Object.keys(support).forEach(function (k) {
+      cov[k] = 1 - (1 - cov[k]) * (1 - VALUE[support[k]]);
+    });
+    return cov;
+  }
+
+  function advice(searchId, coverage) {
+    var total = 0;
+    var terms = {};
+    NEEDS.forEach(function (n) {
+      var t = VALUE[state.q[n.key]] * n.L * (1 - coverage[n.key]) * VALUE[state.p[searchId][n.key]];
+      terms[n.key] = t;
+      total += t;
+    });
+    return { total: total, terms: terms };
+  }
+
+  function f1(x) { return (Math.round(x * 10) / 10).toFixed(1); }
+  function f2(x) { return (Math.round(x * 100) / 100).toFixed(2); }
+  function other(id) { return id === "Q1" ? "Q2" : "Q1"; }
+  function level(word) { return word + " (" + VALUE[word] + ")"; }
+
+  function select(kind, search, need, current) {
+    var html = "<select class=\"lvl\" data-kind=\"" + kind + "\" data-search=\"" + search + "\" data-need=\"" + need + "\" aria-label=\"" + kind + " for " + need + (search ? " in " + search : "") + "\">";
+    LEVELS.forEach(function (l) {
+      html += "<option value=\"" + l + "\"" + (l === current ? " selected" : "") + ">" + l + "</option>";
+    });
+    return html + "</select>";
+  }
+
+  // ---------- Step renderers ----------
+  function renderSlice() {
+    return "<h3>Step 1. Code picks the memory slice <span class=\"chip code\">Code, no model</span></h3>" +
+      "<p>Before Gemma sees anything, code picks the stored claims that apply to this email: seen before the cutoff, still valid, and sharing at least one person, organization, contract number, thread or amount with it.</p>" +
+      "<p>Suppose the slice holds claims about Boston Gas and about the amount 35,679. One example: an earlier pipeline notice that listed contract 1250-08 at 35,679 Dth/d.</p>" +
+      "<p><b>A1 and E1 get exactly the same slice.</b> Same email, same cutoff, and the filters never look at the goal. The goal only matters from the next step on.</p>" +
+      "<p class=\"note\">The Keyspan request sits in a thread with another subject (\"Iroquois Assignment\"). Whether it lands in the slice depends on whether its claim carries a link the email shares, such as the contract number. If not, the controller has to think of looking for it.</p>";
+  }
+
+  function renderRate() {
+    var c = CASES[state.caseId];
+    var rows = NEEDS.map(function (n) {
+      var lvl = c.q[n.key];
+      return "<tr" + (VALUE[lvl] === 0 ? " class=\"dim\"" : "") + "><td><b>" + n.name + "</b></td><td>" + n.means + "</td><td class=\"r\">" + n.L + "</td><td class=\"r\">" + level(lvl) + "</td></tr>";
+    }).join("");
+    return "<h3>Step 2. Gemma rates which kinds of information matter <span class=\"chip gemma\">Gemma</span></h3>" +
+      "<p>There are five fixed kinds of need. Each has a fixed cost of missing it, <b>L</b>, set by a person for email. Gemma reads the email, the goal and the slice, and says how likely each kind matters here. Code turns its words into numbers: this is <b>q</b>.</p>" +
+      "<div class=\"scroll\"><table><thead><tr><th>Need</th><th>Means</th><th class=\"r\">L, cost of missing</th><th class=\"r\">q, for " + state.caseId + "</th></tr></thead><tbody>" + rows + "</tbody></table></div>" +
+      "<p>" + c.why + "</p>" +
+      "<p class=\"note\">In arm F this rating comes from one call to a different model, D3. In arm G it is a seeded random number, shown the same way. That is how the experiment tests whether the rating matters.</p>";
+  }
+
+  function searchCard(id) {
+    var s = SEARCHES[id];
+    var pills = NEEDS.filter(function (n) { return VALUE[s.p[n.key]] > 0; }).map(function (n) {
+      return "<span class=\"pill\">" + n.name.toLowerCase() + ": " + s.p[n.key] + "</span>";
+    }).join("");
+    return "<div class=\"search\"><b>" + id + "</b><span class=\"mono\">" + s.text + "</span>" + pills + "</div>";
+  }
+
+  function renderPropose() {
+    return "<h3>Step 3. Gemma proposes searches <span class=\"chip gemma\">Gemma</span></h3>" +
+      "<p>In the same call, Gemma proposes searches. For each one it says how likely the search is to settle each need, with the same four words. This is <b>p</b>.</p>" +
+      "<div class=\"searches\">" + searchCard("Q1") + searchCard("Q2") + "</div>" +
+      "<p class=\"note\">Two searches keep the example small. Here both cases get the same two, to show that the goal alone changes the advice. In a real run the lists would likely differ too.</p>";
+  }
+
+  function renderAdvice() {
+    var cov = zeroCoverage();
+    var a1 = advice("Q1", cov);
+    var a2 = advice("Q2", cov);
+    var best = a1.total >= a2.total ? "Q1" : "Q2";
+    var rows = NEEDS.map(function (n) {
+      var zero = a1.terms[n.key] === 0 && a2.terms[n.key] === 0;
+      return "<tr" + (zero ? " class=\"dim\"" : "") + "><td>" + n.name + "</td><td class=\"r\">" + n.L + "</td>" +
+        "<td>" + select("q", "", n.key, state.q[n.key]) + "</td>" +
+        "<td class=\"r\">1</td>" +
+        "<td>" + select("p", "Q1", n.key, state.p.Q1[n.key]) + "</td>" +
+        "<td class=\"r\">" + f2(a1.terms[n.key]) + "</td>" +
+        "<td>" + select("p", "Q2", n.key, state.p.Q2[n.key]) + "</td>" +
+        "<td class=\"r\">" + f2(a2.terms[n.key]) + "</td></tr>";
+    }).join("");
+    var total = "<tr class=\"total\"><td colspan=\"5\">Advice</td>" +
+      "<td class=\"r" + (best === "Q1" ? " best" : "") + "\" data-advice=\"Q1\">" + f1(a1.total) + "</td><td></td>" +
+      "<td class=\"r" + (best === "Q2" ? " best" : "") + "\" data-advice=\"Q2\">" + f1(a2.total) + "</td></tr>";
+    return "<h3>Step 4. Code computes the advice <span class=\"chip math\">Advice</span></h3>" +
+      "<div class=\"formula\">advice(search) = sum over the five needs of &nbsp; q &times; L &times; (1 &minus; c) &times; p</div>" +
+      "<ul><li><b>q</b>: how likely the need matters (step 2)</li>" +
+      "<li><b>L</b>: what missing it costs</li>" +
+      "<li><b>c</b>: how much of it is already covered, from 0 to 1. Nothing is covered yet, so 1 &minus; c = 1</li>" +
+      "<li><b>p</b>: how likely this search settles it (step 3)</li></ul>" +
+      "<p>Multiply across each row, add down each column. <b>Try it:</b> change any q or p below.</p>" +
+      "<div class=\"scroll\"><table><thead><tr><th>Need</th><th class=\"r\">L</th><th>q</th><th class=\"r\">1 &minus; c</th><th>p, Q1</th><th class=\"r\">Q1</th><th>p, Q2</th><th class=\"r\">Q2</th></tr></thead><tbody>" + rows + total + "</tbody></table></div>" +
+      "<p>The advice favours <b>" + best + "</b> (" + f1(Math.max(a1.total, a2.total)) + " against " + f1(Math.min(a1.total, a2.total)) + "). Gemma sees both numbers, with risk (for example, the mail found may be old or replaced) and cost (searches and tokens left) shown beside them, not subtracted. Then it picks. It may pick the lower one: the number is advice.</p>" +
+      "<p><button class=\"btn ghost\" id=\"reset\">Reset to the example values</button></p>";
+  }
+
+  function renderSearch() {
+    var c = CASES[state.caseId];
+    var cov = zeroCoverage();
+    var mine = advice(c.run, cov).total;
+    var theirs = advice(other(c.run), cov).total;
+    var how = mine >= theirs ? ", the search the advice favours." : ", against the advice. That is allowed: Gemma decides.";
+    var mails = c.kept.map(function (m) {
+      return "<div class=\"mailq\"><span class=\"mono\">" + m.id + "</span>\"" + m.text + "\"</div>";
+    }).join("");
+    return "<h3>Step 5. Search, then keep what helps <span class=\"chip code\">Code</span> <span class=\"chip gemma\">Gemma</span></h3>" +
+      "<p>Gemma picks <b>" + c.run + "</b>" + how + " Code checks the request fits the budget and runs the shared search: word match plus meaning match, only over mail sent before the cutoff. This is search 1 of 4.</p>" +
+      "<p>Suppose these come back among the results, and Gemma keeps them:</p>" + mails +
+      "<p>" + c.keptNote + "</p>";
+  }
+
+  function renderUpdate() {
+    var c = CASES[state.caseId];
+    var before = zeroCoverage();
+    var after = coverageAfter();
+    var bars = NEEDS.map(function (n) {
+      var pct = Math.round(after[n.key] * 100);
+      return "<div class=\"covrow\"><span>" + n.name + "</span><div class=\"bar\"><span style=\"width:" + pct + "%\"></span></div><span class=\"mono\">" + f1(before[n.key]) + " &rarr; " + f1(after[n.key]) + "</span></div>";
+    }).join("");
+    var rest = other(c.run);
+    var was = advice(rest, before);
+    var now = advice(rest, after);
+    var rows = NEEDS.filter(function (n) { return was.terms[n.key] > 0 || now.terms[n.key] > 0; }).map(function (n) {
+      return "<tr><td>" + n.name + "</td><td class=\"r\">" + f2(was.terms[n.key]) + "</td><td class=\"r\">" + f2(now.terms[n.key]) + "</td></tr>";
+    }).join("");
+    var supported = Object.keys(c.support).map(function (k) { return k; }).join(" and ");
+    return "<h3>Step 6. Coverage goes up, the advice is recomputed <span class=\"chip code\">Code</span> <span class=\"chip gemma\">Gemma</span></h3>" +
+      "<p>Code raises coverage only for the needs the kept mail actually supports, here " + supported + ":</p>" +
+      "<div class=\"formula\">new c = 1 &minus; (1 &minus; old c) &times; (1 &minus; p) &nbsp;&nbsp; with p = high (0.8)</div>" +
+      bars +
+      "<p style=\"margin-top:12px\">Then the advice for the search still on the table, <b>" + rest + "</b>, is computed again:</p>" +
+      "<div class=\"scroll\"><table><thead><tr><th>Need</th><th class=\"r\">Before</th><th class=\"r\">Now</th></tr></thead><tbody>" + rows +
+      "<tr class=\"total\"><td>Advice for " + rest + "</td><td class=\"r\">" + f1(was.total) + "</td><td class=\"r\" data-advice-after=\"" + rest + "\">" + f1(now.total) + "</td></tr></tbody></table></div>" +
+      "<p>The parts for needs that are now covered shrank. This is the point of the formula: a search for something already known is worth less.</p>" +
+      "<p>" + c.decide + "</p>" +
+      "<p class=\"note\">Code never stops a run because a number is low. It stops a run only when a limit (section 6) blocks the next step.</p>";
+  }
+
+  function renderWrite() {
+    var c = CASES[state.caseId];
+    return "<h3>Step 7. Pack, write, grade <span class=\"chip code\">Code</span> <span class=\"chip gemma\">Gemma</span></h3>" +
+      "<p>The packer fits the memory slice plus the kept mail into 2,000 evidence tokens. The writer, Gemma, writes the evidence brief from exactly that input. Same packer and writer as plain RAG.</p>" +
+      "<p>Then code checks the first thing that is graded: " + c.check + "</p>" +
+      "<p class=\"note\">What this run used: 1 of 4 searches and 4 of 6 model calls (read and plan, keep, stop, write). The call count is illustrative: the ADRs do not fix how many calls one controller turn takes.</p>";
+  }
+
+  var RENDER = [renderSlice, renderRate, renderPropose, renderAdvice, renderSearch, renderUpdate, renderWrite];
+
+  // ---------- Example wiring ----------
+  var stepsEl = document.getElementById("steps");
+  var stageEl = document.getElementById("stage");
+  var meterEl = document.getElementById("meter");
+  var prevEl = document.getElementById("prev");
+  var nextEl = document.getElementById("next");
+
+  STEPS.forEach(function (s, i) {
+    var b = document.createElement("button");
+    b.setAttribute("role", "tab");
+    b.innerHTML = "<b>" + (i + 1) + "</b><span>" + s.label + "</span>";
+    b.addEventListener("click", function () { state.step = i; render(); });
+    stepsEl.appendChild(b);
+  });
+
+  function dots(used, max) {
+    var h = "<span class=\"dots\">";
+    for (var i = 0; i < max; i++) { h += "<i" + (i < used ? " class=\"used\"" : "") + "></i>"; }
+    return h + "</span>";
+  }
+
+  function render() {
+    var s = STEPS[state.step];
+    Array.prototype.forEach.call(stepsEl.children, function (b, i) {
+      b.classList.toggle("on", i === state.step);
+      b.classList.toggle("done", i < state.step);
+      b.setAttribute("aria-selected", i === state.step ? "true" : "false");
+    });
+    stageEl.innerHTML = RENDER[state.step]();
+    meterEl.innerHTML = "<span>Searches " + s.searches + " of 4" + dots(s.searches, 4) + "</span><span>Model calls " + s.calls + " of 6" + dots(s.calls, 6) + "</span>";
+    prevEl.disabled = state.step === 0;
+    nextEl.disabled = state.step === STEPS.length - 1;
+    markHere(s.node);
+    var reset = document.getElementById("reset");
+    if (reset) { reset.addEventListener("click", function () { resetEdits(); render(); }); }
+  }
+
+  stageEl.addEventListener("change", function (e) {
+    var t = e.target;
+    if (!t.classList || !t.classList.contains("lvl")) { return; }
+    var need = t.getAttribute("data-need");
+    if (t.getAttribute("data-kind") === "q") {
+      state.q[need] = t.value;
+    } else {
+      state.p[t.getAttribute("data-search")][need] = t.value;
+    }
+    render();
+  });
+
+  prevEl.addEventListener("click", function () { if (state.step > 0) { state.step--; render(); } });
+  nextEl.addEventListener("click", function () { if (state.step < STEPS.length - 1) { state.step++; render(); } });
+
+  var goalButtons = document.querySelectorAll(".goal");
+  Array.prototype.forEach.call(goalButtons, function (g) {
+    g.addEventListener("click", function () {
+      state.caseId = g.getAttribute("data-case");
+      Array.prototype.forEach.call(goalButtons, function (o) {
+        o.setAttribute("aria-pressed", o === g ? "true" : "false");
+      });
+      resetEdits();
+      render();
+    });
+  });
+
+  // ---------- Arms ----------
+  var ARMS = {
+    A: "<b>Arm A: plain RAG</b>One search with the email's own words, then pack and write. Reads mail only, no memory. It is the reference every other arm is compared with.",
+    B: "<b>Arm B: adds the memory slice</b>A plus the claims code picked in step 1. No anticipation. <b>B vs A</b> answers: does memory help?",
+    C: "<b>Arm C: adds a plan</b>Gemma lists what might be missing and plans its searches up front. The plan is frozen before the first search. <b>C vs B</b> answers: does planning help?",
+    D: "<b>Arm D: adds adapting</b>Like C, but Gemma replans after each result and may stop early. No numbers shown. <b>D vs C</b> answers: does adapting help?",
+    E: "<b>Arm E: adds the advice numbers</b>Like D, plus the formula of step 4, with need ratings from Gemma. This is the full utility controller. <b>E vs D</b> answers: do the numbers help?",
+    F: "<b>Arm F: a different first estimate</b>Like E, but the need ratings come from one call to D3 before any search, within the same budget. <b>F vs E</b> answers: does a different estimator help?",
+    G: "<b>Arm G: random ratings</b>Like E, but the need ratings are seeded random numbers, shown and used the same way. <b>G vs E</b> answers: are the numbers informative, or would any number do?"
+  };
+  var armRows = document.querySelectorAll("#arms-table tbody tr");
+  var armInfo = document.getElementById("arm-info");
+  Array.prototype.forEach.call(armRows, function (r) {
+    r.addEventListener("click", function () {
+      Array.prototype.forEach.call(armRows, function (o) { o.classList.toggle("on", o === r); });
+      armInfo.innerHTML = ARMS[r.getAttribute("data-arm")];
+    });
+  });
+
+  // ---------- Start, and keep the place across a reload ----------
+  // Only the artifact viewer provides window.claude.hot. Opened from disk,
+  // the page simply starts at step 1 of case A1.
+  function levels(saved, base) {
+    var out = Object.assign({}, base);
+    if (saved) {
+      NEEDS.forEach(function (n) {
+        if (LEVELS.indexOf(saved[n.key]) >= 0) { out[n.key] = saved[n.key]; }
+      });
+    }
+    return out;
+  }
+
+  function start(saved) {
+    saved = saved || {};
+    if (CASES[saved.caseId]) { state.caseId = saved.caseId; }
+    resetEdits();
+    var step = saved.step | 0;
+    state.step = Math.min(Math.max(step, 0), STEPS.length - 1);
+    state.q = levels(saved.q, state.q);
+    if (saved.p) {
+      state.p = { Q1: levels(saved.p.Q1, state.p.Q1), Q2: levels(saved.p.Q2, state.p.Q2) };
+    }
+    Array.prototype.forEach.call(goalButtons, function (o) {
+      o.setAttribute("aria-pressed", o.getAttribute("data-case") === state.caseId ? "true" : "false");
+    });
+    render();
+  }
+
+  var hot = window.claude && window.claude.hot;
+  if (hot && hot.snapshot) { hot.snapshot(function () { return state; }); }
+  if (hot && hot.ready) { hot.ready(start); } else { start(hot && hot.data); }
+})();
+</script>
+</body>
+</html>
