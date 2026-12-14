@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WarrantyLens</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 40 40" aria-hidden="true">
+        <circle cx="17" cy="17" r="11" fill="none" stroke="currentColor" stroke-width="3.5"/>
+        <path d="M25 25 L35 35" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+        <path d="M12 17.5 l3.5 3.5 l7-7" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div>
+        <div class="brand-name">WarrantyLens</div>
+        <div class="brand-sub">Supplier warranty recovery agent</div>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="run" role="tab">Run a claim</button>
+      <button class="tab" data-tab="approvals" role="tab">Approvals <span class="badge" id="pending-count" hidden>0</span></button>
+      <button class="tab" data-tab="evals" role="tab">Golden set</button>
+      <button class="tab" data-tab="runs" role="tab">Run history</button>
+      <button class="tab" data-tab="harness" role="tab">How it works</button>
+      <button class="tab" data-tab="compare" role="tab">Ours vs libraries</button>
+      <span class="tab-ink" aria-hidden="true"></span>
+    </nav>
+    <div class="gateway" id="gateway" title="Model gateway (SubAPI)">
+      <span class="dot"></span><span class="gw-text">Checking gateway</span>
+    </div>
+  </header>
+
+  <main>
+    <!-- ============================== RUN ============================== -->
+    <section class="view active" id="view-run">
+      <aside class="panel side">
+        <div class="side-head">
+          <h2>Claims</h2>
+          <input id="claim-search" type="search" placeholder="Search ID, part or note" autocomplete="off">
+        </div>
+        <ul class="claim-list" id="claim-list"></ul>
+
+        <details class="faults" id="faults">
+          <summary><span>Break a tool</span><small>fault injection for testing</small></summary>
+          <div id="fault-rows"></div>
+        </details>
+
+        <div class="engine-row">
+          <span class="engine-label">Retries by</span>
+          <div class="seg" id="retry-engine" role="radiogroup">
+            <button class="seg-btn active" data-engine="ours" role="radio">Our code</button>
+            <button class="seg-btn" data-engine="tenacity" role="radio">Tenacity</button>
+          </div>
+        </div>
+        <div class="trace-row" id="trace-row"><span class="lf-dot"></span><span id="lf-text">Langfuse: checking</span></div>
+
+        <div class="side-actions">
+          <button class="btn primary big" id="run-btn" disabled>
+            <span class="btn-label">Run agent</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>
+          </button>
+        </div>
+      </aside>
+
+      <div class="stage-area">
+        <div class="panel claim-head" id="claim-head">
+          <div class="empty-hero">
+            <div class="hero-orb"></div>
+            <h1>Pick a claim to start</h1>
+            <p>The agent looks up the claim, finds the failed part, checks for duplicates and the supplier contract,
+               then drafts a recovery claim for a person to approve. Every step shows here live.</p>
+          </div>
+        </div>
+
+        <div class="panel status-bar" id="status-bar">
+          <div class="status-left">
+            <span class="pulse-dot" id="status-dot"></span>
+            <span id="status-text">Idle</span>
+          </div>
+          <div class="status-right">
+            <span class="timer" id="timer">0.0 s</span>
+          </div>
+          <div class="shimmer" id="shimmer"></div>
+        </div>
+
+        <div class="panel pipeline-wrap galaxy" id="galaxy">
+          <div class="stars s1" aria-hidden="true"></div>
+          <div class="stars s2" aria-hidden="true"></div>
+          <div class="nebula" aria-hidden="true"></div>
+          <svg class="orbits" id="orbits" aria-hidden="true"></svg>
+          <ol class="pipeline" id="pipeline"></ol>
+        </div>
+
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-title"><h3>Live trace</h3><span class="muted" id="trace-count">0 events</span></div>
+            <ol class="timeline" id="timeline"></ol>
+          </div>
+          <div class="col">
+            <div class="panel">
+              <div class="panel-title"><h3>Budget and cost</h3><span class="muted">per run caps</span></div>
+              <div class="meters" id="meters"></div>
+              <div class="cost-note muted" id="cost-note"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-title"><h3>Guards</h3><span class="muted" id="guard-count">none fired</span></div>
+              <div class="guards" id="guards"><p class="muted small">Retries, loop checks, injection flags and budget stops show here.</p></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel result" id="result" hidden></div>
+        <div class="panel retry-box" id="retry-box" hidden></div>
+      </div>
+    </section>
+
+    <!-- ============================== COMPARE ============================== -->
+    <section class="view" id="view-compare">
+      <div class="page-head">
+        <div>
+          <h1>Our harness vs third-party libraries</h1>
+          <p class="muted">Each part of the harness, built by hand and with a well-known library, tested on the same claims.</p>
+        </div>
+      </div>
+      <div class="cmp-list" id="cmp-list"></div>
+    </section>
+
+    <!-- ============================== APPROVALS ============================== -->
+    <section class="view" id="view-approvals">
+      <div class="page-head">
+        <div>
+          <h1>Approvals</h1>
+          <p class="muted">The agent only drafts. Nothing reaches a supplier until a person approves it here, with the claim ID typed back.</p>
+        </div>
+        <div class="chips" id="draft-filter">
+          <button class="chip active" data-f="PENDING_HUMAN_APPROVAL">Pending <span class="chip-n" data-n="PENDING_HUMAN_APPROVAL">0</span></button>
+          <button class="chip" data-f="APPROVED">Approved <span class="chip-n" data-n="APPROVED">0</span></button>
+          <button class="chip" data-f="REJECTED">Rejected <span class="chip-n" data-n="REJECTED">0</span></button>
+          <button class="chip" data-f="">All <span class="chip-n" data-n="">0</span></button>
+        </div>
+      </div>
+      <div class="draft-grid" id="draft-grid"></div>
+      <div class="panel">
+        <div class="panel-title"><h3>Audit log</h3><span class="muted" id="audit-sub">every create, approve and reject</span></div>
+        <ol class="audit" id="audit"></ol>
+      </div>
+    </section>
+
+    <!-- ============================== EVALS ============================== -->
+    <section class="view" id="view-evals">
+      <div class="page-head">
+        <div>
+          <h1>Golden set</h1>
+          <p class="muted">Each case passes only on an exact match of decision, reason, part, supplier and amount, with a clean grounding check.</p>
+        </div>
+        <select id="eval-file" aria-label="Eval run"></select>
+      </div>
+      <div class="stat-row" id="eval-stats"></div>
+      <div class="grid-eval">
+        <div class="panel">
+          <div class="panel-title"><h3>Failure categories</h3><span class="muted">Monday's sort</span></div>
+          <div id="eval-cats" class="cats"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-title"><h3>Latency per case</h3><span class="muted">seconds</span></div>
+          <div id="eval-bars" class="bars"></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-title"><h3>Cases</h3><span class="muted" id="eval-count"></span></div>
+        <div class="table-wrap"><table class="table" id="eval-table"></table></div>
+      </div>
+    </section>
+
+    <!-- ============================== RUNS ============================== -->
+    <section class="view" id="view-runs">
+      <div class="page-head">
+        <div>
+          <h1>Run history</h1>
+          <p class="muted">Every run is stored with its trace. Replay one to watch it again without calling the model.</p>
+        </div>
+      </div>
+      <div class="panel"><div class="table-wrap"><table class="table" id="runs-table"></table></div></div>
+    </section>
+
+    <!-- ============================== HARNESS ============================== -->
+    <section class="view" id="view-harness">
+      <div class="page-head">
+        <div>
+          <h1>How it works</h1>
+          <p class="muted">The model only decides the next step. Everything around it is the harness, and it runs in code.</p>
+        </div>
+      </div>
+      <div class="panel harness" id="harness"></div>
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-title"><h3>Limits in force</h3><span class="muted">from .env</span></div>
+          <dl class="limits" id="limits"></dl>
+        </div>
+        <div class="panel">
+          <div class="panel-title"><h3>What each guard does</h3></div>
+          <ul class="guard-help">
+            <li><b>Input check</b> Tool arguments must match a schema (W-1234, V-123, AB-123) before the tool runs.</li>
+            <li><b>Timeout and retry</b> Each attempt has a time limit; failures retry with exponential backoff and jitter.</li>
+            <li><b>Output check</b> An empty or malformed result counts as a failure, not as data.</li>
+            <li><b>Readable errors</b> The model gets a short error with what to do next, never a stack trace.</li>
+            <li><b>Loop check</b> The same tool with the same arguments: warned the 2nd time, stopped the 3rd.</li>
+            <li><b>Untrusted output</b> Text in tool results that reads like an instruction is flagged and ignored.</li>
+            <li><b>Context control</b> Older tool results are shrunk to the fields later steps need.</li>
+            <li><b>Budgets</b> Caps on model calls, tokens and cost per run; the run stops cleanly when one is hit.</li>
+            <li><b>Grounding check</b> Every value in the decision must match a tool result, or no draft is made.</li>
+            <li><b>Human approval</b> The only write action needs the claim ID typed back.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- approval modal -->
+  <div class="modal-back" id="modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <h2 id="modal-title">Approve recovery claim</h2>
+      <div id="modal-body"></div>
+      <label>Type the claim ID to confirm <input id="confirm-id" autocomplete="off"></label>
+      <label>Your name <input id="confirm-actor" autocomplete="name" placeholder="Finance manager"></label>
+      <label>Note (optional) <input id="confirm-note" autocomplete="off"></label>
+      <p class="modal-error" id="modal-error" hidden></p>
+      <div class="modal-actions">
+        <button class="btn ghost" id="modal-cancel">Cancel</button>
+        <button class="btn primary" id="modal-ok" disabled>Approve and send</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
