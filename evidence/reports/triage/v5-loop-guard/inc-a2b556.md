@@ -1,0 +1,34 @@
+# Triage report: inc-a2b556
+
+- **Alert:** `brain_events_stuck` (high) on `brain` in `bos-dev` at 2026-12-17T21:30:00Z
+- **Summary:** brain_events_pending > 500 and processed/min == 0 for 15 minutes
+- **Agent:** v5-loop-guard / qwen2.5:1.5b (replayed from cassette) | status `ok` | 3 tool calls, 4 LLM calls, 0.0s
+
+## Hypotheses (best first)
+
+### 1. `model_cold_start` (confidence 0.90)
+
+The model was unloaded after idling; the first requests pay a load penalty and exceed the latency alert.
+
+Evidence:
+- `alert`: ALERT brain_events_stuck: brain_events_pending > 500 and processed/min == 0 for 15 minutes
+
+- **Would confirm:** The model was unloaded after idling; the first requests pay a load penalty and exceed the latency alert.
+- **Rules out:** 
+
+## Proposed fix (NOT executed: needs human approval)
+
+`warm_model` {'model': 'bos-base-qwen'}
+
+Rationale: Warming the model in memory can reduce the load penalty and prevent the latency alert.
+
+## Gate
+
+- proposal `(gate accepted; dry run ok)`: status **pending**
+- dry run: would load bos-base-qwen (loaded=False)
+- next: `python3 -m bosops approve (gate accepted; dry run ok) --as <your-name>` then `python3 -m bosops execute (gate accepted; dry run ok)`
+
+## Answer key (evaluation only)
+
+Truth: `migration_lock_stuck_consumer`. Top-1 WRONG.
+

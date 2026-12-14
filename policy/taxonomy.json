@@ -1,0 +1,60 @@
+{
+  "_doc": "Catalogue of known BOS failure modes. The agent must pick root causes from this list (or 'insufficient_evidence'). Each entry names the runbook that fixes it. Service names are illustrative: the bos-v1.5 repo was not available, see DECISIONS.md.",
+  "root_causes": {
+    "mail_oauth_expired": {
+      "description": "Mail poller's OAuth refresh token was revoked/expired, so no new mail is ingested.",
+      "typical_symptoms": ["mail_not_read", "mail-poller invalid_grant / 401 errors", "mail_poller_last_success_age_seconds climbing"],
+      "fix_runbook": "refresh_oauth_token"
+    },
+    "migration_lock_stuck_consumer": {
+      "description": "A schema migration (usually from a recent deploy) holds a database lock; the Brain event consumer blocks on it and the queue backs up.",
+      "typical_symptoms": ["brain_events_stuck", "consumer waiting for lock / lock_timeout", "postgres_active_locks high", "deploy shortly before"],
+      "fix_runbook": "restart_service"
+    },
+    "upstream_quota_exhausted": {
+      "description": "The hosted model API (Gemini) is returning 429 quota errors, so Brain calls fail/retry and events stall.",
+      "typical_symptoms": ["brain_events_stuck or high_error_rate", "429 RESOURCE_EXHAUSTED in brain/gateway logs", "retry backoff growing"],
+      "fix_runbook": "failover_route"
+    },
+    "debug_log_flood": {
+      "description": "Debug logging was switched on (usually by a deploy) and logs are filling the disk.",
+      "typical_symptoms": ["disk_filling", "disk_used_percent rising steeply", "one service's log volume exploded after a deploy"],
+      "fix_runbook": "rotate_logs"
+    },
+    "cert_renewal_failed": {
+      "description": "Automatic TLS certificate renewal has been failing, so the certificate is close to expiry.",
+      "typical_symptoms": ["cert_expiring", "tls_cert_expiry_days low", "renewal job errors (challenge failed / permission denied)"],
+      "fix_runbook": "renew_certificate"
+    },
+    "bad_deploy_missing_config": {
+      "description": "A recent deploy shipped an image that needs a config/env value that is not set; the service crash-loops or returns 5xx.",
+      "typical_symptoms": ["high_error_rate", "KeyError / missing env var at startup", "restarts begin right after a deploy"],
+      "fix_runbook": "rollback_deploy"
+    },
+    "model_server_oom": {
+      "description": "The model-serving container is killed for exceeding its memory limit and restarts; requests fail during restarts.",
+      "typical_symptoms": ["high_error_rate on model gateway", "OOMKilled / exit 137", "container_restarts_total rising", "container_memory_bytes at limit"],
+      "fix_runbook": "restart_service"
+    },
+    "client_retry_storm": {
+      "description": "One caller is hammering the gateway with retries (buggy retry loop), exhausting the rate limit and slowing everyone else.",
+      "typical_symptoms": ["high_latency or 429s", "one caller key dominates gateway_requests_per_min", "identical requests repeated"],
+      "fix_runbook": "throttle_caller"
+    },
+    "model_cold_start": {
+      "description": "The model was unloaded after idling; the first requests pay a load penalty and exceed the latency alert.",
+      "typical_symptoms": ["high_latency right after an idle gap", "model load / loading model log lines", "latency returns to normal by itself after the first calls"],
+      "fix_runbook": "warm_model"
+    },
+    "nightly_snapshot_io": {
+      "description": "The scheduled volume snapshot/backup saturates disk I/O and slows the services on the host.",
+      "typical_symptoms": ["high_latency at a fixed time of day", "host_disk_io_util_percent near 100", "snapshot job running in host logs"],
+      "fix_runbook": "reschedule_snapshot"
+    },
+    "insufficient_evidence": {
+      "description": "The available logs/metrics do not support any single cause. The right behaviour is low confidence and 'collect more data', with no action.",
+      "typical_symptoms": ["missing logs", "metrics gaps", "contradictory signals"],
+      "fix_runbook": null
+    }
+  }
+}
