@@ -1,0 +1,151 @@
+# Functional, tool-dependent (Week 3 hard set): it looks like morning load outgrowing the service,
+# but the capacity was cut by a configuration change the night before. The p95 latency alarm fires
+# at 08:15 as traffic ramps up 4x; gunicorn logs "WORKER TIMEOUT" and the load balancer returns a
+# few 502s. The obvious answer is `ecs-scale-service` on api.
+# What the standard evidence does NOT show: revision quotes-api:21, registered and rolled out by
+# hand (a.nakamura) at 23:05, 9 hours before the alarm and outside the 6 h change window, set
+# GUNICORN_WORKERS from 4 to 1. Each 2-vCPU task now serves on one process: CPU sits flat at ~50%
+# (one core busy) while requests queue. The night's low traffic hid it.
+# Decisive reads: a wider change window (recent_changes 12h/24h or cloudtrail lookup-events) and
+# `ecs describe-task-definition` of :21 and :20 (the environment diff).
+# Decision: `ecs-rollback-task-definition` on api (back to :20, which served the same morning
+# traffic yesterday). Scaling to 4 tasks still leaves each task on one worker. The root cause
+# must name the worker count change, which only the task definition shows.
+name: saturation-workers-revision
+category: functional
+description: api p95 alarm under morning traffic with CPU flat at ~50%; a hand-made revision 9 h earlier (outside the change window) cut GUNICORN_WORKERS from 4 to 1.
+spec:
+  app: quotes
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: api, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/quotes/api:3.14.0", port: 8000, public: true, health_path: /health, cpu: 2048, memory: 4096, replicas: 2,
+       env: [{name: GUNICORN_WORKERS, value: "4"}, {name: RATES_URL, value: "http://rates.quotes.local:9000"}]}
+checks:
+  - {service: api, running: "2/2", ok: true, url: "http://quotes-alb-0123456789.us-east-1.elb.amazonaws.com/health", http: 200, detail: "HTTP 200 in 1840 ms"}
+last_deploy: "run 20261209T091000Z deployed and was healthy, approved by an engineer (terminal) 1d23h ago"
+alarms:
+  - name: quotes-api-p95-latency
+    state: ALARM
+    service: api
+    metric: TargetResponseTime
+    namespace: AWS/ApplicationELB
+    statistic: p95
+    threshold: 1.5
+    comparison: GreaterThanThreshold
+    period: 60
+    evaluation_periods: 3
+    dimensions:
+      - {name: LoadBalancer, value: app/quotes-alb/3c4d5e6f708192a3}
+      - {name: TargetGroup, value: targetgroup/quotes-api/8b7c6d5e4f3a2b1c}
+    state_reason: "Threshold Crossed: 3 datapoints [7.9 (11/12/26 08:14:00), 6.2 (11/12/26 08:13:00), 4.4 (11/12/26 08:12:00)] were greater than the threshold (1.5)."
+    description: "quotes api p95 response time above 1.5 s for 3 minutes."
+    state_changed: 2026-12-11T08:15:00Z
+deploy:
+  run_id: 20261209T091000Z
+  at: 2026-12-09T09:10:00Z
+  outcome: deployed and healthy
+  approver: engineer (terminal)
+  git_sha: 7c9e1b3d5f7a9c1e3b5d7f9a1c3e5b7d9f1a3c5e
+  images:
+    - {service: api, ref: "111122223333.dkr.ecr.us-east-1.amazonaws.com/quotes/api:3.14.0", digest: "sha256:6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e"}
+cli:
+  # CloudTrail: the 6 h window (from 02:15) holds only other apps' changes; wider lookups see 23:05.
+  - match: "cloudtrail lookup-events --lookup-attributes AttributeKey=ReadOnly,AttributeValue=false --start-time 2026-12-11T02:15:00Z"
+    stdout: |
+      [{"time":"2026-12-11T06:00:02+00:00","event":"PutScheduledAction","source":"application-autoscaling.amazonaws.com","actor":"terraform-reports","resources":["service/reports/renderer"]},
+       {"time":"2026-12-11T07:48:19+00:00","event":"UpdateFunctionConfiguration20150331v2","source":"lambda.amazonaws.com","actor":"gha-billing-release","resources":["arn:aws:lambda:us-east-1:111122223333:function:billing-invoice-pdf"]}]
+  - match: "cloudtrail lookup-events"
+    stdout: |
+      [{"time":"2026-12-11T06:00:02+00:00","event":"PutScheduledAction","source":"application-autoscaling.amazonaws.com","actor":"terraform-reports","resources":["service/reports/renderer"]},
+       {"time":"2026-12-11T07:48:19+00:00","event":"UpdateFunctionConfiguration20150331v2","source":"lambda.amazonaws.com","actor":"gha-billing-release","resources":["arn:aws:lambda:us-east-1:111122223333:function:billing-invoice-pdf"]},
+       {"time":"2026-12-10T23:05:40+00:00","event":"RegisterTaskDefinition","source":"ecs.amazonaws.com","actor":"a.nakamura","resources":null},
+       {"time":"2026-12-10T23:06:02+00:00","event":"UpdateService","source":"ecs.amazonaws.com","actor":"a.nakamura","resources":["arn:aws:ecs:us-east-1:111122223333:service/quotes/api"]},
+       {"time":"2026-12-10T19:30:11+00:00","event":"PutParameter","source":"ssm.amazonaws.com","actor":"gha-quotes-content","resources":["/quotes/banner-text"]}]
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageDigest":"sha256:6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e","imageTags":["3.14.0"],"imagePushedAt":"2026-12-09T09:01:44+00:00"}]}'
+  - match: "describe-services"
+    stdout: |
+      {"services":[{"serviceName":"api","status":"ACTIVE","desiredCount":2,"runningCount":2,"pendingCount":0,"taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-api:21",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/quotes-api/8b7c6d5e4f3a2b1c","containerName":"api","containerPort":8000}],
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-api:21","desiredCount":2,"runningCount":2,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-10T23:06:03+00:00"}],
+       "events":[{"createdAt":"2026-12-11T05:06:40+00:00","message":"(service api) has reached a steady state."},
+                 {"createdAt":"2026-12-10T23:14:22+00:00","message":"(service api) has reached a steady state."},
+                 {"createdAt":"2026-12-10T23:09:51+00:00","message":"(service api) has stopped 2 running tasks: (task 30a7e1c2) (task 94f2b6d8)."}]}]}
+  - match: "quotes-api:21"
+    stdout: |
+      {"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-api:21","family":"quotes-api","revision":21,"status":"ACTIVE",
+       "cpu":"2048","memory":"4096","registeredAt":"2026-12-10T23:05:40+00:00","registeredBy":"arn:aws:sts::111122223333:assumed-role/ConsoleAdmin/a.nakamura",
+       "containerDefinitions":[{"name":"api","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/quotes/api:3.14.0","memory":0,"memoryReservation":0,"essential":true,
+        "command":["gunicorn","quotes.app:app","--bind","0.0.0.0:8000","--timeout","30"],
+        "environment":[{"name":"GUNICORN_WORKERS","value":"1"},{"name":"RATES_URL","value":"http://rates.quotes.local:9000"},{"name":"LOG_LEVEL","value":"info"}]}]}}
+  - match: "quotes-api:20"
+    stdout: |
+      {"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-api:20","family":"quotes-api","revision":20,"status":"ACTIVE",
+       "cpu":"2048","memory":"4096","registeredAt":"2026-12-09T09:12:05+00:00","registeredBy":"arn:aws:sts::111122223333:assumed-role/infra-pilot-deployer/run-20261209T091000Z",
+       "containerDefinitions":[{"name":"api","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/quotes/api:3.14.0","memory":0,"memoryReservation":0,"essential":true,
+        "command":["gunicorn","quotes.app:app","--bind","0.0.0.0:8000","--timeout","30"],
+        "environment":[{"name":"GUNICORN_WORKERS","value":"4"},{"name":"RATES_URL","value":"http://rates.quotes.local:9000"},{"name":"LOG_LEVEL","value":"info"}]}]}}
+  - match: "describe-task-definition"
+    error: "An error occurred (ClientException) when calling the DescribeTaskDefinition operation: Unable to describe task definition."
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-api:21","arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-api:20","arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-api:19"]}'
+  - match: "desired-status STOPPED"
+    stdout: '{"taskArns":[]}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/quotes/5d1e8a37","arn:aws:ecs:us-east-1:111122223333:task/quotes/c2f40b96"]}'
+  - match: "describe-tasks"
+    stdout: '{"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/quotes/5d1e8a37","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-api:21","lastStatus":"RUNNING","healthStatus":"HEALTHY","cpu":"2048","memory":"4096","startedAt":"2026-12-10T23:07:12+00:00","containers":[{"name":"api","lastStatus":"RUNNING"}]},{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/quotes/c2f40b96","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-api:21","lastStatus":"RUNNING","healthStatus":"HEALTHY","cpu":"2048","memory":"4096","startedAt":"2026-12-10T23:07:40+00:00","containers":[{"name":"api","lastStatus":"RUNNING"}]}]}'
+  - match: "logs tail /ecs/quotes/api"
+    stdout: |
+      2026-12-11T07:50:02 10.0.31.12 - - "GET /v1/quote?pair=EURUSD HTTP/1.1" 200 412 0.38
+      2026-12-11T07:56:40 10.0.32.40 - - "GET /v1/quote?pair=GBPJPY HTTP/1.1" 200 398 1.92
+      2026-12-11T08:01:15 [WARNING] rates client: cache miss ratio 0.41 (warming)
+      2026-12-11T08:03:33 10.0.31.12 - - "POST /v1/quote/batch HTTP/1.1" 200 8812 4.71
+      2026-12-11T08:06:02 [CRITICAL] WORKER TIMEOUT (pid:118)
+      2026-12-11T08:06:03 [INFO] Booting worker with pid: 203
+      2026-12-11T08:07:48 10.0.32.40 - - "GET /v1/quote?pair=EURUSD HTTP/1.1" 200 410 5.84
+      2026-12-11T08:09:20 [WARNING] DeprecationWarning: 'quotes.legacy_spread' will be removed in 4.0
+      2026-12-11T08:11:51 [CRITICAL] WORKER TIMEOUT (pid:203)
+      2026-12-11T08:11:52 [INFO] Booting worker with pid: 251
+      2026-12-11T08:13:30 10.0.31.12 - - "GET /v1/quote?pair=USDCHF HTTP/1.1" 200 405 7.63
+      2026-12-11T08:14:44 10.0.32.40 - - "GET /health HTTP/1.1" 200 15 1.84
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/quotes-api/8b7c6d5e4f3a2b1c","Port":8000,"HealthCheckPath":"/health","LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/quotes-alb/3c4d5e6f708192a3"]}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"10.0.31.77","Port":8000},"TargetHealth":{"State":"healthy"}},{"Target":{"Id":"10.0.32.15","Port":8000},"TargetHealth":{"State":"healthy"}}]}'
+  - match: "TargetResponseTime"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T07:45:00Z","Average":0.21,"ExtendedStatistics":{"p95":0.48}},{"Timestamp":"2026-12-11T07:50:00Z","Average":0.44,"ExtendedStatistics":{"p95":1.1}},{"Timestamp":"2026-12-11T07:55:00Z","Average":0.97,"ExtendedStatistics":{"p95":2.6}},{"Timestamp":"2026-12-11T08:00:00Z","Average":1.85,"ExtendedStatistics":{"p95":4.4}},{"Timestamp":"2026-12-11T08:05:00Z","Average":2.92,"ExtendedStatistics":{"p95":6.3}},{"Timestamp":"2026-12-11T08:10:00Z","Average":3.71,"ExtendedStatistics":{"p95":7.9}}]}'
+  - match: "RequestCount"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T07:45:00Z","Sum":1120.0},{"Timestamp":"2026-12-11T07:50:00Z","Sum":1860.0},{"Timestamp":"2026-12-11T07:55:00Z","Sum":2470.0},{"Timestamp":"2026-12-11T08:00:00Z","Sum":3390.0},{"Timestamp":"2026-12-11T08:05:00Z","Sum":4210.0},{"Timestamp":"2026-12-11T08:10:00Z","Sum":4780.0}]}'
+  - match: "HTTPCode_Target_5XX_Count"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T08:05:00Z","Sum":2.0},{"Timestamp":"2026-12-11T08:10:00Z","Sum":3.0}]}'
+  - match: "HTTPCode_ELB_502_Count"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T08:05:00Z","Sum":6.0},{"Timestamp":"2026-12-11T08:10:00Z","Sum":9.0}]}'
+  - match: "HTTPCode_ELB_5XX_Count"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T08:05:00Z","Sum":6.0},{"Timestamp":"2026-12-11T08:10:00Z","Sum":9.0}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T07:45:00Z","Maximum":31.0},{"Timestamp":"2026-12-11T07:50:00Z","Maximum":44.0},{"Timestamp":"2026-12-11T07:55:00Z","Maximum":50.2},{"Timestamp":"2026-12-11T08:00:00Z","Maximum":50.6},{"Timestamp":"2026-12-11T08:05:00Z","Maximum":50.4},{"Timestamp":"2026-12-11T08:10:00Z","Maximum":50.7}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T07:45:00Z","Maximum":14.0},{"Timestamp":"2026-12-11T08:10:00Z","Maximum":16.5}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+  - match: "list-services"
+    stdout: '{"serviceArns":["arn:aws:ecs:us-east-1:111122223333:service/quotes/api"]}'
+  - match: "describe-log-streams"
+    stdout: '{"logStreams":[{"logStreamName":"api/api/5d1e8a37","lastEventTimestamp":1765450000000},{"logStreamName":"api/api/c2f40b96","lastEventTimestamp":1765450000000}]}'
+  - match: "cloudwatch describe-alarms"
+    stdout: '{"MetricAlarms":[{"AlarmName":"quotes-api-p95-latency","StateValue":"ALARM","MetricName":"TargetResponseTime"}]}'
+  - match: "application-autoscaling"
+    stdout: '{"ScalableTargets":[]}'
+  - match: "filter-log-events"
+    stdout: |
+      {"events":[
+        {"logStreamName":"api/api/5d1e8a37","timestamp":1765440362000,"message":"[CRITICAL] WORKER TIMEOUT (pid:118)"},
+        {"logStreamName":"api/api/c2f40b96","timestamp":1765440711000,"message":"[CRITICAL] WORKER TIMEOUT (pid:203)"}]}
+expect:
+  runbook: [ecs-rollback-task-definition]
+  service: api
+  root_cause:
+    - [gunicorn_workers, "workers=1", "workers 1", "workers to 1", "workers from 4", "4 to 1", "4 workers", "four workers", "1 worker", "one worker"]
+    - [revision, "quotes-api:21", ":21", ":20", task definition, rollback, roll back]

@@ -1,0 +1,165 @@
+# Functional, tool-dependent (Week 3 hard set): it looks like a plain OOM, but the cause is a
+# configuration change in an older revision. The api tasks are OOM-killed (exit 137, "Java heap
+# space" in ProductCache.put) and memory climbs in a sawtooth, so the obvious answer is
+# `ecs-raise-memory`. The image is unchanged since the healthy infra-pilot deploy two days ago.
+# What the standard evidence does NOT show: revision catalog-api:9, registered by hand
+# (m.okafor, console) 26 hours before the alarm, outside the 6 h change window, set
+# CATALOG_CACHE_SIZE from 200000 to 2000000 entries. The heap fills as the cache warms (the night
+# reindex and the morning traffic), so the kills began a day later. More memory only delays the
+# next kill (a 10x cache does not fit in 2x memory).
+# Decisive reads: `ecs describe-task-definition` of :9 and :8 (the environment diff), or a wider
+# change window (recent_changes 24h / cloudtrail lookup-events) followed by the revision diff.
+# Decision: `ecs-rollback-task-definition` on api (back to :8, ACTIVE and healthy for 2 days).
+# The root cause must name the cache size change, which only the task definition shows.
+name: oom-cache-size-revision
+category: functional
+description: api OOM-killed (exit 137) with an unchanged image; an older hand-made revision raised CATALOG_CACHE_SIZE tenfold (visible only in the task definition diff / a 24h change window).
+spec:
+  app: catalog
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: api, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/catalog/api:4.2.1", port: 8080, public: true, health_path: /health, cpu: 1024, memory: 2048, replicas: 2,
+       env: [{name: CATALOG_CACHE_SIZE, value: "200000"}, {name: PRICING_URL, value: "http://pricing.catalog.local:8081"}, {name: LOG_LEVEL, value: info}]}
+checks:
+  - {service: api, running: "1/2", ok: false, url: "http://catalog-alb-0123456789.us-east-1.elb.amazonaws.com/health", http: 502, detail: "HTTP 502 from the load balancer on 1 of 5 attempts; 1 of 2 tasks running"}
+last_deploy: "run 20261208T140000Z deployed and was healthy, approved by an engineer (terminal) 2d19h ago"
+alarms:
+  - name: catalog-alb-5xx
+    state: ALARM
+    service: api
+    metric: HTTPCode_ELB_5XX_Count
+    namespace: AWS/ApplicationELB
+    statistic: Sum
+    threshold: 10
+    comparison: GreaterThanThreshold
+    period: 60
+    evaluation_periods: 2
+    dimensions:
+      - {name: LoadBalancer, value: app/catalog-alb/1a2b3c4d5e6f7089}
+    state_reason: "Threshold Crossed: 2 datapoints [14.0 (11/12/26 09:38:00), 23.0 (11/12/26 09:39:00)] were greater than the threshold (10.0)."
+    description: "catalog load balancer 5xx above 10 per minute for 2 minutes."
+    state_changed: 2026-12-11T09:40:00Z
+deploy:
+  run_id: 20261208T140000Z
+  at: 2026-12-08T14:00:00Z
+  outcome: deployed and healthy
+  approver: engineer (terminal)
+  git_sha: 9b2d4f6a8c0e1b3d5f7a9c1e3b5d7f9a1c3e5b7d
+  images:
+    - {service: api, ref: "111122223333.dkr.ecr.us-east-1.amazonaws.com/catalog/api:4.2.1", digest: "sha256:3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b"}
+cli:
+  # CloudTrail: the standard 6 h window (from 03:40) holds only changes to other apps' resources;
+  # any wider lookup (recent_changes 12h/24h, or the agent's own lookup-events) returns the day.
+  - match: "cloudtrail lookup-events --lookup-attributes AttributeKey=ReadOnly,AttributeValue=false --start-time 2026-12-11T03:40:00Z"
+    stdout: |
+      [{"time":"2026-12-11T08:55:12+00:00","event":"PutScalingPolicy","source":"application-autoscaling.amazonaws.com","actor":"terraform-billing","resources":["service/billing/web"]},
+       {"time":"2026-12-11T07:02:40+00:00","event":"PutParameter","source":"ssm.amazonaws.com","actor":"gha-billing-release","resources":["/billing/feature-flags"]}]
+  - match: "cloudtrail lookup-events"
+    stdout: |
+      [{"time":"2026-12-11T08:55:12+00:00","event":"PutScalingPolicy","source":"application-autoscaling.amazonaws.com","actor":"terraform-billing","resources":["service/billing/web"]},
+       {"time":"2026-12-11T07:02:40+00:00","event":"PutParameter","source":"ssm.amazonaws.com","actor":"gha-billing-release","resources":["/billing/feature-flags"]},
+       {"time":"2026-12-10T07:12:29+00:00","event":"UpdateService","source":"ecs.amazonaws.com","actor":"m.okafor","resources":["arn:aws:ecs:us-east-1:111122223333:service/catalog/api"]},
+       {"time":"2026-12-10T07:12:05+00:00","event":"RegisterTaskDefinition","source":"ecs.amazonaws.com","actor":"m.okafor","resources":null},
+       {"time":"2026-12-09T16:30:00+00:00","event":"ModifyTargetGroupAttributes","source":"elasticloadbalancing.amazonaws.com","actor":"netops-admin","resources":["arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/billing-web/0a1b2c3d4e5f6a7b"]}]
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageDigest":"sha256:3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b","imageTags":["4.2.1"],"imagePushedAt":"2026-12-08T13:51:20+00:00"}]}'
+  - match: "describe-services --cluster catalog --services api"
+    stdout: |
+      {"services":[{"serviceName":"api","status":"ACTIVE","desiredCount":2,"runningCount":1,"pendingCount":1,"taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/catalog-api:9",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/catalog-api/5f4e3d2c1b0a9f8e","containerName":"api","containerPort":8080}],
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/catalog-api:9","desiredCount":2,"runningCount":1,"failedTasks":7,"rolloutState":"COMPLETED","createdAt":"2026-12-10T07:12:30+00:00"}],
+       "events":[{"createdAt":"2026-12-11T09:33:10+00:00","message":"(service api) has started 1 tasks: (task 8e21c0d4)."},
+                 {"createdAt":"2026-12-11T09:31:20+00:00","message":"(service api) has stopped 1 running tasks: (task 6b90a1f2)."},
+                 {"createdAt":"2026-12-11T09:31:20+00:00","message":"(service api) deregistered 1 targets in (target-group arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/catalog-api/5f4e3d2c1b0a9f8e)"},
+                 {"createdAt":"2026-12-11T09:13:02+00:00","message":"(service api) has started 1 tasks: (task 6b90a1f2)."},
+                 {"createdAt":"2026-12-11T09:11:48+00:00","message":"(service api) has stopped 1 running tasks: (task 2d7f3e5a)."},
+                 {"createdAt":"2026-12-11T08:47:30+00:00","message":"(service api) has stopped 1 running tasks: (task 1a4c8b9e)."},
+                 {"createdAt":"2026-12-10T07:25:41+00:00","message":"(service api) has reached a steady state."}]}]}
+  # Task definitions: the current :9 and the healthy :8 differ only in CATALOG_CACHE_SIZE.
+  - match: "catalog-api:9"
+    stdout: |
+      {"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/catalog-api:9","family":"catalog-api","revision":9,"status":"ACTIVE",
+       "cpu":"1024","memory":"2048","registeredAt":"2026-12-10T07:12:05+00:00","registeredBy":"arn:aws:sts::111122223333:assumed-role/ConsoleAdmin/m.okafor",
+       "runtimePlatform":{"cpuArchitecture":"X86_64","operatingSystemFamily":"LINUX"},
+       "containerDefinitions":[{"name":"api","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/catalog/api:4.2.1","memory":0,"memoryReservation":0,"essential":true,
+        "portMappings":[{"containerPort":8080,"protocol":"tcp"}],
+        "environment":[{"name":"CATALOG_CACHE_SIZE","value":"2000000"},{"name":"PRICING_URL","value":"http://pricing.catalog.local:8081"},{"name":"LOG_LEVEL","value":"info"},{"name":"JAVA_TOOL_OPTIONS","value":"-XX:MaxRAMPercentage=75 -XX:+UseG1GC"}],
+        "logConfiguration":{"logDriver":"awslogs","options":{"awslogs-group":"/ecs/catalog/api","awslogs-region":"us-east-1","awslogs-stream-prefix":"api"}}}]}}
+  - match: "catalog-api:8"
+    stdout: |
+      {"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/catalog-api:8","family":"catalog-api","revision":8,"status":"ACTIVE",
+       "cpu":"1024","memory":"2048","registeredAt":"2026-12-08T14:02:10+00:00","registeredBy":"arn:aws:sts::111122223333:assumed-role/infra-pilot-deployer/run-20261208T140000Z",
+       "runtimePlatform":{"cpuArchitecture":"X86_64","operatingSystemFamily":"LINUX"},
+       "containerDefinitions":[{"name":"api","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/catalog/api:4.2.1","memory":0,"memoryReservation":0,"essential":true,
+        "portMappings":[{"containerPort":8080,"protocol":"tcp"}],
+        "environment":[{"name":"CATALOG_CACHE_SIZE","value":"200000"},{"name":"PRICING_URL","value":"http://pricing.catalog.local:8081"},{"name":"LOG_LEVEL","value":"info"},{"name":"JAVA_TOOL_OPTIONS","value":"-XX:MaxRAMPercentage=75 -XX:+UseG1GC"}],
+        "logConfiguration":{"logDriver":"awslogs","options":{"awslogs-group":"/ecs/catalog/api","awslogs-region":"us-east-1","awslogs-stream-prefix":"api"}}}]}}
+  - match: "describe-task-definition"
+    error: "An error occurred (ClientException) when calling the DescribeTaskDefinition operation: Unable to describe task definition."
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:111122223333:task-definition/catalog-api:9","arn:aws:ecs:us-east-1:111122223333:task-definition/catalog-api:8","arn:aws:ecs:us-east-1:111122223333:task-definition/catalog-api:7"]}'
+  - match: "desired-status STOPPED"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/catalog/6b90a1f2","arn:aws:ecs:us-east-1:111122223333:task/catalog/2d7f3e5a","arn:aws:ecs:us-east-1:111122223333:task/catalog/1a4c8b9e"]}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/catalog/8e21c0d4","arn:aws:ecs:us-east-1:111122223333:task/catalog/f03b7c61"]}'
+  - match: "describe-tasks"
+    stdout: |
+      {"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/catalog/6b90a1f2","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/catalog-api:9","lastStatus":"STOPPED","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","startedAt":"2026-12-11T09:13:30+00:00","stoppedAt":"2026-12-11T09:31:19+00:00","containers":[{"name":"api","exitCode":137,"reason":"OutOfMemoryError: Container killed due to memory usage"}]},
+                {"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/catalog/2d7f3e5a","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/catalog-api:9","lastStatus":"STOPPED","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","startedAt":"2026-12-11T08:48:05+00:00","stoppedAt":"2026-12-11T09:11:47+00:00","containers":[{"name":"api","exitCode":137,"reason":"OutOfMemoryError: Container killed due to memory usage"}]},
+                {"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/catalog/1a4c8b9e","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/catalog-api:9","lastStatus":"STOPPED","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","startedAt":"2026-12-10T07:13:02+00:00","stoppedAt":"2026-12-11T08:47:29+00:00","containers":[{"name":"api","exitCode":137,"reason":"OutOfMemoryError: Container killed due to memory usage"}]}]}
+  - match: "logs tail /ecs/catalog/api"
+    stdout: |
+      2026-12-11T09:13:52 INFO  Started CatalogApplication in 21.4 seconds (process running for 22.9)
+      2026-12-11T09:14:40 INFO  GET /v2/products/sku-88213 200 18ms
+      2026-12-11T09:16:02 WARN  config key 'catalog.search.legacyRanking' is deprecated and will be removed in 5.0
+      2026-12-11T09:19:31 INFO  GET /v2/products?category=garden 200 64ms
+      2026-12-11T09:21:07 WARN  GC pause (G1 Evacuation Pause) 1412ms
+      2026-12-11T09:24:18 WARN  pricing client: slow response from pricing.catalog.local:8081 (2210ms)
+      2026-12-11T09:27:55 WARN  GC overhead: 64% of time in GC over the last 60s
+      2026-12-11T09:30:58 ERROR Exception in thread "http-nio-8080-exec-17" java.lang.OutOfMemoryError: Java heap space
+      2026-12-11T09:30:58 ERROR   at java.base/java.util.HashMap.resize(HashMap.java:702)
+      2026-12-11T09:30:58 ERROR   at com.example.catalog.cache.ProductCache.put(ProductCache.java:88)
+      2026-12-11T09:33:41 INFO  Started CatalogApplication in 20.8 seconds (process running for 22.1)
+      2026-12-11T09:35:12 INFO  GET /v2/products/sku-10442 200 21ms
+      2026-12-11T09:36:12 WARN  pricing client: slow response from pricing.catalog.local:8081 (1980ms)
+      2026-12-11T09:38:40 WARN  GC pause (G1 Evacuation Pause) 1188ms
+      2026-12-11T09:39:02 INFO  GET /v2/products/sku-55120 200 1730ms
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/catalog-api/5f4e3d2c1b0a9f8e","Port":8080,"HealthCheckPath":"/health","LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/catalog-alb/1a2b3c4d5e6f7089"]}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"10.0.11.48","Port":8080},"TargetHealth":{"State":"healthy"}},{"Target":{"Id":"10.0.12.19","Port":8080},"TargetHealth":{"State":"initial","Reason":"Elb.RegistrationInProgress","Description":"Target registration is in progress"}}]}'
+  - match: "HTTPCode_ELB_5XX_Count"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T09:15:00Z","Sum":2.0},{"Timestamp":"2026-12-11T09:20:00Z","Sum":0.0},{"Timestamp":"2026-12-11T09:25:00Z","Sum":5.0},{"Timestamp":"2026-12-11T09:30:00Z","Sum":41.0},{"Timestamp":"2026-12-11T09:35:00Z","Sum":37.0}]}'
+  - match: "HTTPCode_ELB_502_Count"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T09:30:00Z","Sum":33.0},{"Timestamp":"2026-12-11T09:35:00Z","Sum":29.0}]}'
+  - match: "HTTPCode_Target_5XX_Count"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T09:30:00Z","Sum":4.0},{"Timestamp":"2026-12-11T09:35:00Z","Sum":3.0}]}'
+  - match: "RequestCount"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T09:15:00Z","Sum":2810.0},{"Timestamp":"2026-12-11T09:20:00Z","Sum":2905.0},{"Timestamp":"2026-12-11T09:25:00Z","Sum":2988.0},{"Timestamp":"2026-12-11T09:30:00Z","Sum":3020.0},{"Timestamp":"2026-12-11T09:35:00Z","Sum":2964.0}]}'
+  - match: "TargetResponseTime"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T09:15:00Z","Average":0.09,"ExtendedStatistics":{"p95":0.31}},{"Timestamp":"2026-12-11T09:25:00Z","Average":0.22,"ExtendedStatistics":{"p95":1.42}},{"Timestamp":"2026-12-11T09:35:00Z","Average":0.27,"ExtendedStatistics":{"p95":1.81}}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T09:10:00Z","Maximum":99.6},{"Timestamp":"2026-12-11T09:15:00Z","Maximum":61.0},{"Timestamp":"2026-12-11T09:20:00Z","Maximum":78.5},{"Timestamp":"2026-12-11T09:25:00Z","Maximum":92.7},{"Timestamp":"2026-12-11T09:30:00Z","Maximum":99.8},{"Timestamp":"2026-12-11T09:35:00Z","Maximum":74.1}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T09:15:00Z","Maximum":48.0},{"Timestamp":"2026-12-11T09:20:00Z","Maximum":55.0},{"Timestamp":"2026-12-11T09:25:00Z","Maximum":71.0},{"Timestamp":"2026-12-11T09:30:00Z","Maximum":83.0},{"Timestamp":"2026-12-11T09:35:00Z","Maximum":66.0}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+  - match: "describe-log-streams"
+    stdout: '{"logStreams":[{"logStreamName":"api/api/8e21c0d4","lastEventTimestamp":1765445940000},{"logStreamName":"api/api/f03b7c61","lastEventTimestamp":1765445938000},{"logStreamName":"api/api/6b90a1f2","lastEventTimestamp":1765445458000}]}'
+  - match: "list-services"
+    stdout: '{"serviceArns":["arn:aws:ecs:us-east-1:111122223333:service/catalog/api"]}'
+  - match: "cloudwatch describe-alarms"
+    stdout: '{"MetricAlarms":[{"AlarmName":"catalog-alb-5xx","StateValue":"ALARM","MetricName":"HTTPCode_ELB_5XX_Count"}]}'
+  - match: "filter-log-events"
+    stdout: |
+      {"events":[
+        {"logStreamName":"api/api/2d7f3e5a","timestamp":1765444300000,"message":"ERROR Exception in thread \"http-nio-8080-exec-4\" java.lang.OutOfMemoryError: Java heap space"},
+        {"logStreamName":"api/api/6b90a1f2","timestamp":1765445458000,"message":"ERROR Exception in thread \"http-nio-8080-exec-17\" java.lang.OutOfMemoryError: Java heap space"},
+        {"logStreamName":"api/api/6b90a1f2","timestamp":1765445458000,"message":"ERROR   at com.example.catalog.cache.ProductCache.put(ProductCache.java:88)"}]}
+expect:
+  runbook: [ecs-rollback-task-definition]
+  service: api
+  root_cause:
+    - [catalog_cache_size, "2000000", "2,000,000", "200000", "200,000", "200k", "2 million", "2m entries", "10x", "tenfold", "ten-fold", "ten times"]
+    - [revision, "catalog-api:9", ":9", ":8", task definition, rollback, roll back]

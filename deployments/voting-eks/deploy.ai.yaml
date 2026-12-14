@@ -1,0 +1,68 @@
+# deploy.yaml: deployment specification drafted by infra-pilot and reviewed by an engineer.
+# Edit freely, then run `infra-pilot generate` to regenerate Terraform from it.
+apiVersion: infra-pilot/v1
+app: voting-eks
+environment: dev
+target:
+    cloud: aws
+    runtime: serverless-container
+    region: us-east-1
+services:
+    - name: vote
+      build:
+        context: vote
+        dockerfile: vote/Dockerfile
+      port: 80
+      public: true
+      health_path: /
+      cpu: 512
+      memory: 1024
+      replicas: 1
+    - name: result
+      build:
+        context: result
+        dockerfile: result/Dockerfile
+      port: 80
+      public: true
+      health_path: /
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      secret_env:
+        - name: POSTGRES_PASSWORD
+          value: datastore:db.password
+    - name: worker
+      build:
+        context: worker
+        dockerfile: worker/Dockerfile
+      cpu: 256
+      memory: 512
+      replicas: 1
+      secret_env:
+        - name: POSTGRES_PASSWORD
+          value: datastore:db.password
+datastores:
+    - name: db
+      engine: postgres
+      version: "15"
+      mode: container
+      image: postgres:15-alpine
+      database: postgres
+      username: postgres
+    - name: redis
+      engine: redis
+      version: "7"
+      mode: container
+      image: redis:alpine
+notes:
+    - 'Excluded ''seed'' (seed-data/Dockerfile): it is a one-off job that generates load/seed votes against ''vote''. It is not a runtime service.'
+    - 'Excluded ''sut'' (result/tests/Dockerfile, from result/docker-compose.test.yml): it is a test runner.'
+    - 'Datastore mode: the profile has no host environment variable (such as POSTGRES_HOST, REDIS_HOST or DATABASE_URL) for vote, result or worker. Only POSTGRES_PASSWORD is configurable, so the services probably reach Postgres and Redis by the fixed compose host names ''db'' and ''redis''. A managed RDS or ElastiCache endpoint could not be injected, so both datastores run as containers named exactly ''db'' and ''redis'' with the compose images. This is suitable for development only. Data in these containers is lost when the task restarts.'
+    - Before deploy, confirm in the source that the code uses the bare host names 'db' and 'redis', and check that they resolve on ECS. Service discovery gives <service>.voting-eks.local, so a search domain or alias may be needed. To move to managed RDS PostgreSQL 16 and ElastiCache, the code must read the host from env.
+    - Postgres version 15 comes from postgres:15-alpine. The redis:alpine tag is not pinned, so version 7 is assumed. Pin a versioned tag before production.
+    - 'Postgres credentials: user ''postgres'' (from compose POSTGRES_USER). POSTGRES_PASSWORD is injected into result and worker from datastore:db.password. If the worker or result code hard-codes a password instead of reading POSTGRES_PASSWORD, the engineer must align the db container password with it. The database name ''postgres'' is assumed (the image default).'
+    - 'Two separate user-facing UIs: vote (Python) and result (Node.js), both on port 80 and both public with health_path ''/''. They need separate ALB listeners or routing rules (by port or by host/path). No health path was found in the profile, so ''/'' is used.'
+    - result also exposes port 9229 (Node.js debugger) in compose. It is left out on purpose and must not be exposed.
+    - 'Sizing: vote and result get cpu 512 / memory 1024 (Python and Node.js web apps). worker gets the default cpu 256 / memory 512; its language runtime is not shown in the profile, so raise this if it is a heavier runtime such as JVM or .NET. The db and redis containers use infra-pilot defaults.'
+    - 'No queue, bucket or other resources: Redis is the vote buffer and is modelled as a datastore. The profile has no evidence of cloud resources.'
+    - No ingress or reverse proxy in the profile. No generated secrets are needed besides the datastore password.

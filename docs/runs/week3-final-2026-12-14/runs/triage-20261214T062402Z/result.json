@@ -1,0 +1,151 @@
+{
+  "id": "triage-20261214T062402Z",
+  "app": "llm-gateway-demo",
+  "environment": "dev",
+  "started": "2026-12-14T06:24:02.144879Z",
+  "finished": "2026-12-14T06:26:30.770405Z",
+  "before": [
+    {
+      "service": "gateway",
+      "runtime": "serverless-container",
+      "running": "1/1",
+      "url": "http://<alb-host>/health/liveliness",
+      "http_status": 200,
+      "ok": true
+    },
+    {
+      "service": "model",
+      "runtime": "serverless-container",
+      "running": "1/1",
+      "ok": true
+    },
+    {
+      "service": "gateway",
+      "runtime": "route",
+      "running": "-",
+      "url": "http://<alb-host>/",
+      "http_status": 200,
+      "ok": true
+    },
+    {
+      "service": "model",
+      "runtime": "logs",
+      "running": "-",
+      "ok": true,
+      "detail": "no repeated connection failures in recent logs"
+    }
+  ],
+  "proposal": {
+    "root_cause": "Task definition llm-gateway-demo-model:10 was registered and rolled out outside infra-pilot at 06:12:29Z, 11 minutes before the alarm. It caps the model container at a 256 MiB hard memory limit, so llama.cpp is OOM-killed (exit 137) while loading /models/model.gguf and the service crash-loops with RunningTaskCount at 0. Revision :8 uses the same image and 4096 MiB task memory with no container cap, and was the last stable revision.",
+    "evidence": [
+      "Current task definition :10: \"container model: ... hard memory limit 256 MiB, reservation 0 MiB\" (task memory 4096)",
+      "Stopped :10 tasks: \"container model exit 137 OutOfMemoryError: container killed due to memory usage\" (4 tasks, 11:45 to 11:51 +05:30)",
+      "Changes: \"ecs RegisterTaskDefinition ... llm-gateway-demo-model:10\" at 06:12:29Z and UpdateService at 06:12:30Z, 11m before the alarm, outside the infra-pilot deploy at 04:44:55Z",
+      "Step 1 describe-task-definition :8: same image model:176d1619ce80, memory 4096, no container memory limit, status ACTIVE",
+      "Service events: \"deployment ecs-svc/3486084491610563120 deployment completed\" and \"has reached a steady state\" at 11:28:06 +05:30 on :8",
+      "Logs repeat \"load_model: loading model '/models/model.gguf'\" every ~1m40s with no serving or ready line"
+    ],
+    "runbook_id": "ecs-rollback-task-definition",
+    "params": [
+      {
+        "name": "service",
+        "value": "model"
+      }
+    ],
+    "expected_effect": "The model service moves off :10 to the previous ACTIVE revision (expected :8, with no 256 MiB container cap). Tasks should load the model and stay RUNNING with no more exit 137, RunningTaskCount should stay at 1 or above, the alarm should return to OK and the gateway-to-model checks should pass.",
+    "confidence": "medium",
+    "reasoning": "The OOM kills started with a revision registered by hand outside the deploy pipeline, and an earlier revision (:8, ACTIVE, same image) was healthy. That matches the rule for a rollback. Raising memory is the wrong fix and is out of policy: task memory is already 4096, the runbook maximum, and the cause is the newly added 256 MiB container cap, not too little task memory. A restart or llm-restart-model would keep the same broken revision. Scaling doesn't apply because desired count is already 1. Switching to hosted isn't needed because a smaller runbook fixes the cause. Confidence is medium, not high, because the evidence doesn't show whether :9 is still ACTIVE; the approver should check that it isn't before approving. Engineer follow-up: find out who registered :9 and :10 by hand (the IAM user name is redacted), stop manual task definition changes, and make sure deploy.yaml and Terraform set no 256 MiB container limit. The next infra-pilot deploy re-applies the Terraform-defined revision.",
+    "known_facts": [
+      "Alarm llm-gateway-demo-model-no-running-tasks: RunningTaskCount 0.0 at 06:18, 06:20 and 06:22",
+      "Deployment PRIMARY :10 has rollout IN_PROGRESS; deployment ACTIVE :8 has 0/0 running and rollout COMPLETED",
+      "The running image tag 176d1619ce80 is the one the last infra-pilot deploy shipped (pushed 04:40:37Z)",
+      "MemoryUtilization Maximum was about 31% of task memory, then 0.741",
+      "Revision :9 was registered at 05:38:34Z and the service was moved back to :8 at 05:53:19Z",
+      "deploy.yaml sets model memory 4096 and replicas 1"
+    ],
+    "hypotheses": [
+      "Revision :9 may still be ACTIVE. If so, the rollback runbook (which picks the newest ACTIVE revision older than :10) would land on :9, which was itself rolled back earlier. Confirm with ecs describe-task-definition llm-gateway-demo-model:9 before approving; if it is ACTIVE and bad, deregister it or redeploy from deploy.yaml instead",
+      "The model check shows 1/1 OK only because it caught a task during startup (confirmed if the next checks after the rollback stay stable)"
+    ],
+    "evidence_refs": [
+      "Alarm that started this triage",
+      "Changes in the window before the alarm",
+      "model / Current task definition",
+      "model / Recently stopped tasks",
+      "model / Service events (newest first)",
+      "model / Container logs (last 50 lines, 30 min)",
+      "Investigation"
+    ]
+  },
+  "policy": "executable",
+  "runbook": "ecs-rollback-task-definition",
+  "params": "service=model",
+  "healed": false,
+  "outcome": "not approved: approval declined",
+  "action": "runbook",
+  "alerts": [
+    {
+      "name": "llm-gateway-demo-model-no-running-tasks",
+      "state": "ALARM",
+      "service": "model",
+      "metric": "RunningTaskCount",
+      "namespace": "ECS/ContainerInsights",
+      "statistic": "Maximum",
+      "dimensions": [
+        {
+          "name": "ServiceName",
+          "value": "model"
+        },
+        {
+          "name": "ClusterName",
+          "value": "llm-gateway-demo"
+        }
+      ],
+      "threshold": 1,
+      "comparison": "LessThanThreshold",
+      "period": 60,
+      "evaluation_periods": 5,
+      "state_reason": "Threshold Crossed: 3 out of the last 5 datapoints [0.0 (14/12/26 06:22:00), 0.0 (14/12/26 06:20:00), 0.0 (14/12/26 06:18:00)] were less than the threshold (1.0) (minimum 3 datapoints for OK -> ALARM transition).",
+      "description": "infra-pilot llm-gateway-demo: model runs fewer than 1 task(s). Triage: infra-pilot watch llm-gateway-demo (or infra-pilot triage llm-gateway-demo).",
+      "state_changed": "2026-12-14T11:53:00.942+05:30"
+    }
+  ],
+  "llm_call": {
+    "provider": "claude-code",
+    "model": "claude-opus-5-5",
+    "input_tokens": 16964,
+    "output_tokens": 2287,
+    "cost_usd": 0.1437232,
+    "duration_ns": 21925466667
+  },
+  "investigation": {
+    "findings": "ROOT CAUSE: Task definition llm-gateway-demo-model:10 was registered and rolled out by hand at 06:12:29Z, 11 minutes before the alarm. It adds a container-level hard memory limit of 256 MiB to the model container. llama.cpp hits that limit while loading /models/model.gguf, and ECS kills the container (exit 137 OutOfMemoryError). The task restarts every ~1.7 minutes, so RunningTaskCount stays at 0 most of the time and the alarm fired. This is a model out-of-memory fault caused by a config change. It is not load, and it is not a bad image.\n\nEVIDENCE:\n- Current task definition :10: task cpu 2048 / memory 4096 MiB, but container \"model\" has \"hard memory limit 256 MiB, reservation 0 MiB\". The image is unchanged: model:176d1619ce80.\n- Task definition :8 (step 1) uses the same image and the same 4096 MiB task memory, with no container-level memory limit. That was the last stable revision (\"deployment completed\", \"reached a steady state\" at 05:58Z).\n- Stopped tasks from :10 at 06:15:24Z, 06:17:35Z, 06:19:45Z and 06:21:32Z all show \"container model exit 137 OutOfMemoryError: container killed due to memory usage\".\n- Service events show new tasks starting at 06:13, 06:15, 06:17, 06:19, 06:21 and 06:22 (crash loop). The :10 deployment is still IN_PROGRESS with 0 failed tasks reported. The deployment circuit breaker has not stopped it.\n- Logs repeat \"llama_server: initializing ... load_model: loading model '/models/model.gguf'\" every ~1m40s and never reach a serving or ready state.\n- MemoryUtilization stays near 31% of the 4096 MiB task, which matches a ~256 MiB container cap being hit while the task as a whole looks lightly used. CPU spiked to 100% on the oldest datapoint (the earlier model running), then dropped to about 0.3% to 1.9%.\n- Change timeline: :9 was registered at 05:38Z and rolled back to :8 at 05:53Z. :10 was registered and deployed at 06:12:29\u201330Z by the same IAM user. None of these went through infra-pilot. The last infra-pilot deploy (04:44Z) was healthy. deploy.yaml expects model memory 4096.\n\nRULED OUT: Image or pull problems (same image and digest as :8, no CannotPullContainerError). Desired count 0 (desired is 1). Scale-in (the only scheduler-initiated stop is the old :8 task being replaced). Slow model or load. Gateway config error.\n\nNOTE: check_health reports model 1/1 OK only because it caught a task during startup. The task crashes again within about 2 minutes. Gateway health passes, but model requests will fail while the model keeps restarting.\n\nCOULD NOT CHECK: What changed in :9 (not described). Who made the manual changes (the IAM user name is redacted). Gateway logs for upstream errors. Likely fix: roll back to llm-gateway-demo-model:8, or remove the 256 MiB container memory limit and redeploy from deploy.yaml.",
+    "steps": [
+      {
+        "n": 1,
+        "thought": "Revision :10 limits the model container to 256 MiB, and its tasks are being OOM-killed with exit 137. Compare it with revision :8, which ran without crashing.",
+        "action": "aws_read",
+        "args": {
+          "command": "ecs describe-task-definition --task-definition llm-gateway-demo-model:8"
+        },
+        "result": "{\n    \"taskDefinition\": {\n        \"taskDefinitionArn\": \"arn:aws:ecs:us-east-1:<account-id>:task-definition/llm-gateway-demo-model:8\",\n        \"containerDefinitions\": [\n            {\n                \"name\": \"model\",\n                \"image\": \"<account-id>.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:176d1619ce80\",\n                \"cpu\": 0,\n                \"portMappings\": [\n                    {\n                        \"containerPort\": 8080,\n                        \"hostPort\": 8080,\n                        \"protocol\": \"tcp\",\n                        \"name\": \"main\"\n                    }\n                ],\n                \"essential\": true,\n                \"environment\": [],\n                \"mountPoints\": [],\n                \"volumesFrom\": [],\n                \"secrets\": [\n                    {\n                        \"name\": \"LLAMA_API_KEY\",\n                        \"valueFrom\": \"arn:aws:secretsmanager:[REDACTED]\n                    }\n                ],\n                \"privileged\": false,\n                \"readonlyRootFilesystem\": true,\n                \"logConfiguration\": {\n                    \"logDriver\": \"awslogs\",\n                    \"options\": {\n                        \"awslogs-group\": \"/ecs/llm-gateway-demo/model\",\n                        \"awslogs-region\": \"us-east-1\",\n                        \"awslogs-stream-prefix\": \"model\"\n                    }\n                },\n                \"systemControls\": []\n            }\n        ],\n        \"family\": \"llm-gateway-demo-model\",\n        \"taskRoleArn\": \"arn:aws:iam::<account-id>:role/llm-gateway-demo-model-task\",\n        \"executionRoleArn\": \"arn:aws:iam::<account-id>:role/llm-gateway-demo-model-exec\",\n        \"networkMode\": \"awsvpc\",\n        \"revision\": 8,\n        \"volumes\": [],\n        \"status\": \"ACTIVE\",\n        \"requiresAttributes\": [\n            {\n                \"name\": \"com.amazonaws.ecs.capability.logging-driver.awslogs\"\n            },\n            {\n                \"name\": \"ecs.capability.execution-role-awslogs\"\n            },\n            {\n                \"name\": \"com.amazonaws.ecs.capability.ecr-auth\"\n            },\n            {\n                \"name\": \"com.amazonaws.ecs.capability.docker-remote-api.1.19\"\n            },\n            {\n                \"name\": \"ecs.capability.secrets.asm.environment-variables\"\n            },\n            {\n                \"name\": \"com.amazonaws.ecs.capability.docker-remote-api.1.17\"\n            },\n            {\n                \"name\": \"com.amazonaws.ecs.capability.task-iam-role\"\n            },\n            {\n                \"name\": \"ecs.capability.execution-role-ecr-pull\"\n            },\n            {\n                \"name\": \"com.amazonaws.ecs.capability.docker-remote-api.1.18\"\n            },\n            {\n                \"name\": \"ecs.capability.task-eni\"\n            }\n        ],\n        \"placementConstraints\": [],\n        \"compatibilities\": [\n            \"EC2\",\n            \"FARGATE\",\n            \"MANAGED_INSTANCES\"\n        ],\n        \"runtimePlatform\": {\n            \"cpuArchitecture\": \"ARM64\",\n            \"operatingSystemFamily\": \"LINUX\"\n        },\n        \"requiresCompatibilities\": [\n            \"FARGATE\"\n        ],\n        \"cpu\": \"2048\",\n        \"memory\": \"4096\",\n        \"registeredAt\": \"2026-12-14T10:15:23.172000+05:30\",\n        \"registeredBy\": \"arn:aws:iam::<account-id>:user/<redacted-email>\"\n    },\n    \"tags\": []\n}\n",
+        "duration_ns": 1177139917
+      },
+      {
+        "n": 2,
+        "thought": "Revision :10 differs from :8 by a 256 MiB container hard memory limit, and every :10 task exits with 137 OutOfMemoryError while loading the model. That is enough evidence to finish.",
+        "action": "finish",
+        "duration_ns": 0
+      }
+    ],
+    "stopped_by": "finish",
+    "model_calls": 2,
+    "input_tokens": 23929,
+    "output_tokens": 1757,
+    "tool_errors": 0
+  },
+  "guardrails": {
+    "executions_last_hour": 2,
+    "last_execution": "triage-20261214T054431Z"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "cloud": "aws",
+  "runtime": "serverless-container",
+  "reason": "The app is one stateless Express HTTP service on port 8080 that needs MongoDB. This installation has no managed MongoDB-compatible module (no DocumentDB), so MongoDB has to run as a container that is reached over raw TCP. ECS Fargate can run both the web service and an arm64 mongo:7 service, reached at mongo.\u003capp\u003e.local, behind the single ALB, and it can be health-checked. That makes it the simplest single-runtime option that fits. At about $78/month it costs much less than EKS (about $150 because of the $73 cluster fee). An EC2 VM would be a bit cheaper (about $68), but it means managing the host yourself. The repository contained no embedded instructions; it was treated as data only.",
+  "estimates": [
+    {
+      "option": "ECS Fargate (web + MongoDB container) + ALB",
+      "monthly_usd": 78,
+      "assumptions": "Approximate public list prices for us-east-1, may be outdated; verify with Infracost. Web: 0.25 vCPU / 0.5 GB ARM64 Fargate always on, about $9. MongoDB: 0.5 vCPU / 1 GB Fargate, about $18. ALB about $16 plus small LCU usage, about $18 total. One NAT gateway about $33 plus minimal data. Secrets Manager (about 60 secret env vars; could be stored as one JSON secret) and ECR storage add about $1. By default MongoDB data on Fargate ephemeral storage is lost when the task restarts, which is acceptable only for dev."
+    },
+    {
+      "option": "EKS (web Deployment + MongoDB StatefulSet with EBS) + ALB",
+      "monthly_usd": 150,
+      "assumptions": "Approximate list prices. EKS control plane $0.10/hr, about $73. Two t4g.small nodes, about $25. 10 GB gp3 EBS, about $1. ALB about $18. NAT about $33. Gives durable MongoDB storage but adds cluster cost and operational overhead."
+    },
+    {
+      "option": "Single EC2 VM (t4g.small, docker compose web + MongoDB) + ALB",
+      "monthly_usd": 68,
+      "assumptions": "Approximate list prices. t4g.small about $12. 20 GB gp3 EBS about $2. ALB about $18. NAT about $33 if kept in a private subnet. Durable disk and the lowest cost, but you have to patch the host and handle restarts yourself, and there is no per-service health checking."
+    }
+  ],
+  "alternatives": [
+    "Use an external managed MongoDB (e.g. MongoDB Atlas free/M0 tier) via MONGODB_URI and run only the web service on ECS Fargate (about $60/month on AWS). This removes the MongoDB container and the data-persistence concern.",
+    "If MongoDB data must survive task restarts on ECS, attach durable storage (e.g. EFS) to the mongo task, or switch to EKS with an EBS-backed StatefulSet.",
+    "Single EC2 VM with docker compose if minimum cost matters more than managed operations.",
+    "The start command runs 'npm run scss' at startup; consider compiling SCSS during the image build to cut cold-start time. Node \u003e=24 needs an arm64 node:24 base image."
+  ]
+}

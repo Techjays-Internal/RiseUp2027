@@ -1,0 +1,263 @@
+# deploy.yaml: deployment specification drafted by infra-pilot and reviewed by an engineer.
+# Edit freely, then run `infra-pilot generate` to regenerate Terraform from it.
+apiVersion: infra-pilot/v1
+app: bos
+environment: dev
+target:
+    cloud: aws
+    runtime: compose-host
+    region: us-east-1
+    compose_files:
+        - docker-compose.yml
+        - docker-compose.server.yml
+services:
+    - name: mission-control
+      build:
+        context: docker/mission-control
+        dockerfile: docker/mission-control/Dockerfile
+      port: 80
+      public: true
+      health_path: /
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: SALESOPS_UPSTREAM
+          value: salesops-api:8090
+        - name: SITE_HOST
+          value: ${public_host}
+      files:
+        - path: /etc/caddy/Caddyfile
+          source: docker/mission-control/Caddyfile.server
+    - name: salesops-api
+      image: bos-v15-salesops:v1.5
+      port: 8090
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: BRAIN_BASE_URL
+          value: http://brain:8000
+        - name: PYTHONUNBUFFERED
+          value: "1"
+        - name: V15_DEV_PERSON_HEADER_ENABLED
+          value: "true"
+      secret_env:
+        - name: DATABASE_URL
+          value: datastore:postgres.url
+        - name: API_SESSION_SECRET
+          value: secret:salesops-session-secret
+        - name: BRAIN_SERVER_TOKEN
+          value: secret:brain-server-token
+        - name: V15_CONNECTOR_SERVER_TOKEN
+          value: secret:connector-token
+    - name: salesops-worker
+      image: bos-v15-salesops:v1.5
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: BRAIN_BASE_URL
+          value: http://brain:8000
+        - name: PYTHONUNBUFFERED
+          value: "1"
+      secret_env:
+        - name: DATABASE_URL
+          value: datastore:postgres.url
+        - name: API_SESSION_SECRET
+          value: secret:salesops-session-secret
+        - name: BRAIN_SERVER_TOKEN
+          value: secret:brain-server-token
+        - name: V15_CONNECTOR_SERVER_TOKEN
+          value: secret:connector-token
+    - name: salesops-reader
+      image: bos-v15-salesops:v1.5
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: BRAIN_BASE_URL
+          value: http://brain:8000
+        - name: PYTHONUNBUFFERED
+          value: "1"
+        - name: V15_GMAIL_READER_ENABLED
+          value: "false"
+      secret_env:
+        - name: DATABASE_URL
+          value: datastore:postgres.url
+        - name: API_SESSION_SECRET
+          value: secret:salesops-session-secret
+        - name: BRAIN_SERVER_TOKEN
+          value: secret:brain-server-token
+    - name: brain
+      image: bos-v15-brain:v1.5
+      port: 8000
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: BOS_MEMORY_URL
+          value: http://memory:8000/mcp
+        - name: DEMO_PORT
+          value: "8000"
+        - name: DEMO_WORKSPACES_DIR
+          value: /data/workspaces
+        - name: FIXTURES_DIR
+          value: v15_fixtures
+        - name: HOST
+          value: 0.0.0.0
+        - name: OUTPUT_BACKEND
+          value: salesops
+        - name: PORT
+          value: "8000"
+        - name: REPORTS_DIR
+          value: /data/reports
+        - name: SALESOPS_URL
+          value: http://salesops-api:8090
+        - name: STORAGE_BACKEND
+          value: postgres
+        - name: CHECK_MODEL
+          value: fixture
+        - name: CONTEXT_MODEL
+          value: gemini
+        - name: DECISION_MODEL
+          value: gemini
+        - name: DEMO_SERVER_PEOPLE
+          value: <demo-rep-id>
+        - name: EXECUTION_MODEL
+          value: gemini
+        - name: GOOGLE_GEMINI_BASE_URL
+          value: http://fake-model:8080
+        - name: GOOGLE_GENAI_USE_VERTEXAI
+          value: "false"
+        - name: PEOPLE_FILE
+          value: /run/bos/people.yaml
+        - name: REPORT_LAYOUT
+          value: standard
+      secret_env:
+        - name: DATABASE_URL
+          value: datastore:postgres.url
+        - name: BOS_MEMORY_TOKEN
+          value: secret:memory-token
+        - name: DEMO_SERVER_TOKEN
+          value: secret:brain-server-token
+        - name: SALESOPS_TOKEN
+          value: secret:connector-token
+        - name: STATIC_TOKEN
+          value: secret:static-token
+      files:
+        - path: /run/bos/people.yaml
+          source: deploy/generated/people.yaml
+    - name: fake-model
+      image: bos-v15-brain:v1.5
+      port: 8080
+      cpu: 256
+      memory: 512
+      replicas: 1
+    - name: memory
+      image: bos-v15-memory:v1.5
+      port: 8000
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: BOSM_EMBEDDER
+          value: hash
+        - name: BOSM_PUBLIC_URL
+          value: http://memory:8000
+      secret_env:
+        - name: BOSM_DATABASE_URL
+          value: datastore:postgres.url
+        - name: BOSM_JOB_DATABASE_URL
+          value: datastore:postgres.url
+    - name: log-socket
+      image: tecnativa/docker-socket-proxy:v0.4.2
+      port: 2375
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: CONTAINERS
+          value: "1"
+        - name: EVENTS
+          value: "1"
+        - name: INFO
+          value: "1"
+        - name: PING
+          value: "1"
+        - name: POST
+          value: "0"
+        - name: VERSION
+          value: "1"
+    - name: logs
+      image: amir20/dozzle:v11.3.1
+      port: 8080
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: DOCKER_HOST
+          value: tcp://log-socket:2375
+        - name: DOZZLE_AUTO_UPDATE
+          value: "off"
+        - name: DOZZLE_BASE
+          value: /logs
+        - name: DOZZLE_DISABLE_SETUP_WIZARD
+          value: "true"
+        - name: DOZZLE_ENABLE_ACTIONS
+          value: "false"
+        - name: DOZZLE_ENABLE_MCP
+          value: "false"
+        - name: DOZZLE_ENABLE_SHELL
+          value: "false"
+        - name: DOZZLE_FILTER
+          value: label=com.docker.compose.project=bos-v15
+        - name: DOZZLE_IMAGE_CHECK_MODE
+          value: "off"
+        - name: DOZZLE_NO_ANALYTICS
+          value: "true"
+        - name: DOZZLE_RELEASE_CHECK_MODE
+          value: manual
+datastores:
+    - name: postgres
+      engine: postgres
+      version: "16"
+      mode: container
+      image: pgvector/pgvector:pg16
+      database: bos
+      username: app
+secrets:
+    - name: postgres-password
+      length: 32
+    - name: brain-db-password
+      length: 32
+    - name: memory-db-password
+      length: 32
+    - name: salesops-db-password
+      length: 32
+    - name: salesops-session-secret
+      length: 64
+    - name: brain-server-token
+      length: 48
+    - name: connector-token
+      length: 48
+    - name: memory-token
+      length: 48
+    - name: memory-ops-token
+      length: 48
+    - name: static-token
+      length: 48
+notes:
+    - 'Target is compose-host: the stack runs with `docker compose -f docker-compose.yml -f docker-compose.server.yml` on one EC2 host. Service names, hostnames (brain:8000, memory:8000, salesops-api:8090, fake-model:8080, log-socket:2375, postgres:5432) and sizes stay as compose has them (cpu 256 / memory 512 placeholders, because the profile shows no compose limits).'
+    - Image references are resolved from `${COMPOSE_PROJECT_NAME:-bos-v15}-<name>:v1.5` to bos-v15-<name>:v1.5. These are local build tags, not public-registry images. brain and fake-model are built from ${BRAIN_DIR:-../bos-brain-v1.5}/engines, and memory/memory-migrate from ${MEMORY_DIR:-../bos-memory-v1.5}. Both folders are sibling repositories outside this repo, and the profile shows no build source for the salesops image (likely ${SALESOPS_DIR}). Those images must be built from their repos and pushed to the host or a registry before deploy. Only mission-control builds from this repo (docker/mission-control/Dockerfile).
+    - 'Excluded: memory-migrate is a one-off migration job (uses BOSM_OWNER_DATABASE_URL). Compose still runs it before `memory` because of depends_on. It needs the owner/superuser database URL as an SSM parameter.'
+    - 'mission-control (Caddy, ports 80/443) is the single public entry and reverse proxy to salesops-api (and probably /logs for dozzle). health_path ''/'' is assumed. SITE_HOST is set to ${public_host}. No domain or certificate is available: check that Caddyfile.server does not try automatic HTTPS/ACME for SITE_HOST, otherwise serve on :80 only. Port 443 is not used.'
+    - fake-model is kept because brain depends on it (GOOGLE_GEMINI_BASE_URL=http://fake-model:8080). It is a fixture model server running the brain image. Port 8080 comes from that URL, and its start command comes from compose (not in the profile). With it, brain does not call real Gemini. GEMINI_API_KEY (an external Gemini integration) is not configured. Set it, and point GOOGLE_GEMINI_BASE_URL at the real endpoint, only if real models are wanted. GOOGLE_APPLICATION_CREDENTIALS (BRAIN_ADC_FILE) is not configured.
+    - log-socket (docker-socket-proxy) and logs (dozzle log viewer under /logs) are kept because they are part of the compose stack. log-socket needs the host's /var/run/docker.sock mounted (compose volume, not a repo file). The proxy is read-only (POST=0). Dozzle port 8080 is the image default (assumed). Check that Caddy protects /logs with auth, because container logs may contain sensitive data.
+    - Postgres is a container (pgvector/pgvector:pg16) as on every compose-host stack. docker/postgres/init-databases.sh is mounted into /docker-entrypoint-initdb.d and creates per-service databases and roles from BRAIN_DB_PASSWORD, MEMORY_DB_PASSWORD, SALESOPS_DB_PASSWORD and POSTGRES_PASSWORD. These are declared as secrets and must exist as SSM parameters under /bos/. The database name 'bos' and user 'app' are placeholders because the profile gives none. The real names come from the init script.
+    - The DATABASE_URL (brain, salesops-*) and BOSM_DATABASE_URL / BOSM_JOB_DATABASE_URL (memory) entries are shown as datastore:postgres.url. In compose, each is probably built per service from that service's own DB password and database. Check the exact URLs in docker-compose.server.yml and create the matching SSM parameters.
+    - 'Secret mapping, assumed from the compose variable names: API_SESSION_SECRET is SALESOPS_SESSION_SECRET. BRAIN_SERVER_TOKEN/DEMO_SERVER_TOKEN share brain-server-token. V15_CONNECTOR_SERVER_TOKEN/SALESOPS_TOKEN share connector-token (CONNECTOR_TOKEN). BOS_MEMORY_TOKEN is MEMORY_TOKEN. STATIC_TOKEN and MEMORY_OPS_TOKEN are separate secrets. Confirm the pairs that must match.'
+    - 'Unknown settings (compose interpolates them from host variables; set them as SSM parameters). brain: DEMO_AUTH (BRAIN_DEMO_AUTH), DEMO_HOST (BRAIN_DEMO_HOST), DEMO_PERSON, MEMORY_BACKEND (BRAIN_MEMORY_BACKEND), BOS_MEMORY_PERSON, PEOPLE_FILE_SHA. memory: BOSM_ALLOWED_DOMAINS (MEMORY_ALLOWED_DOMAINS), BOSM_AUTH_MODE. salesops-*: API_COOKIE_SECURE (should be false while the site is HTTP-only), V15_CONNECTOR_API_ENABLED, V15_MISSION_CONTROL_ENABLED, V15_SIGNIN_ENABLED, V15_SWITCH_ENABLED (SALESOPS_V15_ENABLED), HUBSPOT_OWNERS_SHA, INTERNAL_LISTS_SHA, READING_PEOPLE_SHA. mission-control: MC_DEV_PERSON, CADDYFILE_SHA. The *_SHA variables look like config-change triggers.'
+    - V15_DEV_PERSON_HEADER_ENABLED=true is carried over from compose. It lets a request header pick the acting person, which is acceptable for dev only.
+    - 'brain mounts deploy/generated/people.yaml at /run/bos/people.yaml. Judging by its path this file is generated by a separate step and may not be committed: generate it before deploy. brain writes to /data/workspaces and /data/reports; keep the compose volume so the data survives restarts.'
+    - The '<<' env var name is a YAML merge-key artifact of the scanner, not a real variable. No queues, buckets or other cloud resources were found in the profile.

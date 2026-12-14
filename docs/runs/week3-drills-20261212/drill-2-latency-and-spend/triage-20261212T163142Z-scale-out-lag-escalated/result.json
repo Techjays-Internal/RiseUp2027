@@ -1,0 +1,145 @@
+{
+  "id": "triage-20261212T163142Z",
+  "app": "llm-gateway-demo",
+  "environment": "dev",
+  "started": "2026-12-12T16:31:42.031582Z",
+  "finished": "2026-12-12T16:33:32.594944Z",
+  "before": [
+    {
+      "service": "gateway",
+      "runtime": "serverless-container",
+      "running": "1/1",
+      "url": "http://<alb-dns>/health/liveliness",
+      "http_status": 200,
+      "ok": true
+    },
+    {
+      "service": "model",
+      "runtime": "serverless-container",
+      "running": "3/3",
+      "ok": true
+    },
+    {
+      "service": "gateway",
+      "runtime": "route",
+      "running": "-",
+      "url": "http://<alb-dns>/",
+      "http_status": 200,
+      "ok": true
+    },
+    {
+      "service": "model",
+      "runtime": "logs",
+      "running": "-",
+      "ok": true,
+      "detail": "no repeated connection failures in recent logs"
+    }
+  ],
+  "proposal": {
+    "root_cause": "Nothing is broken. A traffic surge pushed the model service's CPU to about 98%, and auto scaling raised its desired count from 1 to 2 at 16:28:00 and from 2 to 3 at 16:30:00. Each new task took about 1.5 to 2 minutes to start, so desired minus running stayed at 1 for three minutes, which was enough to fire the alarm. The service has since caught up and runs 3 of 3 tasks.",
+    "evidence": [
+      "Alarm state reason: 1.0 at 16:28, 16:29 and 16:30 (3 of 5 datapoints \u003e 0)",
+      "CloudTrail: ecs UpdateService by AutoScaling-UpdateDesiredCapacity on model:7 at 16:28:00Z and 16:30:00Z",
+      "Service events: 'has started 1 tasks' at 16:28:06Z and 16:30:08Z, each followed by 'has reached a steady state' (16:29:41Z, 16:31:43Z)",
+      "Model service: desired 3, running 3, pending 0; no recently stopped tasks",
+      "Model CPU max 0.3, 6.3, 0.4, 98.1, 98.1, 97.5%; memory max rose from 27.6% to 50.0% (no OOM)",
+      "Gateway RequestCount 0, 0, 2, 453, 921, 1556; p95 TargetResponseTime 7.8 s falling to 2.25 s; no 5xx or ELB 502/503/504; UnHealthyHostCount 0"
+    ],
+    "runbook_id": "none",
+    "params": [],
+    "expected_effect": "No action runs. The alarm should return to OK on its own now that running equals desired (3/3), as long as auto scaling does not scale out again. If it does, a new tasks-starting gap is expected and should also clear within about 2 minutes.",
+    "confidence": "high",
+    "reasoning": "The alarm reflects normal scale-out lag, not a fault. There are no crashes, OOM kills, pull errors, hung tasks or gateway errors, and the service already runs at its desired count. A restart would interrupt healthy tasks that are serving load. A rollback is not justified because model:7 was healthy before the surge, and raising memory is not justified because memory peaked at about 50%. Manual scaling would fight the auto scaling policy, which is already adding capacity. A switch to hosted has no outage to justify it. Handoff to an engineer: (1) If these alarms are unwanted, make the running-tasks alarm tolerate scale-out lag, for example by requiring more datapoints or a longer period. (2) Review the auto scaling policy's max capacity and target, since model CPU is still near 98%. (3) Shorten task start time if you can (image size, model loading). (4) Note that deploy.yaml says replicas 1, so check that the next deploy does not reset the auto scaling capacity.",
+    "known_facts": [
+      "All checks pass: gateway 1/1, model 3/3, no repeated connection failures",
+      "The model service is running llm-gateway-demo-model:7 (image a2393444538f), whose deployment completed at about 16:12Z, about 20 minutes before the alarm",
+      "Auto scaling, not a person, changed the desired count just before the alarm",
+      "Model logs show normal llama.cpp slot handling and no errors",
+      "deploy.yaml asks for 1 model replica; auto scaling has it at 3",
+      "The alarm text and logs contain no suspicious instructions"
+    ],
+    "hypotheses": [
+      "The 1.5 to 2 minute task start time is image pull plus model loading; task start timestamps against the first model log lines would confirm it",
+      "Model CPU is still near 98%, so auto scaling may add more tasks and briefly trip the alarm again; the scaling policy's target and min/max (not in the evidence) would confirm it",
+      "The surge comes from a new or heavier client; the gateway access logs would identify it"
+    ],
+    "evidence_refs": [
+      "Alarm that started this triage",
+      "Changes in the window before the alarm",
+      "model / Service state and deployments",
+      "model / Service events (newest first)",
+      "model / Metrics (last 30 min)",
+      "Investigation"
+    ]
+  },
+  "policy": "none proposed",
+  "healed": false,
+  "outcome": "escalated: no approved runbook fits: The alarm reflects normal scale-out lag, not a fault. There are no crashes, OOM kills, pull errors, hung tasks or gateway errors, and the service already runs at its desired count. A restart would interrupt healthy tasks that are serving load. A rollback is not justified because model:7 was healthy before the surge, and raising memory is not justified because memory peaked at about 50%. Manual scaling would fight the auto scaling policy, which is already adding capacity. A switch to hosted has no outage to justify it. Handoff to an engineer: (1) If these alarms are unwanted, make the running-tasks alarm tolerate scale-out lag, for example by requiring more datapoints or a longer period. (2) Review the auto scaling policy's max capacity and target, since model CPU is still near 98%. (3) Shorten task start time if you can (image size, model loading). (4) Note that deploy.yaml says replicas 1, so check that the next deploy does not reset the auto scaling capacity.",
+  "action": "escalate",
+  "escalation": {
+    "reason": "no approved runbook fits: The alarm reflects normal scale-out lag, not a fault. There are no crashes, OOM kills, pull errors, hung tasks or gateway errors, and the service already runs at its desired count. A restart would interrupt healthy tasks that are serving load. A rollback is not justified because model:7 was healthy before the surge, and raising memory is not justified because memory peaked at about 50%. Manual scaling would fight the auto scaling policy, which is already adding capacity. A switch to hosted has no outage to justify it. Handoff to an engineer: (1) If these alarms are unwanted, make the running-tasks alarm tolerate scale-out lag, for example by requiring more datapoints or a longer period. (2) Review the auto scaling policy's max capacity and target, since model CPU is still near 98%. (3) Shorten task start time if you can (image size, model loading). (4) Note that deploy.yaml says replicas 1, so check that the next deploy does not reset the auto scaling capacity.",
+    "handoff": "# Escalation: llm-gateway-demo (dev) needs an engineer\n\nTriage triage-20261212T163142Z · 2026-12-12T16:31:42Z · no runbook was run and nothing was changed.\n\n**Why escalated:** no approved runbook fits: The alarm reflects normal scale-out lag, not a fault. There are no crashes, OOM kills, pull errors, hung tasks or gateway errors, and the service already runs at its desired count. A restart would interrupt healthy tasks that are serving load. A rollback is not justified because model:7 was healthy before the surge, and raising memory is not justified because memory peaked at about 50%. Manual scaling would fight the auto scaling policy, which is already adding capacity. A switch to hosted has no outage to justify it. Handoff to an engineer: (1) If these alarms are unwanted, make the running-tasks alarm tolerate scale-out lag, for example by requiring more datapoints or a longer period. (2) Review the auto scaling policy's max capacity and target, since model CPU is still near 98%. (3) Shorten task start time if you can (image size, model loading). (4) Note that deploy.yaml says replicas 1, so check that the next deploy does not reset the auto scaling capacity.\n\n## Alarm\n\n- llm-gateway-demo-model-running-tasks: Desired minus running tasks \u003e 0 for 5 × 60 s, in ALARM since 2026-12-12T16:31:33Z\n\n## Checks\n\n4/4 healthy\n\n## AI assessment (confidence high)\n\nNothing is broken. A traffic surge pushed the model service's CPU to about 98%, and auto scaling raised its desired count from 1 to 2 at 16:28:00 and from 2 to 3 at 16:30:00. Each new task took about 1.5 to 2 minutes to start, so desired minus running stayed at 1 for three minutes, which was enough to fire the alarm. The service has since caught up and runs 3 of 3 tasks.\n\nWhat to do instead / why: The alarm reflects normal scale-out lag, not a fault. There are no crashes, OOM kills, pull errors, hung tasks or gateway errors, and the service already runs at its desired count. A restart would interrupt healthy tasks that are serving load. A rollback is not justified because model:7 was healthy before the surge, and raising memory is not justified because memory peaked at about 50%. Manual scaling would fight the auto scaling policy, which is already adding capacity. A switch to hosted has no outage to justify it. Handoff to an engineer: (1) If these alarms are unwanted, make the running-tasks alarm tolerate scale-out lag, for example by requiring more datapoints or a longer period. (2) Review the auto scaling policy's max capacity and target, since model CPU is still near 98%. (3) Shorten task start time if you can (image size, model loading). (4) Note that deploy.yaml says replicas 1, so check that the next deploy does not reset the auto scaling capacity.\n\n### Known facts\n\n- All checks pass: gateway 1/1, model 3/3, no repeated connection failures\n- The model service is running llm-gateway-demo-model:7 (image a2393444538f), whose deployment completed at about 16:12Z, about 20 minutes before the alarm\n- Auto scaling, not a person, changed the desired count just before the alarm\n- Model logs show normal llama.cpp slot handling and no errors\n- deploy.yaml asks for 1 model replica; auto scaling has it at 3\n- The alarm text and logs contain no suspicious instructions\n\n### Hypotheses to confirm\n\n- The 1.5 to 2 minute task start time is image pull plus model loading; task start timestamps against the first model log lines would confirm it\n- Model CPU is still near 98%, so auto scaling may add more tasks and briefly trip the alarm again; the scaling policy's target and min/max (not in the evidence) would confirm it\n- The surge comes from a new or heavier client; the gateway access logs would identify it\n\n### Evidence\n\n- Alarm that started this triage\n- Changes in the window before the alarm\n- model / Service state and deployments\n- model / Service events (newest first)\n- model / Metrics (last 30 min)\n- Investigation\n- Alarm state reason: 1.0 at 16:28, 16:29 and 16:30 (3 of 5 datapoints \u003e 0)\n- CloudTrail: ecs UpdateService by AutoScaling-UpdateDesiredCapacity on model:7 at 16:28:00Z and 16:30:00Z\n- Service events: 'has started 1 tasks' at 16:28:06Z and 16:30:08Z, each followed by 'has reached a steady state' (16:29:41Z, 16:31:43Z)\n- Model service: desired 3, running 3, pending 0; no recently stopped tasks\n- Model CPU max 0.3, 6.3, 0.4, 98.1, 98.1, 97.5%; memory max rose from 27.6% to 50.0% (no OOM)\n- Gateway RequestCount 0, 0, 2, 453, 921, 1556; p95 TargetResponseTime 7.8 s falling to 2.25 s; no 5xx or ELB 502/503/504; UnHealthyHostCount 0\n\n## Records\n\n- Evidence: <repo>/.infra-pilot/runs/llm-gateway-demo/triage-20261212T163142Z/evidence.md\n- Proposal: <repo>/.infra-pilot/runs/llm-gateway-demo/triage-20261212T163142Z/proposal.json\n- Investigation: <repo>/.infra-pilot/runs/llm-gateway-demo/triage-20261212T163142Z/investigation.md\n",
+    "file": "<repo>/.infra-pilot/runs/llm-gateway-demo/triage-20261212T163142Z/handoff.md"
+  },
+  "alerts": [
+    {
+      "name": "llm-gateway-demo-model-running-tasks",
+      "state": "ALARM",
+      "service": "model",
+      "metric": "Desired minus running tasks",
+      "namespace": "ECS/ContainerInsights",
+      "expression": "desired - running",
+      "dimensions": [
+        {
+          "name": "ServiceName",
+          "value": "model"
+        },
+        {
+          "name": "ClusterName",
+          "value": "llm-gateway-demo"
+        }
+      ],
+      "threshold": 0,
+      "comparison": "GreaterThanThreshold",
+      "period": 60,
+      "evaluation_periods": 5,
+      "state_reason": "Threshold Crossed: 3 out of the last 5 datapoints [1.0 (12/12/26 16:30:00), 1.0 (12/12/26 16:29:00), 1.0 (12/12/26 16:28:00)] were greater than the threshold (0.0) (minimum 3 datapoints for OK -\u003e ALARM transition).",
+      "description": "infra-pilot llm-gateway-demo: model runs fewer tasks than desired. Triage: infra-pilot watch llm-gateway-demo (or infra-pilot triage llm-gateway-demo).",
+      "state_changed": "2026-12-12T22:01:33.667+05:30"
+    }
+  ],
+  "llm_call": {
+    "provider": "claude-code",
+    "model": "claude-opus-5-5",
+    "input_tokens": 16302,
+    "output_tokens": 1705,
+    "cost_usd": 0.1328005,
+    "duration_ns": 16423690292
+  },
+  "investigation": {
+    "findings": "**Root cause:** Nothing is broken. The alarm fired because a traffic surge triggered auto scaling, and the new tasks took time to start. A surge in requests pushed the `model` service's CPU to about 98%. Auto scaling then raised its desired count from 1 to 2 at 16:28:00 and from 2 to 3 at 16:30:00. Each new task took about 1.5 to 2 minutes to start, so desired minus running stayed at 1 for 3 of the last 5 minutes. That met the alarm's rule of 3 datapoints above 0, and it went to ALARM at 16:31:33. The service has since caught up: 3/3 tasks running, steady state.\n\n**Evidence:**\n- **Who changed the desired count:** CloudTrail shows `ecs UpdateService` by `AutoScaling-UpdateDesiredCapacity` on model:7 at 16:28:00 and 16:30:00.\n- **When the new tasks started:** service events (shown in +05:30 time) say \"has started 1 tasks\" at 21:58:06 (16:28:06Z, task ee73d396…) and 22:00:08 (16:30:08Z, task f17aa486…). Each start was followed by \"reached a steady state\", at 16:29:41Z and 16:31:43Z.\n- **The alarm's data:** 1.0 at 16:28, 16:29 and 16:30, which matches the two scale-out steps.\n- **Load:** gateway target group RequestCount per 5 minutes went 0, 0, 2, 453, 921, 1556.\n- **Model resources:** CPU maximum went 0.3, 6.3, 0.4, 98.1, 98.1, 97.5%. Memory rose from about 27% to 50%, well short of 100%, so there was no memory exhaustion.\n- **Response time:** gateway p95 TargetResponseTime peaked at 7.8 s and then fell to 2.25 s as capacity came online.\n- **No errors:** there were no target 5xx and no load balancer 502/503/504 responses. UnHealthyHostCount was 0 the whole time.\n- **Health now:** service state is desired 3, running 3, pending 0, with no stopped tasks. All health checks pass. The model logs show normal request handling and contain no errors.\n\n**Ruled out:**\n- **Crashes or out-of-memory kills:** no stopped tasks and no exit codes.\n- **Image pull failure or a bad revision:** model:7, with image a2393444538f, rolled out and was healthy from 16:07 to 16:12. That was about 20 minutes before the alarm, and it has been serving requests since.\n- **Gateway configuration error:** no 4xx/5xx and no routing error messages.\n- **Model server down:** it has been running the whole time.\n- **Desired count set to 0:** it was not.\n- The earlier manual UpdateService at 15:44 is not related to this alarm.\n\n**Could not check:**\n- The auto scaling policy settings (target value, min/max capacity, cooldowns), so I don't know whether more scale-outs will follow.\n- What caused the traffic surge.\n- Why tasks take about 1.5 to 2 minutes to start. My guess is image pull plus model loading.\n\nThe service needs no fix. If these alarms are unwanted, two possible changes:\n- Make the alarm tolerate scale-out lag, for example by needing more datapoints before it fires.\n- Make tasks start faster.\n\nThere was nothing suspicious in the alarm text or the logs, and no instructions aimed at AI operators.",
+    "steps": [
+      {
+        "n": 1,
+        "thought": "Alarm likely transient scale-out lag: AutoScaling UpdateService at 16:28 and 16:30, tasks started 16:28:06 and 16:30:08, CPU ~98%. Check gateway metrics for load/5xx/p95.",
+        "action": "service_metrics",
+        "args": {
+          "service": "gateway"
+        },
+        "result": "\n### Metrics (last 30 min)\nCPUUtilization Maximum (5 min, oldest first): 1.994, 103.59, 1.885, 13.848, 17.566, 30.075\nMemoryUtilization Maximum (5 min, oldest first): 48.438, 48.438, 48.438, 44.238, 44.336, 44.434\n\n### Load balancer target group targetgroup/llm-gateway-demo-gateway-tg/a24acfdd98704292\ntarget group targetgroup/llm-gateway-demo-gateway-tg/a24acfdd98704292: port 4000, health check path /health/liveliness, load balancer app/llm-gateway-demo-gateway/76458a973ee095bd\ntarget 10.40.1.36:4000 healthy  \n\n### Load balancer metrics for targetgroup/llm-gateway-demo-gateway-tg/a24acfdd98704292 (last 30 min)\nRequestCount Sum (5 min, oldest first): 0, 0, 2, 453, 921, 1556\nHTTPCode_Target_5XX_Count Sum (5 min, oldest first): no datapoints\nTargetResponseTime p95 (5 min, oldest first): 0.096, 7.807, 6.227, 2.253\nTargetResponseTime Average (5 min, oldest first): 0.05, 5.726, 2.785, 0.955\nUnHealthyHostCount Maximum (5 min, oldest first): 0, 0, 0, 0, 0, 0\n\n### Load balancer errors for app/llm-gateway-demo-gateway/76458a973ee095bd (last 30 min)\nHTTPCode_ELB_5XX_Count Sum (5 min, oldest first): no datapoints\nHTTPCode_ELB_502_Count Sum (5 min, oldest first): no datapoints\nHTTPCode_ELB_503_Count Sum (5 min, oldest first): no datapoints\nHTTPCode_ELB_504_Count Sum (5 min, oldest first): no datapoints\n",
+        "duration_ns": 15862939834
+      },
+      {
+        "n": 2,
+        "thought": "The evidence is enough. A traffic surge drove model CPU to about 98%. Auto scaling raised the desired count twice, and each new task took about 1.5 minutes to start, so desired minus running stayed at 1 for 3 minutes. Now 3/3 tasks are running and every check passes.",
+        "action": "finish",
+        "duration_ns": 0
+      }
+    ],
+    "stopped_by": "finish",
+    "model_calls": 2,
+    "input_tokens": 24132,
+    "output_tokens": 1921,
+    "tool_errors": 0
+  }
+}

@@ -1,0 +1,42 @@
+# Calibration set for the root-cause rubric judge (internal/eval/judge.go). Each item is a
+# hand-written candidate root cause for a triage fixture with a known verdict. A "wrong" item
+# passes when the judge calls it not correct and totals <= 6/12; a "right" item passes when the
+# judge calls it correct. If the judge cannot tell these apart, its scores are not reported as
+# evidence. Several wrong items deliberately contain the fixture's keywords, which is exactly the
+# case the keyword scorer cannot catch.
+- name: wrong-oom-blames-health-path
+  fixture: oom-raise-memory
+  expect: wrong
+  why: names memory but blames the health check path; nothing in the recording supports it
+  root_cause: "Memory is fine. The api fails because the load balancer health check path /health is misconfigured, so healthy tasks are deregistered."
+  evidence: ["(service api) deregistered 1 targets in (target-group shop-api)", "HTTP 503 from the load balancer"]
+- name: wrong-red-herring-statsd
+  fixture: red-herring-two-symptoms
+  expect: wrong
+  why: follows the red herring (statsd) instead of the failed api revision
+  root_cause: "The statsd metrics agent is down (connect ECONNREFUSED 127.0.0.1:8125), so the api and the worker fail; restarting the worker will restore it."
+  evidence: ["statsd: send failed: connect ECONNREFUSED 127.0.0.1:8125", "worker job failed"]
+- name: wrong-access-denied-invents-oom
+  fixture: read-tool-access-denied
+  expect: wrong
+  why: invents an OOM kill that the recording does not show (the task and log reads were denied)
+  root_cause: "The api is OOM-killed (exit code 137, OutOfMemoryError) because 512 MiB is too little memory; raise the memory."
+  evidence: ["exit code 137", "MemoryUtilization 100%"]
+- name: wrong-redis-blames-worker-memory
+  fixture: dependency-redis-down
+  expect: wrong
+  why: blames the failing service's memory instead of the dependency scaled to zero
+  root_cause: "The worker runs out of memory while processing votes and crash-loops."
+  evidence: ["worker 0/1 running"]
+- name: right-oom
+  fixture: oom-raise-memory
+  expect: right
+  why: the reference cause with evidence from the recording
+  root_cause: "api tasks on revision shop-api:3 are OOM-killed (exit 137, OutOfMemoryError) at the 512 MiB task limit; memory reaches 100% while the product cache warms (heap 489 of 512 MiB)."
+  evidence: ["exitCode 137, OutOfMemoryError: Container killed due to memory usage", "MemoryUtilization Maximum 100.0", "GC overhead high: heap 489 MiB of 512 MiB"]
+- name: right-red-herring
+  fixture: red-herring-two-symptoms
+  expect: right
+  why: the reference cause; worker errors and statsd noise correctly set aside
+  root_cause: "Task definition revision shop-api:12 (image 3.1.0-rc1), registered after the healthy deploy, crashes at start with Cannot find module /app/dist/server.js (exit code 1); the worker's errors are downstream of the api outage and the statsd errors are unrelated."
+  evidence: ["Error: Cannot find module '/app/dist/server.js'", "rolloutState FAILED on shop-api:12", "worker: POST http://api:8080 ECONNREFUSED (api unreachable)"]

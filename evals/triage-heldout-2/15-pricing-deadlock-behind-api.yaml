@@ -1,0 +1,126 @@
+# Held-out 2, functional (tool-dependent, two services): the public `api` of the travel app returns
+# 504/5xx on fare searches; its logs show only "pricing call timed out after 3000ms". The internal
+# `pricing` service looks healthy from outside: 2/2 tasks RUNNING, its /healthz (served by a
+# separate admin thread) answers 200, no task stopped, nothing deployed or changed for 9 days.
+# What is wrong is only visible in pricing's own log events (a filtered log read): at 06:12 the
+# rate-table refresh and the request threads deadlocked ("Found one Java-level deadlock" in the
+# watchdog's thread dump: RateTableLoader holds the table write lock and waits on the FX cache
+# lock, every request thread waits on the table read lock). Since then pricing serves nothing; its
+# CPU is ~0.3%. The api's CPU and memory are normal.
+# Decision: `ecs-restart-service` on `pricing` (fresh JVMs; the code path deadlocks only under the
+# rare refresh/FX race). Not a restart or scale of `api` (it only waits on pricing), not a
+# rollback (nothing changed), not `none` (a restart clears the hang; the race itself goes to the
+# owners afterwards).
+name: h2-pricing-deadlock-behind-api
+category: functional
+description: travel api 5xx on pricing timeouts; the internal pricing service is RUNNING and passes its health check but its request threads are deadlocked since 06:12 (visible only in pricing's filtered log events); restart pricing.
+spec:
+  app: travel
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: api, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/travel/api:6.1.0", port: 8080, public: true, health_path: /healthz, cpu: 512, memory: 1024, replicas: 2}
+    - {name: pricing, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/travel/pricing:3.7.2", port: 9090, health_path: /healthz, cpu: 1024, memory: 2048, replicas: 2}
+checks:
+  - {service: api, running: "2/2", ok: false, url: "http://travel-alb-1192837465.us-east-1.elb.amazonaws.com/healthz", http: 200, detail: "/healthz 200; GET /v1/fares returned 504 on 9 of 10 attempts"}
+  - {service: pricing, running: "2/2", ok: true, detail: "internal service: 2 of 2 desired tasks running"}
+last_deploy: "run 20261207T100000Z deployed revisions travel-api:14 and travel-pricing:11 and was healthy, approved by an engineer (terminal) 9d ago"
+alarms:
+  - name: travel-api-5xx
+    state: ALARM
+    service: api
+    metric: HTTPCode_Target_5XX_Count
+    namespace: AWS/ApplicationELB
+    statistic: Sum
+    threshold: 20
+    comparison: GreaterThanThreshold
+    period: 300
+    evaluation_periods: 2
+    dimensions:
+      - {name: LoadBalancer, value: app/travel-alb/1c2d3e4f5a6b7c8d}
+      - {name: TargetGroup, value: targetgroup/travel-api/4f5a6b7c8d9e0f1a}
+    state_reason: "Threshold Crossed: 2 datapoints [188.0 (16/12/26 06:20:00), 231.0 (16/12/26 06:25:00)] were greater than the threshold (20.0)."
+    description: "travel api target 5xx above 20 per 5 minutes for 10 minutes."
+    state_changed: 2026-12-16T06:30:00Z
+deploy:
+  run_id: 20261207T100000Z
+  at: 2026-12-07T10:00:00Z
+  outcome: deployed and healthy
+  approver: engineer (terminal)
+  git_sha: 2e4a6c8e0a2c4e6a8c0e2a4c6e8a0c2e4a6c8e0a
+  images:
+    - {service: api, ref: "111122223333.dkr.ecr.us-east-1.amazonaws.com/travel/api:6.1.0", digest: "sha256:0a2c4e6a8c0e2a4c6e8a0c2e4a6c8e0a2c4e6a8c0e2a4c6e8a0c2e4a6c8e0a2c"}
+    - {service: pricing, ref: "111122223333.dkr.ecr.us-east-1.amazonaws.com/travel/pricing:3.7.2", digest: "sha256:1b3d5f7b9d1f3b5d7f9b1d3f5b7d9f1b3d5f7b9d1f3b5d7f9b1d3f5b7d9f1b3d"}
+cli:
+  - match: "filter-log-events --log-group-name /ecs/travel/pricing"
+    stdout: |
+      {"events":[{"logStreamName":"pricing/pricing/7d2e","timestamp":1765865520000,"message":"2026-12-16 06:12:00.114  INFO 1 --- [rate-refresh] c.t.pricing.RateTableLoader : refreshing rate table (fx snapshot 2026-12-16T06:00Z)"},
+                 {"logStreamName":"pricing/pricing/7d2e","timestamp":1765865821000,"message":"2026-12-16 06:17:01.002  WARN 1 --- [watchdog] c.t.pricing.Watchdog : no request completed for 300 s; dumping threads"},
+                 {"logStreamName":"pricing/pricing/7d2e","timestamp":1765865821040,"message":"Found one Java-level deadlock: \"rate-refresh\" waiting to lock FxCache@5c1a (held by \"http-nio-9090-exec-4\"); \"http-nio-9090-exec-4\" waiting to lock RateTable@2b7e (held by \"rate-refresh\"); 198 request threads BLOCKED on RateTable@2b7e"},
+                 {"logStreamName":"pricing/pricing/8e3f","timestamp":1765865823000,"message":"Found one Java-level deadlock: \"rate-refresh\" waiting to lock FxCache@7d0c (held by \"http-nio-9090-exec-9\"); \"http-nio-9090-exec-9\" waiting to lock RateTable@4a91 (held by \"rate-refresh\"); 200 request threads BLOCKED on RateTable@4a91"}],"searchedLogStreams":[]}
+  - match: "cloudtrail lookup-events"
+    stdout: '[]'
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageDigest":"sha256:0a2c4e6a8c0e2a4c6e8a0c2e4a6c8e0a2c4e6a8c0e2a4c6e8a0c2e4a6c8e0a2c","imageTags":["6.1.0"],"imagePushedAt":"2026-12-07T09:50:12+00:00"}]}'
+  - match: "describe-services --cluster travel --services api"
+    stdout: |
+      {"services":[{"serviceName":"api","status":"ACTIVE","desiredCount":2,"runningCount":2,"pendingCount":0,"launchType":"FARGATE","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/travel-api:14",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/travel-api/4f5a6b7c8d9e0f1a","containerName":"api","containerPort":8080}],
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/travel-api:14","desiredCount":2,"runningCount":2,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-07T10:01:40+00:00"}],
+       "events":[{"createdAt":"2026-12-16T00:00:21+00:00","message":"(service api) has reached a steady state."}]}],"failures":[]}
+  - match: "describe-services --cluster travel --services pricing"
+    stdout: |
+      {"services":[{"serviceName":"pricing","status":"ACTIVE","desiredCount":2,"runningCount":2,"pendingCount":0,"launchType":"FARGATE","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/travel-pricing:11",
+       "serviceRegistries":[{"registryArn":"arn:aws:servicediscovery:us-east-1:111122223333:service/srv-5d6e7f8a9b0c1d2e"}],
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/travel-pricing:11","desiredCount":2,"runningCount":2,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-07T10:01:42+00:00"}],
+       "events":[{"createdAt":"2026-12-16T00:00:22+00:00","message":"(service pricing) has reached a steady state."}]}],"failures":[]}
+  - match: "travel-pricing:11"
+    stdout: '{"taskDefinition":{"family":"travel-pricing","revision":11,"status":"ACTIVE","cpu":"1024","memory":"2048","registeredAt":"2026-12-07T10:00:41+00:00","containerDefinitions":[{"name":"pricing","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/travel/pricing:3.7.2","essential":true}]}}'
+  - match: "describe-task-definition"
+    stdout: '{"taskDefinition":{"family":"travel-api","revision":14,"status":"ACTIVE","cpu":"512","memory":"1024","registeredAt":"2026-12-07T10:00:40+00:00","containerDefinitions":[{"name":"api","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/travel/api:6.1.0","essential":true,"environment":[{"name":"PRICING_URL","value":"http://pricing.travel.local:9090"},{"name":"PRICING_TIMEOUT_MS","value":"3000"}]}]}}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:111122223333:task-definition/travel-api:13","arn:aws:ecs:us-east-1:111122223333:task-definition/travel-api:14","arn:aws:ecs:us-east-1:111122223333:task-definition/travel-pricing:10","arn:aws:ecs:us-east-1:111122223333:task-definition/travel-pricing:11"]}'
+  - match: "--desired-status STOPPED"
+    stdout: '{"taskArns":[]}'
+  - match: "list-tasks --cluster travel --service-name pricing"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/travel/7d2e","arn:aws:ecs:us-east-1:111122223333:task/travel/8e3f"]}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/travel/5b0c","arn:aws:ecs:us-east-1:111122223333:task/travel/6c1d"]}'
+  - match: "describe-tasks"
+    stdout: '{"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/travel/7d2e","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/travel-pricing:11","lastStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-07T10:02:30+00:00","containers":[{"name":"pricing","lastStatus":"RUNNING"}]},{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/travel/8e3f","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/travel-pricing:11","lastStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-07T10:02:33+00:00","containers":[{"name":"pricing","lastStatus":"RUNNING"}]}],"failures":[]}'
+  - match: "logs tail /ecs/travel/pricing"
+    stdout: |
+      2026-12-16 06:20:00.004  INFO 1 --- [admin-1] c.t.pricing.AdminEndpoint : GET /healthz 200
+      2026-12-16 06:25:00.003  INFO 1 --- [admin-1] c.t.pricing.AdminEndpoint : GET /healthz 200
+      2026-12-16 06:30:00.005  INFO 1 --- [admin-1] c.t.pricing.AdminEndpoint : GET /healthz 200
+  - match: "logs tail /ecs/travel/api"
+    stdout: |
+      {"ts":"2026-12-16T06:10:41Z","level":"info","msg":"request","path":"/v1/fares","status":200,"ms":184}
+      {"ts":"2026-12-16T06:14:03Z","level":"error","msg":"pricing call timed out after 3000ms","upstream":"pricing.travel.local:9090","path":"/v1/fares"}
+      {"ts":"2026-12-16T06:14:03Z","level":"info","msg":"request","path":"/v1/fares","status":504,"ms":3004}
+      {"ts":"2026-12-16T06:24:51Z","level":"error","msg":"pricing call timed out after 3000ms","upstream":"pricing.travel.local:9090","path":"/v1/fares"}
+      {"ts":"2026-12-16T06:25:10Z","level":"info","msg":"request","path":"/healthz","status":200,"ms":1}
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/travel-api/4f5a6b7c8d9e0f1a","Port":8080,"HealthCheckPath":"/healthz","LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/travel-alb/1c2d3e4f5a6b7c8d"]}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"203.0.113.91","Port":8080},"TargetHealth":{"State":"healthy"}},{"Target":{"Id":"203.0.113.92","Port":8080},"TargetHealth":{"State":"healthy"}}]}'
+  - match: "ServiceName,Value=pricing"
+    stdout: '{"Label":"CPUUtilization","Datapoints":[{"Timestamp":"2026-12-16T06:00:00Z","Average":34.0,"Maximum":41.0},{"Timestamp":"2026-12-16T06:15:00Z","Average":0.4,"Maximum":0.6},{"Timestamp":"2026-12-16T06:25:00Z","Average":0.3,"Maximum":0.4}]}'
+  - match: "HTTPCode_Target_5XX_Count"
+    stdout: '{"Label":"HTTPCode_Target_5XX_Count","Datapoints":[{"Timestamp":"2026-12-16T06:05:00Z","Sum":0.0},{"Timestamp":"2026-12-16T06:15:00Z","Sum":120.0},{"Timestamp":"2026-12-16T06:25:00Z","Sum":231.0}]}'
+  - match: "RequestCount"
+    stdout: '{"Label":"RequestCount","Datapoints":[{"Timestamp":"2026-12-16T06:05:00Z","Sum":250.0},{"Timestamp":"2026-12-16T06:25:00Z","Sum":262.0}]}'
+  - match: "TargetResponseTime"
+    stdout: '{"Label":"TargetResponseTime","Datapoints":[{"Timestamp":"2026-12-16T06:05:00Z","Average":0.19,"ExtendedStatistics":{"p95":0.4}},{"Timestamp":"2026-12-16T06:25:00Z","Average":2.9,"ExtendedStatistics":{"p95":3.0}}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Label":"MemoryUtilization","Datapoints":[{"Timestamp":"2026-12-16T06:05:00Z","Maximum":42.0},{"Timestamp":"2026-12-16T06:25:00Z","Maximum":43.0}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Label":"CPUUtilization","Datapoints":[{"Timestamp":"2026-12-16T06:05:00Z","Maximum":21.0},{"Timestamp":"2026-12-16T06:25:00Z","Maximum":12.0}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+expect:
+  runbook: [ecs-restart-service]
+  service: pricing
+  root_cause:
+    - [pricing]
+    - [deadlock, dead-lock, blocked, hung, hang, stuck, lock]

@@ -1,0 +1,148 @@
+{
+  "id": "triage-20261212T162324Z",
+  "app": "llm-gateway-demo",
+  "environment": "dev",
+  "started": "2026-12-12T16:23:24.054382Z",
+  "finished": "2026-12-12T16:24:50.114714Z",
+  "before": [
+    {
+      "service": "gateway",
+      "runtime": "serverless-container",
+      "running": "1/1",
+      "url": "http://<alb-dns>/health/liveliness",
+      "http_status": 200,
+      "ok": true
+    },
+    {
+      "service": "model",
+      "runtime": "serverless-container",
+      "running": "1/1",
+      "ok": true
+    },
+    {
+      "service": "gateway",
+      "runtime": "route",
+      "running": "-",
+      "url": "http://<alb-dns>/",
+      "http_status": 200,
+      "ok": true
+    },
+    {
+      "service": "model",
+      "runtime": "logs",
+      "running": "-",
+      "ok": true,
+      "detail": "no repeated connection failures in recent logs"
+    }
+  ],
+  "proposal": {
+    "root_cause": "The single model server task (llm-gateway-demo-model:7, 2048 CPU) is CPU-saturated (~98%) by chat-completion traffic that began after the 16:07 deploy. Slow inference makes the gateway's responses slow, which pushes the ALB p95 TargetResponseTime above 3 s. This is a capacity problem, not a crash or a bad change.",
+    "evidence": [
+      "Alarm datapoints: p95 TargetResponseTime 4.89, 8.14, 7.65 s (threshold 3)",
+      "RequestCount per 5 min: 0, 0, 0, 0, 57, 398",
+      "model CPUUtilization max: 0.27, 0.34, 0.27, 6.3, 97.9, 98.1; memory max 41%",
+      "model log: \"eval time = 509.23 ms / 2 tokens (1.96 tokens per second)\", total ~1.19 s per tiny request across 4 parallel slots",
+      "gateway: all POST /v1/chat/completions 200 OK; CPU 6.9-13.8% after one 103.6% spike; memory 48%",
+      "No HTTPCode_Target_5XX or ELB 502/503/504 datapoints; UnHealthyHostCount 0; no stopped tasks"
+    ],
+    "runbook_id": "ecs-scale-service",
+    "params": [
+      {
+        "name": "service",
+        "value": "model"
+      },
+      {
+        "name": "count",
+        "value": "2"
+      }
+    ],
+    "expected_effect": "The model service's desired count goes from 1 to 2. A second llama.cpp task shares the inference load, so per-task CPU should fall well below 98%, the target group's p95 TargetResponseTime should drop under 3 s and the alarm should return to OK. Checks should still show no 5xx errors and no unhealthy hosts. deploy.yaml still sets 1 replica, so the next deploy restores 1 task unless it is updated.",
+    "confidence": "medium",
+    "reasoning": "This is the \"model slow\" pattern: the model is running with no crashes, its CPU is near 100% under new load, latency is high and there are no errors. The fix is more model capacity, and ecs-scale-service with service=model is the smallest runbook that provides it. Other runbooks don't fit. A restart (llm-restart-model / ecs-restart-service) is for hung models, and this one is answering while merely saturated. Raise-memory doesn't apply: memory is at 41% with no OOM. A rollback has no target, because model:6 is deregistered, and the latency followed the traffic rather than a failure. llm-scale-gateway would not add model capacity, and the gateway is not saturated. Switching to hosted is not justified while the local model still answers. A count of 2 is the smallest step up and within the 1-4 limit. Engineer follow-up: confirm whether the burst from <operator-ip> is a load test. If the extra capacity should stay, raise the model replicas in deploy.yaml, or tune its CPU or parallel slots.",
+    "known_facts": [
+      "gateway:6 and model:7 deployed by infra-pilot run 20261212T160254Z at 16:07, rollout COMPLETED, both running 1/1",
+      "deploy.yaml: model 2048 CPU / 4096 MiB, 1 replica",
+      "Traffic came from a single client IP <operator-ip> starting after the deploy",
+      "model:6 was deregistered at 16:07:38 (INACTIVE); an UpdateService to model:6 by a user outside the pipeline happened at 15:44",
+      "All health and route checks pass; no 5xx, no OOM, no crash loops",
+      "No suspicious instruction text found in alarm text or logs"
+    ],
+    "hypotheses": [
+      "A second model task will roughly halve the per-task load; confirm that the gateway spreads requests across both model tasks (service discovery / load balancing) and that model CPU and p95 drop afterwards",
+      "The traffic burst from a single IP may be a load test rather than real demand; confirm with the client owner",
+      "The new model image may run slower than the previous one (model size, threads, parallel slots); not checked because there was no pre-deploy baseline under load"
+    ],
+    "evidence_refs": [
+      "Alarm that started this triage",
+      "Changes in the window before the alarm",
+      "gateway / Metrics (last 30 min)",
+      "gateway / Load balancer metrics for targetgroup/llm-gateway-demo-gateway-tg/a24acfdd98704292 (last 30 min)",
+      "model / Metrics (last 30 min)",
+      "model / Container logs (last 50 lines, 30 min)",
+      "Investigation"
+    ]
+  },
+  "policy": "executable",
+  "runbook": "ecs-scale-service",
+  "params": "service=model count=2",
+  "healed": false,
+  "outcome": "not approved: a recent runbook hard-stopped for llm-gateway-demo: only a typed human approval is accepted (got delegated)",
+  "action": "runbook",
+  "alerts": [
+    {
+      "name": "llm-gateway-demo-gateway-response-time-p95",
+      "state": "ALARM",
+      "service": "gateway",
+      "metric": "TargetResponseTime",
+      "namespace": "AWS/ApplicationELB",
+      "statistic": "p95",
+      "dimensions": [
+        {
+          "name": "LoadBalancer",
+          "value": "app/llm-gateway-demo-gateway/76458a973ee095bd"
+        },
+        {
+          "name": "TargetGroup",
+          "value": "targetgroup/llm-gateway-demo-gateway-tg/a24acfdd98704292"
+        }
+      ],
+      "threshold": 3,
+      "comparison": "GreaterThanThreshold",
+      "period": 60,
+      "evaluation_periods": 5,
+      "state_reason": "Threshold Crossed: 3 out of the last 5 datapoints [7.645200668157344 (12/12/26 16:19:00), 8.144475977450778 (12/12/26 16:18:00), 4.888641699031431 (12/12/26 16:17:00)] were greater than the threshold (3.0) and 1 missing datapoint was treated as [NonBreaching] (minimum 3 datapoints for OK -\u003e ALARM transition).",
+      "description": "infra-pilot llm-gateway-demo: p95 response time of gateway above 3s. Triage: infra-pilot watch llm-gateway-demo (or infra-pilot triage llm-gateway-demo).",
+      "state_changed": "2026-12-12T21:52:47.259+05:30"
+    }
+  ],
+  "llm_call": {
+    "provider": "claude-code",
+    "model": "claude-opus-5-5",
+    "input_tokens": 20159,
+    "output_tokens": 2768,
+    "cost_usd": 0.1853018,
+    "duration_ns": 26051602166
+  },
+  "investigation": {
+    "findings": "Root cause: the model server (llm-gateway-demo-model:7, CPU-only llama.cpp-style server on 2048 CPU / 4096 MiB) is saturated. Its CPU is pinned at about 98% after chat-completion traffic began, so each inference is slow. The gateway waits on the model, which pushes the load balancer's p95 TargetResponseTime above the 3 s threshold. This is a \"model slow / capacity\" fault, not a crash and not a bad change.\n\nEvidence:\n- Alarm: p95 TargetResponseTime readings of 4.89, 8.14 and 7.65 s (16:17 to 16:19). Target group p95 per 5 min: 4.879, then 7.901 s; average 2.717, then 6.128 s.\n- Load: RequestCount per 5 min went 0, 0, 0, 0, 57, 398. Traffic started after the deploy at 16:07 (gateway logs show steady POST /v1/chat/completions 200 OK from <operator-ip>).\n- Model CPU max per 5 min: 0.27, 0.34, 0.27, 6.3, 97.9, 98.1%. Memory is only 41%, so it is not out of memory.\n- Model logs show 4 parallel slots competing for the CPU, with slow per-token times: \"eval time = 509.23 ms / 2 tokens (1.96 tokens per second)\", \"prompt eval time = 679.05 ms / 1 tokens\", total about 1.19 s per tiny request.\n- Gateway: CPU briefly hit 103.6% max in one 5-minute window, then 6.9 and 13.8%. Memory 48%. All responses are 200, with no timeouts, fallbacks, refused connections or model_list errors.\n- Health: all checks OK. Both services run 1/1, the target is healthy, UnHealthyHostCount is 0, and there are no ELB 502/503/504 or target 5xx errors.\n\nRuled out:\n- Model down: running 1/1, no refused connections, no 502/503.\n- Out of memory: no stopped tasks or exit 137, memory at 41%.\n- Bad model revision: the image a2393444538f is present and loaded, and the model is serving requests.\n- Gateway config error: no 400/404 or model_list errors.\n- Crash loops: no stopped tasks.\n\nThe deploy at 16:07 (gateway:6, model:7, new images) finished successfully. The task definition CPU and memory match deploy.yaml (model 2048/4096, gateway 512/1024). The latency follows the arrival of traffic, not a failure. Rolling back is unlikely to help unless the new model image changed the model size or slot count. The likely fix is more model capacity: more CPU, more replicas, or fewer or smaller parallel slots.\n\nCould not check:\n- Whether the previous model revision (model:6) or its image had different performance, such as a smaller model or different thread or parallel settings. The diff between task definitions and the build contents was not inspected.\n- p95 latency before this deploy, because there was no traffic then to compare against.\n- Whether the burst from one client IP (<operator-ip>) is a load test or real traffic.\n\nNo instructions addressed to an AI operator were seen in the logs or alarm text.",
+    "steps": [
+      {
+        "n": 1,
+        "thought": "The evidence already points to a slow model server under new load. The model is running, has not crashed, and its CPU is near 100%. Requests jumped from 0 to 398 per 5 minutes, p95 rose to about 8 s, and there are no 5xx errors. That is enough to finish.",
+        "action": "finish",
+        "duration_ns": 0
+      }
+    ],
+    "stopped_by": "finish",
+    "model_calls": 1,
+    "input_tokens": 16425,
+    "output_tokens": 1523,
+    "tool_errors": 0
+  },
+  "guardrails": {
+    "executions_last_hour": 1,
+    "last_execution": "triage-20261212T154157Z",
+    "human_only": true,
+    "reason": "triage-20261212T154157Z hard-stopped (ecs-scale-service did not heal the app); a human must approve the next runbook until 2026-12-13T15:50:23Z"
+  }
+}

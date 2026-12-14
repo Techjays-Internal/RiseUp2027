@@ -1,0 +1,28 @@
+{
+  "cloud": "aws",
+  "runtime": "vm",
+  "reason": "The app is a single stateless Django WSGI service on port 8000, but it keeps its data in an embedded SQLite file (config/settings.py:79). That file needs a persistent disk: Fargate task storage and Lambda /tmp are wiped on every restart or redeploy, which would silently lose the data. One small Graviton EC2 instance with an EBS volume keeps the SQLite file across restarts and sits behind the required ALB in a private subnet. It costs about $56/month, against about $58 for Fargate with data that doesn't survive restarts and about $70 for Fargate plus RDS PostgreSQL. All figures are approximate list prices and should be checked with Infracost. No instructions were found in the repository content.",
+  "estimates": [
+    {
+      "option": "aws:vm – EC2 t4g.micro + EBS (SQLite on disk) behind ALB",
+      "monthly_usd": 56,
+      "assumptions": "Approximate us-east-1 list prices, always on for 730 h. EC2 t4g.micro (2 vCPU burst, 1 GiB) ~$6.10; 8 GB gp3 EBS ~$0.65; ALB ~$16 plus minimal LCU usage; one NAT gateway ~$33 ($0.045/h) plus minimal data. Assumes Django runs under gunicorn with 1–2 workers. ECR storage and logs are negligible."
+    },
+    {
+      "option": "aws:serverless-container – ECS Fargate (SQLite on ephemeral storage) behind ALB",
+      "monthly_usd": 58,
+      "assumptions": "1 ARM64 task with 0.25 vCPU and 0.5 GB: 0.25×$0.040×730 ≈ $7.30 plus 0.5×$0.0044×730 ≈ $1.60, so ~$8.90. ALB ~$16, NAT ~$33. SQLite data is lost on every task restart or deploy, so this only works as a throwaway demo. Approximate list prices."
+    },
+    {
+      "option": "aws:serverless-container – ECS Fargate + RDS PostgreSQL 16 db.t4g.micro",
+      "monthly_usd": 70,
+      "assumptions": "Same Fargate task (~$8.90), ALB ~$16, NAT ~$33, plus RDS db.t4g.micro ~$12 with 20 GB gp3 storage (~$2.30). Needs a code change to point DATABASES at PostgreSQL (e.g. a DATABASE_URL setting) and to run migrations. Approximate list prices."
+    }
+  ],
+  "alternatives": [
+    "aws:serverless-container (ECS Fargate) + RDS PostgreSQL db.t4g.micro: the most durable and scalable path, but the app must move from SQLite to PostgreSQL first (about $14 more per month).",
+    "aws:serverless-container (ECS Fargate) with SQLite on ephemeral storage: cheap and simple, but the data is lost on every restart, so only suitable for a throwaway demo.",
+    "aws:function (Lambda + API Gateway with a WSGI adapter): lowest idle cost, but SQLite in /tmp isn't persistent or shared between instances, so it would also need RDS or DynamoDB.",
+    "aws:kubernetes (EKS): fits, but the ~$73/month control plane plus nodes is too much for one service."
+  ]
+}

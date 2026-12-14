@@ -1,0 +1,268 @@
+# Terraform and policy checks: runs on every push and pull request.
+#
+#   fmt       terraform fmt -check over modules/, every deployments/*/terraform root and llmops/infra
+#   validate  terraform init -backend=false + validate on every module, module example,
+#             deployment root and llmops/infra (scripts/ci-validate.sh), with a shared provider cache
+#   test      terraform test on every module test file that uses mock providers (plan-only, offline);
+#             the other module tests apply against the local emulators and run with `make module-test`
+#   policy    conftest verify + conftest test, Checkov with the custom checks and the risk-register
+#             skips, and TFLint, invoked as the pipeline gates do (scripts/ci-policy.sh)
+#
+#   gate      one result for the whole workflow: fails only if a job failed or was cancelled, so jobs
+#             skipped by the path filter (changes job) keep the workflow green
+#
+# The checks skip when no Terraform, policy, risk-register or CI file changed; they always run on push
+# to main. On pull requests validate and policy run only on the Terraform directories the change touches
+# (scripts/tf-changed-dirs.sh, passed in CI_TF_DIRS); on main, schedule and manual runs they check every
+# root. The terraform test job (mock providers) always runs every module test file.
+#
+# No cloud credentials and no state backend: nothing here can plan or apply against a real account.
+# The same checks run locally with `make ci` (see ci/README.md). ci/workflows/ mirrors this file.
+name: terraform
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TERRAFORM_VERSION: 1.17.2
+  TFLINT_VERSION: v0.66.0
+  CHECKOV_VERSION: 3.4.11
+  CONFTEST_VERSION: 0.71.1
+  # sha256 of conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz from the release's checksums.txt
+  CONFTEST_SHA256: c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read   # paths-filter lists pull request files through the API
+    outputs:
+      # Empty when the filter step is skipped or fails: run everything (fail open).
+      terraform: ${{ steps.filter.outputs.terraform || 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')
+        continue-on-error: true
+        with:
+          # Everything ci-validate.sh, ci-policy.sh and the test job read, plus the workflows
+          # (ci-validate.sh checks the .github/workflows = ci/workflows mirror).
+          filters: |
+            terraform:
+              - 'modules/**'
+              - 'deployments/**'
+              - 'examples/**'
+              - 'llmops/infra/**'
+              - 'policies/**'
+              - 'docs/examples/blocked-plan/**'
+              - 'infra-pilot.yaml'
+              - 'infra-pilot.aws.yaml'
+              - 'scripts/ci-validate.sh'
+              - 'scripts/ci-policy.sh'
+              - 'scripts/risk-skips.py'
+              - '.github/workflows/**'
+              - 'ci/workflows/**'
+
+  fmt:
+    needs: changes
+    if: >-
+      needs.changes.outputs.terraform == 'true' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: terraform fmt -check
+        run: |
+          targets="modules"
+          for d in deployments/*/terraform examples llmops/infra; do [ -d "$d" ] && targets="$targets $d"; done
+          # shellcheck disable=SC2086 # $targets is a space-separated directory list
+          terraform fmt -check -recursive -diff $targets
+
+  validate:
+    needs: changes
+    if: >-
+      needs.changes.outputs.terraform == 'true' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.tf-plugin-cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Pull requests need the base branch to work out which Terraform directories changed.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+      - name: Terraform directories this pull request touches
+        id: dirs
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          # scripts/tf-changed-dirs.sh: changed roots/modules plus every root that sources a changed
+          # module; every directory when a shared input (policies, CI scripts, risk register) changed.
+          dirs="$(scripts/tf-changed-dirs.sh "origin/${BASE_REF}" | tr '\n' ' ')"
+          echo "dirs=${dirs}" >> "$GITHUB_OUTPUT"
+          echo "Directories: ${dirs:-none (no Terraform affected)}"
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Create the provider cache directory
+        run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+      # Keyed exactly on the committed lock files: no restore-keys prefix and no
+      # TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE, so a cached provider is used only when it
+      # matches the committed lock files (SEC-21). Per-job prefix: validate and test cache different sets.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: tf-plugins-validate-${{ runner.os }}-${{ env.TERRAFORM_VERSION }}-${{ hashFiles('**/.terraform.lock.hcl') }}
+      - name: init -backend=false + validate (changed directories on pull requests, every root otherwise)
+        if: github.event_name != 'pull_request' || steps.dirs.outputs.dirs != ''
+        env:
+          SKIP_FMT: "1"
+          CI_TF_DIRS: ${{ steps.dirs.outputs.dirs }}
+        run: scripts/ci-validate.sh
+
+  test:
+    needs: changes
+    if: >-
+      needs.changes.outputs.terraform == 'true' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.tf-plugin-cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Create the provider cache directory
+        run: mkdir -p "$TF_PLUGIN_CACHE_DIR"
+      # Keyed exactly on the committed lock files, no restore-keys, no
+      # TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE (SEC-21).
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.TF_PLUGIN_CACHE_DIR }}
+          key: tf-plugins-test-${{ runner.os }}-${{ env.TERRAFORM_VERSION }}-${{ hashFiles('**/.terraform.lock.hcl') }}
+      - name: terraform test (mock-provider test files)
+        run: |
+          # Only files that declare mock_provider run here: they plan against mocks and need no
+          # emulator or cloud account. Fails if none are found, so a rename cannot silently skip them.
+          files="$(grep -l '^mock_provider' modules/*/*/tests/*.tftest.hcl || true)"
+          [ -n "$files" ] || { echo "::error::no mock-provider module tests found"; exit 1; }
+          fail=0
+          for f in $files; do
+            dir="${f%/tests/*}"
+            echo "::group::$f"
+            if (cd "$dir" && terraform init -backend=false -input=false -no-color >/dev/null \
+                  && terraform test -no-color -filter="tests/$(basename "$f")"); then
+              echo "ok       $f"
+            else
+              echo "::error::terraform test failed: $f"; fail=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$fail"
+
+  policy:
+    needs: changes
+    if: >-
+      needs.changes.outputs.terraform == 'true' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+      - name: Terraform directories this pull request touches
+        id: dirs
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          # scripts/tf-changed-dirs.sh: changed roots/modules plus every root that sources a changed
+          # module; every directory when a shared input (policies, CI scripts, risk register) changed.
+          dirs="$(scripts/tf-changed-dirs.sh "origin/${BASE_REF}" | tr '\n' ' ')"
+          echo "dirs=${dirs}" >> "$GITHUB_OUTPUT"
+          echo "Directories: ${dirs:-none (no Terraform affected)}"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip   # Checkov wheels; the pinned CHECKOV_VERSION lives in this file
+          cache-dependency-path: .github/workflows/terraform.yml
+      - name: Install Checkov ${{ env.CHECKOV_VERSION }}
+        run: pip install --disable-pip-version-check "checkov==${CHECKOV_VERSION}"
+      - name: Install Conftest ${{ env.CONFTEST_VERSION }}
+        run: |
+          curl -sSfL -o /tmp/conftest.tgz \
+            "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
+          echo "${CONFTEST_SHA256}  /tmp/conftest.tgz" | sha256sum -c -
+          tar -xzf /tmp/conftest.tgz -C /tmp conftest
+          sudo install /tmp/conftest /usr/local/bin/conftest
+          conftest --version
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+      # TFLint ruleset plugins (tflint --init in ci-policy.sh), keyed on the TFLint configs that pin them.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.tflint.d/plugins
+          key: tflint-plugins-${{ runner.os }}-${{ env.TFLINT_VERSION }}-${{ hashFiles('policies/tflint/*.hcl') }}
+      - name: conftest, checkov and tflint, as the pipeline gates run them
+        if: github.event_name != 'pull_request' || steps.dirs.outputs.dirs != ''
+        env:
+          CI_TF_DIRS: ${{ steps.dirs.outputs.dirs }}
+          GITHUB_TOKEN: ${{ github.token }}   # TFLint downloads its pinned AWS ruleset from GitHub
+          ENVIRONMENT: dev                    # risk-register environment of the generated roots
+        run: scripts/ci-policy.sh
+
+  gate:
+    needs: [changes, fmt, validate, test, policy]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any job failed or was cancelled (skipped is fine)
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          case " $RESULTS " in
+            *" failure "*|*" cancelled "*) echo "::error::a terraform job failed or was cancelled"; exit 1 ;;
+          esac

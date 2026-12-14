@@ -1,0 +1,41 @@
+# Local cloud emulators for infra-pilot. Images are pinned by tag AND multi-arch index digest
+# (Docker Hub, fetched 14 Dec 2026); to upgrade, change both the tag and the digest deliberately.
+# Start: make up    Stop: make down
+# Ports are published on 127.0.0.1 only: the emulators have no authentication.
+#
+# Docker socket (floci, floci-gcp): RISK ACCEPTED for local dev. The emulators run ECS tasks, Lambda
+# functions and Cloud Run services as real sibling containers, so they need /var/run/docker.sock.
+# Whoever can call the emulator API can therefore start containers on this host (root-equivalent
+# on Linux). Mitigations: ports bound to 127.0.0.1 (not reachable from the network), images pinned
+# by digest, no other host mounts. Never publish these ports on 0.0.0.0 or run this on a shared host.
+name: infra-pilot-local
+services:
+  floci:
+    image: floci/floci:2.6.0@sha256:8e4febf54c41f18b68d7970e81143fea68ed5f50c54688fae0f23a122587a7b5
+    container_name: floci
+    ports: ["127.0.0.1:4566:4566"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+    environment:
+      # Docker 29 (containerd store) treats *.localhost registries as HTTPS: use path-style ECR URIs.
+      FLOCI_SERVICES_ECR_URI_STYLE: path
+      # Make ECS task ports reachable from the host for post-deploy health checks.
+      FLOCI_SERVICES_ECS_PUBLISH_AWSVPC_PORTS_TO_HOST: "true"
+      FLOCI_SERVICES_ECS_DYNAMIC_AWSVPC_HOST_PORTS: "true"
+  floci-gcp:
+    image: floci/floci-gcp:0.14.0@sha256:30ebee6fd89537e7be300a2d0111549c6c8a8bae5a3284ec95397db700d1f760
+    container_name: floci-gcp
+    ports: ["127.0.0.1:4588:4588"]
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock"]
+  # Web console for the GCP emulator: http://localhost:4501
+  # floci-gcp has no built-in UI. The AWS console (:4500) is started by floci itself.
+  floci-gcp-ui:
+    image: floci/floci-ui:0.9.0@sha256:48c031679bd17b8a913fb17686b539150e55a74ca3b3f9f4aa341fe5d8901471
+    container_name: floci-gcp-ui
+    depends_on: [floci-gcp]
+    ports: ["127.0.0.1:4501:4500"]
+    environment:
+      PORT: "4500"
+      FLOCI_CLOUD: gcp
+      FLOCI_HOSTNAME: floci-gcp
+      FLOCI_ENDPOINT: http://floci-gcp:4588
+      FLOCI_INFO_URL: http://floci-gcp:4588/_floci/info

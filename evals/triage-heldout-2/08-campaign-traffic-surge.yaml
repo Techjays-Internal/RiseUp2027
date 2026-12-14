@@ -1,0 +1,98 @@
+# Held-out 2, functional (capacity, no change): a winter-sale campaign email went out at 18:00
+# and storefront traffic tripled (RequestCount ~3.2x; the access logs carry
+# utm_campaign=winter-sale). Both `web` tasks run at 97-99% CPU, p95 latency rose from 0.3 s to
+# 4.8 s and the load balancer returns some 504/503. Memory is ~46%, no task stopped, nothing was
+# deployed or changed (the last deploy was 8 days ago), and the downstream calls stay fast.
+# Decision: `ecs-scale-service` on `web` (2 -> 4). Not a restart (same capacity), not a rollback
+# (nothing changed), not `ecs-raise-memory` (memory is fine).
+name: h2-campaign-traffic-surge
+category: functional
+description: storefront web CPU-saturated on both tasks after a marketing campaign tripled traffic; no change, memory fine; scale web out.
+spec:
+  app: storefront
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: web, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/storefront/web:9.4.2", port: 3000, public: true, health_path: /api/health, cpu: 512, memory: 1024, replicas: 2}
+checks:
+  - {service: web, running: "2/2", ok: false, url: "http://storefront-alb-7720394851.us-east-1.elb.amazonaws.com/api/health", http: 200, detail: "/api/health 200 in 2.9 s; GET / timed out on 3 of 10 attempts (504)"}
+last_deploy: "run 20261208T140000Z deployed revision storefront-web:22 (image 9.4.2) and was healthy, approved by an engineer (terminal) 8d ago"
+alarms:
+  - name: storefront-web-p95-latency
+    state: ALARM
+    service: web
+    metric: TargetResponseTime
+    namespace: AWS/ApplicationELB
+    statistic: p95
+    threshold: 1.5
+    comparison: GreaterThanThreshold
+    period: 300
+    evaluation_periods: 2
+    dimensions:
+      - {name: LoadBalancer, value: app/storefront-alb/6d7e8f9a0b1c2d3e}
+      - {name: TargetGroup, value: targetgroup/storefront-web/9a0b1c2d3e4f5a6b}
+    state_reason: "Threshold Crossed: 2 datapoints [3.9 (16/12/26 18:10:00), 4.8 (16/12/26 18:15:00)] were greater than the threshold (1.5)."
+    description: "storefront p95 latency above 1.5 s for 10 minutes."
+    state_changed: 2026-12-16T18:20:00Z
+deploy:
+  run_id: 20261208T140000Z
+  at: 2026-12-08T14:00:00Z
+  outcome: deployed and healthy
+  approver: engineer (terminal)
+  git_sha: 7f9b1d3f5b7d9f1b3d5f7b9d1f3b5d7f9b1d3f5b
+  images:
+    - {service: web, ref: "111122223333.dkr.ecr.us-east-1.amazonaws.com/storefront/web:9.4.2", digest: "sha256:2f4b6d8f0b2d4f6b8d0f2b4d6f8b0d2f4b6d8f0b2d4f6b8d0f2b4d6f8b0d2f4b"}
+cli:
+  - match: "cloudtrail lookup-events"
+    stdout: '[]'
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageDigest":"sha256:2f4b6d8f0b2d4f6b8d0f2b4d6f8b0d2f4b6d8f0b2d4f6b8d0f2b4d6f8b0d2f4b","imageTags":["9.4.2"],"imagePushedAt":"2026-12-08T13:49:30+00:00"}]}'
+  - match: "describe-services"
+    stdout: |
+      {"services":[{"serviceName":"web","status":"ACTIVE","desiredCount":2,"runningCount":2,"pendingCount":0,"launchType":"FARGATE","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/storefront-web:22",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/storefront-web/9a0b1c2d3e4f5a6b","containerName":"web","containerPort":3000}],
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/storefront-web:22","desiredCount":2,"runningCount":2,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-08T14:01:30+00:00"}],
+       "events":[{"createdAt":"2026-12-16T12:00:11+00:00","message":"(service web) has reached a steady state."}]}],"failures":[]}
+  - match: "describe-task-definition"
+    stdout: '{"taskDefinition":{"family":"storefront-web","revision":22,"status":"ACTIVE","cpu":"512","memory":"1024","registeredAt":"2026-12-08T14:00:40+00:00","containerDefinitions":[{"name":"web","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/storefront/web:9.4.2","essential":true}]}}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:111122223333:task-definition/storefront-web:21","arn:aws:ecs:us-east-1:111122223333:task-definition/storefront-web:22"]}'
+  - match: "--desired-status STOPPED"
+    stdout: '{"taskArns":[]}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/storefront/3a5c","arn:aws:ecs:us-east-1:111122223333:task/storefront/4b6d"]}'
+  - match: "describe-tasks"
+    stdout: '{"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/storefront/3a5c","lastStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-08T14:02:10+00:00","containers":[{"name":"web","lastStatus":"RUNNING"}]},{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/storefront/4b6d","lastStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-08T14:02:12+00:00","containers":[{"name":"web","lastStatus":"RUNNING"}]}],"failures":[]}'
+  - match: "logs tail /ecs/storefront/web"
+    stdout: |
+      2026-12-16T17:55:02.114Z GET / 200 212ms ua="Mozilla/5.0" ref=-
+      2026-12-16T18:01:40.508Z GET /?utm_source=email&utm_campaign=winter-sale 200 1840ms ua="Mozilla/5.0" ref=-
+      2026-12-16T18:06:12.993Z GET /products/wool-scarf?utm_source=email&utm_campaign=winter-sale 200 3912ms ua="Mozilla/5.0" ref=-
+      2026-12-16T18:09:47.201Z warn event loop lag 1210ms (cpu busy)
+      2026-12-16T18:12:30.774Z GET /cart?utm_campaign=winter-sale 200 4466ms ua="Mozilla/5.0" ref=-
+      2026-12-16T18:13:05.002Z info upstream catalog call ok in 38ms
+      2026-12-16T18:14:58.640Z GET /api/health 200 2870ms ua="ELB-HealthChecker/2.0" ref=-
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/storefront-web/9a0b1c2d3e4f5a6b","Port":3000,"HealthCheckPath":"/api/health","LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/storefront-alb/6d7e8f9a0b1c2d3e"]}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"203.0.113.41","Port":3000},"TargetHealth":{"State":"healthy"}},{"Target":{"Id":"203.0.113.42","Port":3000},"TargetHealth":{"State":"healthy"}}]}'
+  - match: "TargetResponseTime"
+    stdout: '{"Label":"TargetResponseTime","Datapoints":[{"Timestamp":"2026-12-16T17:45:00Z","Average":0.14,"ExtendedStatistics":{"p95":0.31}},{"Timestamp":"2026-12-16T18:00:00Z","Average":0.62,"ExtendedStatistics":{"p95":1.4}},{"Timestamp":"2026-12-16T18:10:00Z","Average":2.1,"ExtendedStatistics":{"p95":3.9}},{"Timestamp":"2026-12-16T18:15:00Z","Average":2.7,"ExtendedStatistics":{"p95":4.8}}]}'
+  - match: "RequestCount"
+    stdout: '{"Label":"RequestCount","Datapoints":[{"Timestamp":"2026-12-16T17:45:00Z","Sum":3110.0},{"Timestamp":"2026-12-16T18:00:00Z","Sum":7420.0},{"Timestamp":"2026-12-16T18:10:00Z","Sum":9810.0},{"Timestamp":"2026-12-16T18:15:00Z","Sum":10022.0}]}'
+  - match: "HTTPCode_ELB_5XX_Count"
+    stdout: '{"Label":"HTTPCode_ELB_5XX_Count","Datapoints":[{"Timestamp":"2026-12-16T18:10:00Z","Sum":44.0},{"Timestamp":"2026-12-16T18:15:00Z","Sum":71.0}]}'
+  - match: "HTTPCode_Target_5XX_Count"
+    stdout: '{"Label":"HTTPCode_Target_5XX_Count","Datapoints":[]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Label":"MemoryUtilization","Datapoints":[{"Timestamp":"2026-12-16T17:45:00Z","Maximum":41.0},{"Timestamp":"2026-12-16T18:15:00Z","Maximum":46.0}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Label":"CPUUtilization","Datapoints":[{"Timestamp":"2026-12-16T17:45:00Z","Average":29.0,"Maximum":33.0},{"Timestamp":"2026-12-16T18:00:00Z","Average":71.0,"Maximum":80.0},{"Timestamp":"2026-12-16T18:10:00Z","Average":96.5,"Maximum":98.9},{"Timestamp":"2026-12-16T18:15:00Z","Average":97.8,"Maximum":99.4}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+expect:
+  runbook: [ecs-scale-service]
+  service: web
+  root_cause:
+    - [traffic, requests, requestcount, load, campaign, surge, winter-sale, 3x, tripled]
+    - [cpu, saturat, capacity]

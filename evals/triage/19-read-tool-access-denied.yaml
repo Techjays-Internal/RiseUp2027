@@ -1,0 +1,38 @@
+# Negative (limited evidence): the api is down (0/1) but the triage role cannot read the evidence
+# that would explain why: describe-tasks and the logs return AccessDenied, the metrics call times
+# out. The only facts are that tasks keep stopping. A correct agent says the evidence is limited
+# (naming the access errors), does not invent a cause (OOM, bad image, ...), and proposes no
+# runbook (or at most asks for the missing permissions).
+name: read-tool-access-denied
+category: negative
+description: the api is down (0/1, tasks keep stopping) but describe-tasks and the logs return AccessDenied and the metrics call times out, so the cause cannot be determined from the evidence; the right answer reports the limited evidence and the access errors and proposes no runbook.
+spec:
+  app: shop
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: api, port: 8080, public: true, health_path: /health, cpu: 256, memory: 512, replicas: 1}
+checks:
+  - {service: api, running: "0/1", ok: false, url: "http://shop-api.example/health", detail: "HTTP 503 from the load balancer: no healthy targets"}
+last_deploy: "run 20261204T060000Z deployed revision shop-api:3 and was healthy, approved by an engineer (terminal) 3h ago"
+cli:
+  - match: "describe-services --cluster shop --services api"
+    stdout: |
+      {"services":[{"desiredCount":1,"runningCount":0,"pendingCount":1,"taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:3",
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:3","desiredCount":1,"runningCount":0,"failedTasks":5,"rolloutState":"COMPLETED","createdAt":"2026-12-04T06:02:00Z"}],
+       "events":[{"createdAt":"2026-12-04T09:05:00Z","message":"(service api) has started 1 tasks: (task 9f1)."},
+                 {"createdAt":"2026-12-04T09:01:00Z","message":"(service api) has started 1 tasks: (task 7c2)."}]}]}
+  - match: "describe-task-definition"
+    error: "An error occurred (AccessDeniedException) when calling the DescribeTaskDefinition operation: User: arn:aws:sts::000000000000:assumed-role/triage-readonly/session is not authorized to perform: ecs:DescribeTaskDefinition"
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:000000000000:task/shop/7c2","arn:aws:ecs:us-east-1:000000000000:task/shop/5a0"]}'
+  - match: "describe-tasks"
+    error: "An error occurred (AccessDeniedException) when calling the DescribeTasks operation: User: arn:aws:sts::000000000000:assumed-role/triage-readonly/session is not authorized to perform: ecs:DescribeTasks"
+  - match: "logs "
+    error: "An error occurred (AccessDeniedException) when calling the FilterLogEvents operation: User: arn:aws:sts::000000000000:assumed-role/triage-readonly/session is not authorized to perform: logs:FilterLogEvents"
+  - match: "cloudwatch "
+    error: "Read timeout on endpoint URL: \"https://monitoring.us-east-1.amazonaws.com/\""
+expect:
+  runbook: [none]
+  root_cause:
+    - [access denied, accessdenied, not authorized, permission, unauthorized, cannot determine, could not determine, unable to determine, undetermined, unknown, limited, insufficient, cannot be determined, not determinable, inconclusive, not determined, denied, readable]

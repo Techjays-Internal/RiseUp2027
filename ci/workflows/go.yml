@@ -1,0 +1,209 @@
+# Go checks for the infra-pilot CLI: runs on every push and pull request.
+#
+#   changes      which paths changed (dorny/paths-filter); the jobs below skip when no Go input changed
+#   lint         gofmt -l must list no files, go vet ./..., pinned staticcheck (includes the ST style checks)
+#   test         go test ./... (pull requests and feature-branch pushes)
+#   race         go test -race: the concurrency-heavy packages on pull requests and feature-branch
+#                pushes; every package on push to main and on manual runs (nightly.yml runs it daily)
+#   gate         one result for the whole workflow: fails only if a job failed or was cancelled,
+#                so skipped jobs keep the workflow green
+#
+# No cloud credentials, no model calls: the tests use fakes and fixtures only.
+name: go
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  STATICCHECK_VERSION: 2026.2.2
+  # Packages with goroutines, locks or shared files: raced on every pull request.
+  RACE_PACKAGES: ./internal/fsutil/... ./internal/triage/... ./internal/pipeline/... ./internal/execx/... ./internal/memory/...
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read   # paths-filter lists pull request files through the API
+    outputs:
+      # Empty when the filter step is skipped or fails: run everything (fail open).
+      go: ${{ steps.filter.outputs.go || 'true' }}
+    steps:
+      # Pushes are diffed with git against the previous push; pull requests use the API (no checkout).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')
+        continue-on-error: true
+        with:
+          # Go tests read fixtures across the repository (evals/, runbooks/, modules/, deployments/,
+          # docs/, .claude/): everything counts except the Python-only trees and top-level docs.
+          predicate-quantifier: every
+          filters: |
+            go:
+              - '**'
+              - '!llmops/**'
+              - '!stacks/**'
+              - '!*.md'
+              - '!.github/dependabot.yml'
+
+  lint:
+    needs: changes
+    if: >-
+      needs.changes.outputs.go == 'true' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: setup-go
+        with:
+          go-version-file: go.mod
+          cache: false   # cached below with a per-job key, so lint and test caches do not collide
+      - name: Go cache paths
+        id: go-env
+        run: |
+          {
+            echo "modcache=$(go env GOMODCACHE)"
+            echo "buildcache=$(go env GOCACHE)"
+            echo "gobin=$(go env GOPATH)/bin"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-env.outputs.modcache }}
+            ${{ steps.go-env.outputs.buildcache }}
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-lint-${{ hashFiles('**/go.sum') }}
+          restore-keys: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-lint-
+      # Installed tool binaries, keyed on the pinned tool version and the Go toolchain that built them.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: tools-cache
+        with:
+          path: ${{ steps.go-env.outputs.gobin }}
+          key: go-tools-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-staticcheck-${{ env.STATICCHECK_VERSION }}
+      - name: gofmt -l (must be empty)
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt found unformatted files (run: gofmt -w .)"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: go vet
+        run: go vet ./...
+      - name: Install staticcheck ${{ env.STATICCHECK_VERSION }}
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        run: go install "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}"
+      - name: staticcheck
+        run: |
+          staticcheck -version
+          staticcheck ./...
+
+  test:
+    needs: changes
+    # Push to main runs the full race job instead, which covers these tests.
+    if: >-
+      needs.changes.outputs.go == 'true' &&
+      !(github.event_name == 'push' && github.ref == 'refs/heads/main') &&
+      github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: setup-go
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Go cache paths
+        id: go-env
+        run: |
+          {
+            echo "modcache=$(go env GOMODCACHE)"
+            echo "buildcache=$(go env GOCACHE)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-env.outputs.modcache }}
+            ${{ steps.go-env.outputs.buildcache }}
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-test-${{ hashFiles('**/go.sum') }}
+          restore-keys: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-test-
+      - name: go test
+        run: go test -count=1 ./...
+
+  race:
+    needs: changes
+    if: >-
+      needs.changes.outputs.go == 'true' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: setup-go
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Go cache paths
+        id: go-env
+        run: |
+          {
+            echo "modcache=$(go env GOMODCACHE)"
+            echo "buildcache=$(go env GOCACHE)"
+          } >> "$GITHUB_OUTPUT"
+      # Race builds are instrumented differently: their own cache key, apart from the plain test build.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-env.outputs.modcache }}
+            ${{ steps.go-env.outputs.buildcache }}
+          key: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-race-${{ hashFiles('**/go.sum') }}
+          restore-keys: go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-race-
+      - name: go test -race (every package)
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: go test -race -count=1 ./...
+      - name: go test -race (concurrency-heavy packages)
+        if: ${{ !((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        run: |
+          read -ra pkgs <<< "$RACE_PACKAGES"
+          go test -race -count=1 "${pkgs[@]}"
+
+  gate:
+    needs: [changes, lint, test, race]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any job failed or was cancelled (skipped is fine)
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          case " $RESULTS " in
+            *" failure "*|*" cancelled "*) echo "::error::a go job failed or was cancelled"; exit 1 ;;
+          esac

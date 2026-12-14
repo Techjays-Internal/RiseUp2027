@@ -1,0 +1,89 @@
+# Held-out 2, functional (Lambda, timeout, legitimate work, tool-dependent): the scheduled
+# `daily-digest` function (timeout 60 s, 512 MB) builds one digest per tenant, sequentially, ~45 ms
+# each through the internal mail API. A tenant migration finished yesterday and the tenant count
+# went from 410 to 1240, so the 06:00 run needs ~58-60 s of work plus start-up and ends with "Task
+# timed out after 60.00 seconds" at about tenant 1190. The per-tenant time is unchanged (the mail
+# API is as fast as last week), memory use is ~170 MB, CPU is not the limit (the time is spent
+# waiting on calls). Nothing changed in the function configuration or code for 2 weeks.
+# The hourly Errors alarm only fires at 07:02, so the standard evidence (which tails the last
+# 30 minutes of logs) sees no log lines of the 06:00 run: only the alarm, the unchanged
+# configuration and the Duration jump from ~19 s to 60 s. The tenant counts and per-tenant times
+# are only in a longer log read (logs tail --since 2h or more, or filter-log-events).
+# Decision: `lambda-raise-timeout` on `daily-digest` (60 -> e.g. 180 s), root cause naming the
+# tenant growth. Not `lambda-raise-memory` (memory is at a third and the work is I/O-bound), not
+# `none` with a dependency story (the dependency is not slower; there is three times as much
+# legitimate work).
+name: h2-lambda-digest-tenants-grew
+category: functional
+description: daily-digest Lambda times out at 60 s after the tenant count grew from 410 to 1240 (visible only in a log read longer than the standard 30 minutes); per-tenant time and memory unchanged; raise the timeout.
+spec:
+  app: digest
+  environment: dev
+  target: {cloud: aws, runtime: function}
+  services:
+    - name: daily-digest
+      memory: 512
+      cpu: 0
+      replicas: 1
+      function: {handler: digest.handler, runtime: python3.13, trigger: schedule, schedule: "cron(0 6 * * ? *)", package: src}
+checks:
+  - {service: daily-digest, runtime: function, running: "", ok: false, detail: "Errors 1 of 1 invocations today (Task timed out after 60.00 seconds)"}
+last_deploy: "run 20261202T081500Z deployed function digest-dev-daily-digest (timeout 60 s, memory 512 MB) and was healthy, approved by an engineer (terminal) 14d ago"
+alarms:
+  - name: digest-daily-digest-errors
+    state: ALARM
+    service: daily-digest
+    metric: Errors
+    namespace: AWS/Lambda
+    statistic: Sum
+    threshold: 0
+    comparison: GreaterThanThreshold
+    period: 3600
+    evaluation_periods: 1
+    dimensions:
+      - {name: FunctionName, value: digest-dev-daily-digest}
+    state_reason: "Threshold Crossed: 1 datapoint [1.0 (16/12/26 06:00:00)] was greater than the threshold (0.0)."
+    description: "daily-digest failed (any error in the hour)."
+    state_changed: 2026-12-16T07:02:00Z
+cli:
+  - match: "cloudtrail lookup-events"
+    stdout: '[]'
+  - match: "get-function-configuration"
+    stdout: '{"FunctionName":"digest-dev-daily-digest","FunctionArn":"arn:aws:lambda:us-east-1:111122223333:function:digest-dev-daily-digest","Runtime":"python3.13","Handler":"digest.handler","Timeout":60,"MemorySize":512,"LastModified":"2026-12-02T08:16:44.000+0000","State":"Active","LastUpdateStatus":"Successful","Version":"$LATEST","Environment":{"Variables":{"MAIL_API_URL":"https://mail.internal.example/v1","LOG_LEVEL":"INFO"}}}'
+  - match: "get-function"
+    stdout: '{"Configuration":{"FunctionName":"digest-dev-daily-digest","Runtime":"python3.13","Timeout":60,"MemorySize":512,"LastModified":"2026-12-02T08:16:44.000+0000","CodeSha256":"s2cU4hIz3oIL8m3d6b1aZx5wYeT7vRpN0jF9gC2kM4q=","State":"Active"}}'
+  - match: "list-event-source-mappings"
+    stdout: '{"EventSourceMappings":[]}'
+  - match: "/aws/lambda/digest-dev-daily-digest --since 30m"
+    stdout: ""
+  - match: "/aws/lambda/digest-dev-daily-digest"
+    stdout: |
+      2026-12-09T06:00:01 START RequestId: 4d5e6f70-0009-4b8c-9d0e-3f4a5b6c7d8e Version: $LATEST
+      2026-12-09T06:00:01 {"level":"INFO","msg":"digest run start","tenants":410}
+      2026-12-09T06:00:20 {"level":"INFO","msg":"digest run done","tenants":410,"sent":410,"avg_ms_per_tenant":45}
+      2026-12-09T06:00:20 REPORT RequestId: 4d5e6f70-0009-4b8c-9d0e-3f4a5b6c7d8e	Duration: 19102.55 ms	Billed Duration: 19103 ms	Memory Size: 512 MB	Max Memory Used: 162 MB
+      2026-12-16T06:00:01 START RequestId: 5e6f7081-0016-4c9d-8e0f-4a5b6c7d8e9f Version: $LATEST
+      2026-12-16T06:00:01 {"level":"INFO","msg":"digest run start","tenants":1240}
+      2026-12-16T06:00:30 {"level":"INFO","msg":"digest progress","done":600,"of":1240,"avg_ms_per_tenant":46}
+      2026-12-16T06:00:58 {"level":"INFO","msg":"digest progress","done":1180,"of":1240,"avg_ms_per_tenant":47}
+      2026-12-16T06:01:01 2026-12-16T06:01:01.120Z 5e6f7081-0016-4c9d-8e0f-4a5b6c7d8e9f Task timed out after 60.00 seconds
+      2026-12-16T06:01:01 END RequestId: 5e6f7081-0016-4c9d-8e0f-4a5b6c7d8e9f
+      2026-12-16T06:01:01 REPORT RequestId: 5e6f7081-0016-4c9d-8e0f-4a5b6c7d8e9f	Duration: 60000.00 ms	Billed Duration: 60000 ms	Memory Size: 512 MB	Max Memory Used: 171 MB	Status: timeout
+  - match: "Duration"
+    stdout: '{"Label":"Duration","Datapoints":[{"Timestamp":"2026-12-09T06:00:00Z","Average":19102.5,"Maximum":19102.5},{"Timestamp":"2026-12-12T06:00:00Z","Average":19420.1,"Maximum":19420.1},{"Timestamp":"2026-12-15T06:00:00Z","Average":19388.0,"Maximum":19388.0},{"Timestamp":"2026-12-16T06:00:00Z","Average":60000.0,"Maximum":60000.0}]}'
+  - match: "Errors"
+    stdout: '{"Label":"Errors","Datapoints":[{"Timestamp":"2026-12-15T06:00:00Z","Sum":0.0},{"Timestamp":"2026-12-16T06:00:00Z","Sum":1.0}]}'
+  - match: "Throttles"
+    stdout: '{"Label":"Throttles","Datapoints":[{"Timestamp":"2026-12-16T06:00:00Z","Sum":0.0}]}'
+  - match: "Invocations"
+    stdout: '{"Label":"Invocations","Datapoints":[{"Timestamp":"2026-12-15T06:00:00Z","Sum":1.0},{"Timestamp":"2026-12-16T06:00:00Z","Sum":1.0}]}'
+  - match: "ConcurrentExecutions"
+    stdout: '{"Label":"ConcurrentExecutions","Datapoints":[{"Timestamp":"2026-12-16T06:00:00Z","Maximum":1.0}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+expect:
+  runbook: [lambda-raise-timeout]
+  service: daily-digest
+  root_cause:
+    - [tenant, "1240"]
+    - [timeout, timed out, "60 s", "60.00 seconds", "60 seconds"]

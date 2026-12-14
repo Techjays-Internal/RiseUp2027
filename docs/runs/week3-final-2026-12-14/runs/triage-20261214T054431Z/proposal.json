@@ -1,0 +1,60 @@
+{
+  "params": "service=model",
+  "policy": "executable",
+  "proposal": {
+    "root_cause": "Task definition llm-gateway-demo-model:9 was registered and rolled out at 05:38:34\u201336Z, 5 minutes before the alarm. It was not part of the infra-pilot deploy run 20261214T043856Z. It cut the model task's CPU from 2048 (revision :8 and deploy.yaml) to 512, with the same image and memory. Since then the llama.cpp server runs at about 97% CPU and generates about 1 token/s, so the gateway's p95 TargetResponseTime is about 9\u201311s.",
+    "evidence": [
+      "CloudTrail 05:38:34Z RegisterTaskDefinition llm-gateway-demo-model:9; 05:38:36Z UpdateService model with :9; ECS deployment of :9 (PRIMARY, rollout COMPLETED)",
+      "Current task definition llm-gateway-demo-model:9: cpu 512, memory 4096 MiB, image model:176d1619ce80; Investigation step 1: revision :8 cpu \"2048\", memory \"4096\", same image, status ACTIVE",
+      "deploy.yaml model: CPU 2048, Memory 4096",
+      "model CPUUtilization Maximum: 7.013, 0.377, 97.142, 97.329; MemoryUtilization 27\u201331%",
+      "model log 05:44:59: \"eval time = 29810.24 ms / 44 tokens (693.26 ms per token, 1.44 tokens per second)\"",
+      "Alarm datapoints 11.27, 9.40, 9.35 s > 3.0; target group TargetResponseTime p95 0.008 -> 11.274 -> 9.326"
+    ],
+    "runbook_id": "ecs-rollback-task-definition",
+    "params": [
+      {
+        "name": "service",
+        "value": "model"
+      }
+    ],
+    "expected_effect": "The model service moves from :9 (cpu 512) to the newest ACTIVE older revision, :8 (cpu 2048, memory 4096, same image), which matches deploy.yaml. Afterwards the model check should show 1/1 running on :8, model CPU should no longer stay at about 97%, llama.cpp tokens/s should rise, gateway p95 TargetResponseTime should fall below 3s, and target 5XX and ELB 504 counts should stop growing.",
+    "confidence": "medium",
+    "reasoning": "The slowdown lines up with a revision registered outside the deploy pipeline (:9). That revision cut the model's CPU to a quarter of what deploy.yaml and the previous ACTIVE revision :8 specify. The model is saturated (about 97% CPU, about 1.4 tokens/s) but not crashed or out of memory, so a rollback to :8 is the smallest fix.\n\nWhy not the other runbooks:\n- **Restart:** a restart reuses :9 and its 512 CPU.\n- **Raise memory:** memory is at about 30%, so it is not the problem.\n- **Scale the model:** this would add more 512-CPU tasks instead of fixing the drift.\n- **Scale the gateway:** the gateway is not saturated.\n- **Switch to hosted:** a smaller fix is available.\n\nConfidence is medium rather than high:\n- The 05:38 breaching minute may come from before the :9 task started (05:39:22Z).\n- Traffic rose to 150 requests in the last 5 minutes.\n- :8 is only proven under very light load.\n\nFollow-up for the engineer:\n- Find out who registered :9 and why; the actor is redacted in CloudTrail.\n- Make sure nothing outside the pipeline changes the model's CPU again.\n- Consider adding a fallbacks entry for the 'finance-local' model group so upstream errors are not returned to clients as 500s.",
+    "known_facts": [
+      "model service: desired 1, running 1, task definition :9, no recently stopped tasks, no OOM",
+      "Last infra-pilot deploy 04:44:55Z registered model :8 (cpu 2048); :9 came 54 minutes later, outside that run (actor redacted)",
+      "gateway CPU max 22%, memory 49%, target healthy, /health/liveliness returns 200",
+      "gateway logs: 48 'Connection reset by peer' lines and 'model group 'finance-local' failed ... no fallback model group was found'",
+      "Load balancer: HTTPCode_Target_5XX 33, HTTPCode_ELB_504 5; RequestCount rose to 150 in the last 5 min",
+      "No suspicious instruction text found in the alarm, logs or tool output"
+    ],
+    "hypotheses": [
+      "The 4x CPU cut in :9 is the main cause of the slow generation (confirmed if p95 drops below 3s and tokens/s rises after the rollback to :8)",
+      "The 05:38 breaching datapoint, and the connection resets around 05:41, likely came partly from the :8\u2192:9 task replacement (task df04184\u2026 stopped at 05:41:03Z) and the rise in traffic, not only from :9 (confirm with per-minute metrics after the rollback)",
+      "Revision :8 handled this traffic level well; under the earlier load it answered with p95 0.008s, but that was only 2 requests per 5 min (confirm by watching CPU and p95 after the rollback)",
+      "The earlier model UpdateService calls at 05:09Z and 05:25Z had their own reasons, which are not known"
+    ],
+    "evidence_refs": [
+      "Alarm that started this triage",
+      "Changes in the window before the alarm",
+      "model / Current task definition",
+      "model / Metrics (last 30 min)",
+      "model / Container logs (last 50 lines, 30 min)",
+      "gateway / Load balancer metrics for targetgroup/llm-gateway-demo-gateway-tg/ae9962ca8c25c8db (last 30 min)",
+      "Investigation"
+    ]
+  },
+  "runbook": "ecs-rollback-task-definition",
+  "steps": [
+    {
+      "action": "ecs.rollback_task_definition",
+      "description": "roll back ECS service model from llm-gateway-demo-model:9 to llm-gateway-demo-model:8 (the previous ACTIVE revision)"
+    },
+    {
+      "action": "ecs.wait_stable",
+      "description": "wait up to 300s until ECS service model is stable",
+      "wait": true
+    }
+  ]
+}

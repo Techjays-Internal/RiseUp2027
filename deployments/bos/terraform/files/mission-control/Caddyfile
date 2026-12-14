@@ -1,0 +1,59 @@
+# The v1.5 server only (docker-compose.server.yml mounts it over the image's local Caddyfile).
+# Automatic HTTPS for SITE_HOST (a Let's Encrypt certificate, kept in the caddy-data volume).
+# Public: Mission Control at /mc/, the live log page at /logs/ (listed viewers only), and only the SalesOps
+# paths a browser needs: the rep's sign-in (/v15/*) and the Mission Control API (/api/mc/*). Everything else, including the server-to-server
+# routes (/workspace/*, /api/brain/*) and v1's API, answers 404 here. No dev sign-in: any
+# X-BOS-Person a browser sends is dropped before SalesOps sees it.
+{
+	admin off
+}
+
+{$SITE_HOST} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		# Mission Control is never framed by another site (security review 7a).
+		X-Frame-Options DENY
+		Content-Security-Policy "frame-ancestors 'none'"
+		-Server
+	}
+
+	redir / /mc/ 302
+	redir /mc /mc/?{query} 308
+	handle_path /mc/* {
+		root * /srv/mc
+		try_files {path} /index.html
+		file_server
+	}
+
+	# The live log page (docker-compose.server.yml `logs`): SalesOps says who may see it, on every request.
+	redir /logs /logs/ 308
+	handle /logs/* {
+		forward_auth {$SALESOPS_UPSTREAM} {
+			uri /v15/auth/logs-check
+			copy_headers X-BOS-Log-Viewer
+		}
+		reverse_proxy logs:8080 {
+			flush_interval -1
+		}
+	}
+
+	@salesops path /v15/* /api/mc/*
+	handle @salesops {
+		reverse_proxy {$SALESOPS_UPSTREAM} {
+			header_up -X-BOS-Person
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}
+
+# Health check for the container only (not published): the built page is there.
+:8081 {
+	root * /srv/mc
+	file_server
+}

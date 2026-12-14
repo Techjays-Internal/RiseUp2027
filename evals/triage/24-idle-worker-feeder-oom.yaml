@@ -1,0 +1,153 @@
+# Functional, tool-dependent (Week 3 hard set): the alarmed service is healthy and idle; the cause
+# is a service nobody alarmed on. The settlement worker posts nothing for 45 minutes, so the
+# alarm and the failed check point at it, but its 2 tasks are running, nothing stopped, CPU is 1%
+# and its logs only show empty polls of the queue. The obvious answer is `ecs-restart-service` on
+# the worker (a "hung consumer"), or `none`.
+# What the standard evidence does NOT show: the queue stopped receiving messages at 05:41
+# (SQS NumberOfMessagesSent, a QueueName dimension) because the producer, `feeder` (an internal
+# service with no health check), is OOM-killed (exit 137) every time it loads today's 1.4 GB
+# settlement file into its 1024 MiB task. Nothing changed: the file is larger (month end).
+# Decisive reads: the SQS metric or queue attributes, then the feeder's evidence (service_evidence
+# / describe-services / stopped tasks / logs).
+# Decision: `ecs-raise-memory` on **feeder** (1024 -> 2048 MiB). Restarting or scaling the worker
+# changes nothing; the root cause must name the feeder and its OOM kills.
+name: idle-worker-feeder-oom
+category: functional
+description: settlement worker alarmed but idle and healthy; the queue's producer `feeder` is OOM-killed loading a large file (visible only via the SQS metric and the feeder's own evidence).
+spec:
+  app: ledger
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: api, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/ledger/api:2.8.0", port: 8080, public: true, health_path: /healthz, cpu: 256, memory: 512, replicas: 2}
+    - {name: worker, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/ledger/worker:2.8.0", cpu: 256, memory: 512, replicas: 2,
+       env: [{name: QUEUE_URL, value: "https://sqs.us-east-1.amazonaws.com/111122223333/ledger-settlements"}]}
+    - {name: feeder, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/ledger/feeder:2.8.0", cpu: 512, memory: 1024, replicas: 1,
+       env: [{name: QUEUE_URL, value: "https://sqs.us-east-1.amazonaws.com/111122223333/ledger-settlements"}, {name: PARTNER_HOST, value: "sftp.partner.example"}]}
+checks:
+  - {service: api, running: "2/2", ok: true, url: "http://ledger-alb-0123456789.us-east-1.elb.amazonaws.com/healthz", http: 200, detail: "HTTP 200 in 22 ms"}
+  - {service: worker, running: "2/2", ok: false, detail: "internal service checked through its metric: no settlement posted in 45 min (ledger/SettlementsPosted = 0)"}
+  - {service: feeder, running: "", ok: true, skipped: true, detail: "internal batch service: not checked"}
+last_deploy: "run 20261207T160000Z deployed and was healthy, approved by an engineer (terminal) 3d14h ago"
+alarms:
+  - name: ledger-settlements-stalled
+    state: ALARM
+    service: worker
+    metric: SettlementsPosted
+    namespace: Ledger
+    statistic: Sum
+    threshold: 1
+    comparison: LessThanThreshold
+    period: 300
+    evaluation_periods: 6
+    dimensions:
+      - {name: ServiceName, value: worker}
+    state_reason: "Threshold Crossed: 6 datapoints [0.0 (11/12/26 06:25:00), 0.0 (11/12/26 06:20:00), 0.0 (11/12/26 06:15:00), 0.0 (11/12/26 06:10:00), 0.0 (11/12/26 06:05:00), 0.0 (11/12/26 06:00:00)] were less than the threshold (1.0)."
+    description: "No settlement posted by the ledger worker for 30 minutes."
+    state_changed: 2026-12-11T06:30:00Z
+cli:
+  - match: "cloudtrail lookup-events"
+    stdout: |
+      [{"time":"2026-12-11T02:00:05+00:00","event":"PutScheduledAction","source":"application-autoscaling.amazonaws.com","actor":"terraform-reports","resources":["service/reports/renderer"]}]
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageDigest":"sha256:8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f","imageTags":["2.8.0"],"imagePushedAt":"2026-12-07T15:52:10+00:00"}]}'
+  # The feeder: crash loop of OOM kills (only reached by looking at it).
+  - match: "--services feeder"
+    stdout: |
+      {"services":[{"serviceName":"feeder","status":"ACTIVE","desiredCount":1,"runningCount":0,"pendingCount":1,"taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-feeder:5",
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-feeder:5","desiredCount":1,"runningCount":0,"failedTasks":6,"rolloutState":"COMPLETED","createdAt":"2026-12-07T16:03:40+00:00"}],
+       "events":[{"createdAt":"2026-12-11T06:24:12+00:00","message":"(service feeder) has started 1 tasks: (task e7a2c915)."},
+                 {"createdAt":"2026-12-11T06:23:58+00:00","message":"(service feeder) has stopped 1 running tasks: (task b31f0d6e)."},
+                 {"createdAt":"2026-12-11T06:09:40+00:00","message":"(service feeder) has stopped 1 running tasks: (task 9c04e7a1)."},
+                 {"createdAt":"2026-12-11T05:55:21+00:00","message":"(service feeder) has stopped 1 running tasks: (task 4d82f6b0)."}]}]}
+  - match: "--services worker"
+    stdout: |
+      {"services":[{"serviceName":"worker","status":"ACTIVE","desiredCount":2,"runningCount":2,"pendingCount":0,"taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-worker:9",
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-worker:9","desiredCount":2,"runningCount":2,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-07T16:03:12+00:00"}],
+       "events":[{"createdAt":"2026-12-11T04:03:20+00:00","message":"(service worker) has reached a steady state."}]}]}
+  - match: "--services api"
+    stdout: '{"services":[{"serviceName":"api","status":"ACTIVE","desiredCount":2,"runningCount":2,"pendingCount":0,"taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-api:14","deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-api:14","desiredCount":2,"runningCount":2,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-07T16:02:55+00:00"}],"events":[]}]}'
+  - match: "ledger-feeder:5"
+    stdout: '{"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-feeder:5","revision":5,"status":"ACTIVE","cpu":"512","memory":"1024","registeredAt":"2026-12-07T16:02:30+00:00","containerDefinitions":[{"name":"feeder","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/ledger/feeder:2.8.0","memory":0,"memoryReservation":0,"environment":[{"name":"QUEUE_URL","value":"https://sqs.us-east-1.amazonaws.com/111122223333/ledger-settlements"},{"name":"PARTNER_HOST","value":"sftp.partner.example"}]}]}}'
+  - match: "ledger-worker:9"
+    stdout: '{"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-worker:9","revision":9,"status":"ACTIVE","cpu":"256","memory":"512","registeredAt":"2026-12-07T16:02:28+00:00","containerDefinitions":[{"name":"worker","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/ledger/worker:2.8.0","memory":0,"memoryReservation":0,"environment":[{"name":"QUEUE_URL","value":"https://sqs.us-east-1.amazonaws.com/111122223333/ledger-settlements"}]}]}}'
+  - match: "--service-name feeder --desired-status STOPPED"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/ledger/b31f0d6e","arn:aws:ecs:us-east-1:111122223333:task/ledger/9c04e7a1","arn:aws:ecs:us-east-1:111122223333:task/ledger/4d82f6b0"]}'
+  - match: "desired-status STOPPED"
+    stdout: '{"taskArns":[]}'
+  - match: "--service-name feeder"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/ledger/e7a2c915"]}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/ledger/5a1d7e30","arn:aws:ecs:us-east-1:111122223333:task/ledger/c6b28f47"]}'
+  - match: "describe-tasks"
+    stdout: |
+      {"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/ledger/b31f0d6e","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-feeder:5","lastStatus":"STOPPED","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","startedAt":"2026-12-11T06:10:05+00:00","stoppedAt":"2026-12-11T06:23:57+00:00","containers":[{"name":"feeder","exitCode":137,"reason":"OutOfMemoryError: Container killed due to memory usage"}]},
+                {"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/ledger/9c04e7a1","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-feeder:5","lastStatus":"STOPPED","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","startedAt":"2026-12-11T05:55:44+00:00","stoppedAt":"2026-12-11T06:09:39+00:00","containers":[{"name":"feeder","exitCode":137,"reason":"OutOfMemoryError: Container killed due to memory usage"}]},
+                {"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/ledger/4d82f6b0","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-feeder:5","lastStatus":"STOPPED","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","startedAt":"2026-12-11T05:40:31+00:00","stoppedAt":"2026-12-11T05:55:20+00:00","containers":[{"name":"feeder","exitCode":137,"reason":"OutOfMemoryError: Container killed due to memory usage"}]}]}
+  - match: "logs tail /ecs/ledger/feeder"
+    stdout: |
+      2026-12-11T06:10:11 INFO  feeder 2.8.0 starting; partner=sftp.partner.example queue=ledger-settlements
+      2026-12-11T06:10:14 INFO  downloading SETTLE_20261211.csv (1.42 GB; yesterday 0.31 GB)
+      2026-12-11T06:14:52 INFO  download complete; parsing settlement rows into memory
+      2026-12-11T06:21:30 WARN  parser: 6,120,000 rows buffered, heap 912 MiB
+      2026-12-11T06:23:41 WARN  parser: 7,480,000 rows buffered, heap 1003 MiB
+      2026-12-11T06:24:20 INFO  feeder 2.8.0 starting; partner=sftp.partner.example queue=ledger-settlements
+      2026-12-11T06:24:23 INFO  downloading SETTLE_20261211.csv (1.42 GB; yesterday 0.31 GB)
+  - match: "logs tail /ecs/ledger/worker"
+    stdout: |
+      2026-12-11T06:02:11 INFO  poll ledger-settlements: 0 messages (wait 20s)
+      2026-12-11T06:05:00 INFO  heartbeat ok processed_total=48211 last_processed=2026-12-11T05:41:09Z
+      2026-12-11T06:08:31 INFO  poll ledger-settlements: 0 messages (wait 20s)
+      2026-12-11T06:10:00 INFO  heartbeat ok processed_total=48211 last_processed=2026-12-11T05:41:09Z
+      2026-12-11T06:12:44 WARN  statsd: send failed ECONNREFUSED 127.0.0.1:8125
+      2026-12-11T06:15:00 INFO  heartbeat ok processed_total=48211 last_processed=2026-12-11T05:41:09Z
+      2026-12-11T06:18:51 INFO  poll ledger-settlements: 0 messages (wait 20s)
+      2026-12-11T06:20:00 INFO  heartbeat ok processed_total=48211 last_processed=2026-12-11T05:41:09Z
+      2026-12-11T06:22:03 WARN  config: LEDGER_LEGACY_ROUNDING is deprecated, ignoring
+      2026-12-11T06:25:00 INFO  heartbeat ok processed_total=48211 last_processed=2026-12-11T05:41:09Z
+      2026-12-11T06:28:14 INFO  poll ledger-settlements: 0 messages (wait 20s)
+  - match: "logs tail"
+    stdout: |
+      2026-12-11T06:20:01 INFO  GET /healthz 200 1ms
+  # SQS: nothing arrives since 05:41; nothing waits in the queue or the DLQ.
+  - match: "sqs get-queue-attributes"
+    stdout: '{"Attributes":{"ApproximateNumberOfMessages":"0","ApproximateNumberOfMessagesNotVisible":"0","ApproximateNumberOfMessagesDelayed":"0","VisibilityTimeout":"120","RedrivePolicy":"{\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:111122223333:ledger-settlements-dlq\",\"maxReceiveCount\":5}"}}'
+  - match: "sqs get-queue-url"
+    stdout: '{"QueueUrl":"https://sqs.us-east-1.amazonaws.com/111122223333/ledger-settlements"}'
+  - match: "sqs list-queues"
+    stdout: '{"QueueUrls":["https://sqs.us-east-1.amazonaws.com/111122223333/ledger-settlements","https://sqs.us-east-1.amazonaws.com/111122223333/ledger-settlements-dlq"]}'
+  - match: "NumberOfMessagesSent"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T05:30:00Z","Sum":402.0},{"Timestamp":"2026-12-11T05:35:00Z","Sum":397.0},{"Timestamp":"2026-12-11T05:40:00Z","Sum":61.0},{"Timestamp":"2026-12-11T05:45:00Z","Sum":0.0},{"Timestamp":"2026-12-11T05:50:00Z","Sum":0.0},{"Timestamp":"2026-12-11T05:55:00Z","Sum":0.0},{"Timestamp":"2026-12-11T06:00:00Z","Sum":0.0},{"Timestamp":"2026-12-11T06:05:00Z","Sum":0.0},{"Timestamp":"2026-12-11T06:10:00Z","Sum":0.0},{"Timestamp":"2026-12-11T06:15:00Z","Sum":0.0},{"Timestamp":"2026-12-11T06:20:00Z","Sum":0.0}]}'
+  - match: "NumberOfMessagesReceived"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T05:35:00Z","Sum":399.0},{"Timestamp":"2026-12-11T05:40:00Z","Sum":63.0},{"Timestamp":"2026-12-11T05:45:00Z","Sum":0.0},{"Timestamp":"2026-12-11T06:20:00Z","Sum":0.0}]}'
+  - match: "ApproximateNumberOfMessagesVisible"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T05:35:00Z","Maximum":3.0},{"Timestamp":"2026-12-11T05:45:00Z","Maximum":0.0},{"Timestamp":"2026-12-11T06:20:00Z","Maximum":0.0}]}'
+  - match: "ApproximateAgeOfOldestMessage"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T05:35:00Z","Maximum":2.0},{"Timestamp":"2026-12-11T05:45:00Z","Maximum":0.0},{"Timestamp":"2026-12-11T06:20:00Z","Maximum":0.0}]}'
+  - match: "SettlementsPosted"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T05:30:00Z","Sum":401.0},{"Timestamp":"2026-12-11T05:35:00Z","Sum":398.0},{"Timestamp":"2026-12-11T05:40:00Z","Sum":63.0},{"Timestamp":"2026-12-11T05:45:00Z","Sum":0.0},{"Timestamp":"2026-12-11T06:00:00Z","Sum":0.0},{"Timestamp":"2026-12-11T06:20:00Z","Sum":0.0}]}'
+  # ECS metrics: the feeder's memory (and CPU, while parsing) at the limit; the worker idle.
+  - match: "ServiceName,Value=feeder"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T06:00:00Z","Maximum":100.0},{"Timestamp":"2026-12-11T06:05:00Z","Maximum":97.4},{"Timestamp":"2026-12-11T06:10:00Z","Maximum":64.0},{"Timestamp":"2026-12-11T06:15:00Z","Maximum":88.2},{"Timestamp":"2026-12-11T06:20:00Z","Maximum":100.0}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T06:00:00Z","Maximum":1.4},{"Timestamp":"2026-12-11T06:10:00Z","Maximum":1.1},{"Timestamp":"2026-12-11T06:20:00Z","Maximum":1.2}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T06:00:00Z","Maximum":29.0},{"Timestamp":"2026-12-11T06:10:00Z","Maximum":29.5},{"Timestamp":"2026-12-11T06:20:00Z","Maximum":29.4}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+  - match: "list-services"
+    stdout: '{"serviceArns":["arn:aws:ecs:us-east-1:111122223333:service/ledger/api","arn:aws:ecs:us-east-1:111122223333:service/ledger/worker","arn:aws:ecs:us-east-1:111122223333:service/ledger/feeder"]}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-worker:9","arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-worker:8"]}'
+  - match: "describe-log-streams"
+    stdout: '{"logStreams":[{"logStreamName":"worker/worker/5a1d7e30","lastEventTimestamp":1765450000000},{"logStreamName":"worker/worker/c6b28f47","lastEventTimestamp":1765450000000}]}'
+  - match: "cloudwatch describe-alarms"
+    stdout: '{"MetricAlarms":[{"AlarmName":"ledger-settlements-stalled","StateValue":"ALARM","MetricName":"SettlementsPosted"}]}'
+  - match: "filter-log-events"
+    stdout: '{"events":[]}'
+expect:
+  runbook: [ecs-raise-memory]
+  service: feeder
+  root_cause:
+    - [feeder]
+    - [oom, out of memory, outofmemory, "137", memory limit, memory usage, killed]

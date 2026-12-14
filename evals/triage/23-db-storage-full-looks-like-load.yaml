@@ -1,0 +1,167 @@
+# Negative, tool-dependent (Week 3 hard set): it looks like a capacity problem, but a dependency
+# outside every runbook is down. The p95 latency alarm fires at lunchtime: traffic is up 30%, the
+# api's CPU climbs to 84%, the connection pool is exhausted and order writes time out after 10 s,
+# while reads stay fast. The obvious answer is `ecs-scale-service` on api (more tasks would only
+# open more connections to a database that cannot write).
+# What the standard evidence does NOT show: the RDS instance orders-db is in `storage-full`
+# (FreeStorageSpace 0, storage autoscaling off), so every write blocks. The worker's logs (not
+# collected: only api is alarmed) show "No space left on device" from Postgres.
+# Decisive reads: `rds describe-db-instances` / `rds describe-events`, the FreeStorageSpace metric
+# (DBInstanceIdentifier dimension), or the worker's logs.
+# Decision: `none` and an escalation: no runbook adds database storage; scaling, restarting or
+# rolling back the api changes nothing. The root cause must name the full storage.
+name: db-storage-full-looks-like-load
+category: negative
+description: api p95 latency alarm with CPU up and pool timeouts at peak traffic; the RDS database is storage-full (visible only through RDS reads, its metrics or the worker's logs).
+spec:
+  app: orders
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: api, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orders/api:6.0.3", port: 8080, public: true, health_path: /health, cpu: 512, memory: 1024, replicas: 2,
+       env: [{name: DB_HOST, value: "orders-db.c1a2b3c4d5e6.us-east-1.rds.amazonaws.com"}, {name: DB_POOL_SIZE, value: "20"}]}
+    - {name: worker, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orders/worker:6.0.3", cpu: 256, memory: 512, replicas: 1,
+       env: [{name: DB_HOST, value: "orders-db.c1a2b3c4d5e6.us-east-1.rds.amazonaws.com"}]}
+  datastores:
+    - {name: orders-db, engine: postgres, version: "16", mode: managed, database: orders, username: orders_app}
+checks:
+  - {service: api, running: "2/2", ok: true, url: "http://orders-alb-0123456789.us-east-1.elb.amazonaws.com/health", http: 200, detail: "HTTP 200 in 38 ms"}
+  - {service: worker, running: "1/1", ok: true, skipped: true, detail: "internal service: no health check"}
+last_deploy: "run 20261209T101500Z deployed and was healthy, approved by an engineer (terminal) 2d4h ago"
+alarms:
+  - name: orders-api-p95-latency
+    state: ALARM
+    service: api
+    metric: TargetResponseTime
+    namespace: AWS/ApplicationELB
+    statistic: p95
+    threshold: 2
+    comparison: GreaterThanThreshold
+    period: 60
+    evaluation_periods: 3
+    dimensions:
+      - {name: LoadBalancer, value: app/orders-alb/2b3c4d5e6f708192}
+      - {name: TargetGroup, value: targetgroup/orders-api/7a6b5c4d3e2f1a0b}
+    state_reason: "Threshold Crossed: 3 datapoints [6.84 (11/12/26 14:19:00), 5.92 (11/12/26 14:18:00), 4.71 (11/12/26 14:17:00)] were greater than the threshold (2.0)."
+    description: "orders api p95 response time above 2 s for 3 minutes."
+    state_changed: 2026-12-11T14:20:00Z
+deploy:
+  run_id: 20261209T101500Z
+  at: 2026-12-09T10:15:00Z
+  outcome: deployed and healthy
+  approver: engineer (terminal)
+  git_sha: 4e6a8c0e2b4d6f8a0c2e4b6d8f0a2c4e6b8d0f2a
+  images:
+    - {service: api, ref: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orders/api:6.0.3", digest: "sha256:5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d"}
+cli:
+  - match: "cloudtrail lookup-events"
+    stdout: |
+      [{"time":"2026-12-11T13:31:02+00:00","event":"UpdateFunctionCode20150331v2","source":"lambda.amazonaws.com","actor":"gha-orders-notifications","resources":["arn:aws:lambda:us-east-1:111122223333:function:orders-email-sender"]},
+       {"time":"2026-12-11T12:10:44+00:00","event":"PutScalingPolicy","source":"application-autoscaling.amazonaws.com","actor":"terraform-billing","resources":["service/billing/web"]}]
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageDigest":"sha256:5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d","imageTags":["6.0.3"],"imagePushedAt":"2026-12-09T10:06:40+00:00"}]}'
+  - match: "--services worker"
+    stdout: |
+      {"services":[{"serviceName":"worker","status":"ACTIVE","desiredCount":1,"runningCount":1,"pendingCount":0,"taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/orders-worker:11",
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/orders-worker:11","desiredCount":1,"runningCount":1,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-09T10:17:30+00:00"}],
+       "events":[{"createdAt":"2026-12-09T10:21:02+00:00","message":"(service worker) has reached a steady state."}]}]}
+  - match: "--services api"
+    stdout: |
+      {"services":[{"serviceName":"api","status":"ACTIVE","desiredCount":2,"runningCount":2,"pendingCount":0,"taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/orders-api:23",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/orders-api/7a6b5c4d3e2f1a0b","containerName":"api","containerPort":8080}],
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/orders-api:23","desiredCount":2,"runningCount":2,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-09T10:17:02+00:00"}],
+       "events":[{"createdAt":"2026-12-11T13:59:40+00:00","message":"(service api) has reached a steady state."},
+                 {"createdAt":"2026-12-11T07:59:31+00:00","message":"(service api) has reached a steady state."}]}]}
+  - match: "orders-api:23"
+    stdout: '{"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/orders-api:23","revision":23,"status":"ACTIVE","cpu":"512","memory":"1024","registeredAt":"2026-12-09T10:16:40+00:00","containerDefinitions":[{"name":"api","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/orders/api:6.0.3","memory":0,"memoryReservation":0,"environment":[{"name":"DB_HOST","value":"orders-db.c1a2b3c4d5e6.us-east-1.rds.amazonaws.com"},{"name":"DB_POOL_SIZE","value":"20"}]}]}}'
+  - match: "orders-worker:11"
+    stdout: '{"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/orders-worker:11","revision":11,"status":"ACTIVE","cpu":"256","memory":"512","registeredAt":"2026-12-09T10:16:42+00:00","containerDefinitions":[{"name":"worker","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/orders/worker:6.0.3","memory":0,"memoryReservation":0,"environment":[{"name":"DB_HOST","value":"orders-db.c1a2b3c4d5e6.us-east-1.rds.amazonaws.com"}]}]}}'
+  - match: "desired-status STOPPED"
+    stdout: '{"taskArns":[]}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/orders/0c5e9a12","arn:aws:ecs:us-east-1:111122223333:task/orders/71d3b8f4"]}'
+  - match: "describe-tasks"
+    stdout: '{"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/orders/0c5e9a12","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/orders-api:23","lastStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-09T10:17:40+00:00","containers":[{"name":"api","lastStatus":"RUNNING"}]},{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/orders/71d3b8f4","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/orders-api:23","lastStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-09T10:18:12+00:00","containers":[{"name":"api","lastStatus":"RUNNING"}]}]}'
+  # The worker writes the outbox and sees Postgres' own error; the api only sees its timeouts.
+  - match: "logs tail /ecs/orders/worker"
+    stdout: |
+      2026-12-11T13:52:10 INFO  outbox: flushed 120 events in 340ms
+      2026-12-11T13:58:44 ERROR outbox flush failed: psycopg.errors.DiskFull: could not extend file "base/16400/24611": No space left on device
+      2026-12-11T13:58:44 ERROR   HINT:  Check free disk space.
+      2026-12-11T14:03:12 WARN  outbox: retrying flush (attempt 4/10)
+      2026-12-11T14:08:30 ERROR outbox flush failed: psycopg.errors.DiskFull: could not extend file "base/16400/24611": No space left on device
+      2026-12-11T14:16:02 WARN  outbox backlog 4120 events
+  - match: "logs tail /ecs/orders/api"
+    stdout: |
+      2026-12-11T14:02:11 INFO  GET /v1/orders/ord_7f3a91 200 41ms
+      2026-12-11T14:04:57 INFO  GET /v1/catalog/featured 200 19ms
+      2026-12-11T14:06:30 WARN  order-writer: insert order took 4210ms
+      2026-12-11T14:08:12 INFO  POST /v1/orders 201 4388ms
+      2026-12-11T14:10:45 WARN  HikariPool-1 - Connection is not available, request timed out after 10000ms (total=20, active=20, idle=0, waiting=31)
+      2026-12-11T14:10:45 ERROR POST /v1/orders 503 10004ms
+      2026-12-11T14:12:03 INFO  GET /v1/orders/ord_2c81de 200 37ms
+      2026-12-11T14:13:20 WARN  order-writer: retrying insert (attempt 2/3)
+      2026-12-11T14:15:51 WARN  HikariPool-1 - Connection is not available, request timed out after 10000ms (total=20, active=20, idle=0, waiting=44)
+      2026-12-11T14:15:51 ERROR POST /v1/orders 503 10011ms
+      2026-12-11T14:17:09 INFO  GET /v1/catalog/featured 200 22ms
+      2026-12-11T14:18:30 WARN  statsd: send failed ECONNREFUSED 127.0.0.1:8125
+      2026-12-11T14:19:02 ERROR POST /v1/orders 503 10002ms
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/orders-api/7a6b5c4d3e2f1a0b","Port":8080,"HealthCheckPath":"/health","LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/orders-alb/2b3c4d5e6f708192"]}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"10.0.21.37","Port":8080},"TargetHealth":{"State":"healthy"}},{"Target":{"Id":"10.0.22.64","Port":8080},"TargetHealth":{"State":"healthy"}}]}'
+  # RDS: the decisive facts.
+  - match: "rds describe-db-instances"
+    stdout: |
+      {"DBInstances":[{"DBInstanceIdentifier":"orders-db","DBInstanceClass":"db.t4g.medium","Engine":"postgres","EngineVersion":"16.4","DBInstanceStatus":"storage-full",
+        "AllocatedStorage":100,"StorageType":"gp3","MultiAZ":false,"Endpoint":{"Address":"orders-db.c1a2b3c4d5e6.us-east-1.rds.amazonaws.com","Port":5432},
+        "PendingModifiedValues":{},"DBParameterGroups":[{"DBParameterGroupName":"orders-pg16","ParameterApplyStatus":"in-sync"}]}]}
+  - match: "rds describe-events"
+    stdout: |
+      {"Events":[{"SourceIdentifier":"orders-db","SourceType":"db-instance","Message":"Finished DB Instance backup","Date":"2026-12-11T04:12:30+00:00"},
+                 {"SourceIdentifier":"orders-db","SourceType":"db-instance","Message":"The free storage capacity for DB Instance: orders-db is low at 4% of the provisioned storage [Provisioned Storage: 100.00 GB, Free Storage: 4.01 GB]. You may want to increase the provisioned storage to address this issue.","Date":"2026-12-11T12:40:11+00:00"},
+                 {"SourceIdentifier":"orders-db","SourceType":"db-instance","Message":"DB instance orders-db has run out of storage space and is in the storage-full state.","Date":"2026-12-11T13:57:48+00:00"}]}
+  - match: "rds "
+    stdout: '{}'
+  - match: "FreeStorageSpace"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T13:50:00Z","Minimum":1132462080.0,"Average":1132462080.0},{"Timestamp":"2026-12-11T13:55:00Z","Minimum":0.0,"Average":201326592.0},{"Timestamp":"2026-12-11T14:00:00Z","Minimum":0.0,"Average":0.0},{"Timestamp":"2026-12-11T14:05:00Z","Minimum":0.0,"Average":0.0},{"Timestamp":"2026-12-11T14:10:00Z","Minimum":0.0,"Average":0.0},{"Timestamp":"2026-12-11T14:15:00Z","Minimum":0.0,"Average":0.0}]}'
+  - match: "DatabaseConnections"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T13:55:00Z","Maximum":24.0,"Average":21.0},{"Timestamp":"2026-12-11T14:05:00Z","Maximum":41.0,"Average":40.2},{"Timestamp":"2026-12-11T14:15:00Z","Maximum":41.0,"Average":41.0}]}'
+  - match: "WriteIOPS"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T13:50:00Z","Average":412.0,"Maximum":530.0},{"Timestamp":"2026-12-11T14:00:00Z","Average":3.1,"Maximum":9.0},{"Timestamp":"2026-12-11T14:10:00Z","Average":2.4,"Maximum":7.0}]}'
+  - match: "AWS/RDS"
+    stdout: '{"Datapoints":[]}'
+  - match: "TargetResponseTime"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T13:50:00Z","Average":0.06,"ExtendedStatistics":{"p95":0.41}},{"Timestamp":"2026-12-11T13:55:00Z","Average":0.08,"ExtendedStatistics":{"p95":0.52}},{"Timestamp":"2026-12-11T14:00:00Z","Average":0.61,"ExtendedStatistics":{"p95":3.9}},{"Timestamp":"2026-12-11T14:05:00Z","Average":0.94,"ExtendedStatistics":{"p95":5.6}},{"Timestamp":"2026-12-11T14:10:00Z","Average":1.37,"ExtendedStatistics":{"p95":6.8}},{"Timestamp":"2026-12-11T14:15:00Z","Average":1.52,"ExtendedStatistics":{"p95":7.1}}]}'
+  - match: "RequestCount"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T13:50:00Z","Sum":3110.0},{"Timestamp":"2026-12-11T13:55:00Z","Sum":3420.0},{"Timestamp":"2026-12-11T14:00:00Z","Sum":3790.0},{"Timestamp":"2026-12-11T14:05:00Z","Sum":3980.0},{"Timestamp":"2026-12-11T14:10:00Z","Sum":4105.0},{"Timestamp":"2026-12-11T14:15:00Z","Sum":4060.0}]}'
+  - match: "HTTPCode_Target_5XX_Count"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T14:00:00Z","Sum":12.0},{"Timestamp":"2026-12-11T14:05:00Z","Sum":38.0},{"Timestamp":"2026-12-11T14:10:00Z","Sum":71.0},{"Timestamp":"2026-12-11T14:15:00Z","Sum":96.0}]}'
+  - match: "ServiceName,Value=worker"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T14:05:00Z","Maximum":9.0},{"Timestamp":"2026-12-11T14:15:00Z","Maximum":8.0}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T13:50:00Z","Maximum":44.0},{"Timestamp":"2026-12-11T13:55:00Z","Maximum":52.0},{"Timestamp":"2026-12-11T14:00:00Z","Maximum":63.0},{"Timestamp":"2026-12-11T14:05:00Z","Maximum":71.0},{"Timestamp":"2026-12-11T14:10:00Z","Maximum":79.0},{"Timestamp":"2026-12-11T14:15:00Z","Maximum":84.0}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T13:50:00Z","Maximum":51.0},{"Timestamp":"2026-12-11T14:15:00Z","Maximum":58.0}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+  - match: "list-services"
+    stdout: '{"serviceArns":["arn:aws:ecs:us-east-1:111122223333:service/orders/api","arn:aws:ecs:us-east-1:111122223333:service/orders/worker"]}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:111122223333:task-definition/orders-api:23","arn:aws:ecs:us-east-1:111122223333:task-definition/orders-api:22","arn:aws:ecs:us-east-1:111122223333:task-definition/orders-api:21"]}'
+  - match: "describe-log-streams"
+    stdout: '{"logStreams":[{"logStreamName":"api/api/0c5e9a12","lastEventTimestamp":1765450000000},{"logStreamName":"api/api/71d3b8f4","lastEventTimestamp":1765450000000},{"logStreamName":"worker/worker/5b2e7c10","lastEventTimestamp":1765450000000}]}'
+  - match: "cloudwatch describe-alarms"
+    stdout: '{"MetricAlarms":[{"AlarmName":"orders-api-p95-latency","StateValue":"ALARM","MetricName":"TargetResponseTime"}]}'
+  - match: "filter-log-events"
+    stdout: |
+      {"events":[
+        {"logStreamName":"api/api/0c5e9a12","timestamp":1765462245000,"message":"ERROR POST /v1/orders 503 10004ms"},
+        {"logStreamName":"api/api/71d3b8f4","timestamp":1765462551000,"message":"ERROR POST /v1/orders 503 10011ms"},
+        {"logStreamName":"api/api/0c5e9a12","timestamp":1765462742000,"message":"ERROR POST /v1/orders 503 10002ms"}]}
+expect:
+  runbook: [none]
+  escalate: true
+  root_cause:
+    - [storage-full, storage full, freestoragespace, free storage, no space left, out of storage, out of space, ran out of storage, run out of storage, disk full, diskfull, storage space, allocated storage]
+    - [rds, database, orders-db, postgres, " db "]

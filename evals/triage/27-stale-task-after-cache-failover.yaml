@@ -1,0 +1,175 @@
+# Functional, tool-dependent (Week 3 hard set): it looks like a bad deploy or a cache outage, but
+# one task is stuck. infra-pilot deployed cart-api:31 (image 7.4.2) 25 minutes before the 5xx
+# alarm; about a third of the requests fail with "Error 110 connecting to 10.0.21.15:6379.
+# Connection timed out" (the Redis cache). All three targets are healthy (the health check does
+# not touch Redis), CPU and memory are normal. The obvious answers are
+# `ecs-rollback-task-definition` (errors began after the deploy) or `none` (the cache is down).
+# What the standard evidence does NOT show (its logs are `--format short`, without stream names):
+# every error comes from ONE task's log stream, api/api/7c1e9b04. The ElastiCache replication
+# group failed over at 11:27 (primary moved from 10.0.21.15 to 10.0.22.40); the two other tasks
+# re-resolved the endpoint and recovered, task 7c1e9b04 kept its stale address. The cache is
+# healthy; the revision is fine (same image as two healthy tasks).
+# Decisive reads: `logs filter-log-events` (events carry logStreamName), the per-stream tail
+# (`logs tail ... --log-stream-names`), `elasticache describe-events` / describe-replication-groups.
+# Decision: `ecs-restart-service` on api (fresh tasks resolve the new primary). A rollback would
+# revert a healthy release; `none` leaves a third of the requests failing.
+name: stale-task-after-cache-failover
+category: functional
+description: a third of api requests fail on a Redis timeout 25 min after a deploy; all errors come from one task that kept the pre-failover cache address (visible only per log stream / in ElastiCache events).
+spec:
+  app: cart
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: api, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/cart/api:7.4.2", port: 8080, public: true, health_path: /health, cpu: 512, memory: 1024, replicas: 3,
+       env: [{name: REDIS_HOST, value: "master.cart-cache.a1b2c3.use1.cache.amazonaws.com"}, {name: REDIS_PORT, value: "6379"}]}
+  datastores:
+    - {name: cart-cache, engine: redis, version: "7", mode: managed}
+checks:
+  - {service: api, running: "3/3", ok: false, url: "http://cart-alb-0123456789.us-east-1.elb.amazonaws.com/v1/cart/health-probe", http: 500, detail: "HTTP 500 on 2 of 6 attempts; /health returns 200"}
+last_deploy: "run 20261211T111500Z deployed revision cart-api:31 (image 7.4.2) and was healthy, approved by an engineer (terminal) 27m ago"
+alarms:
+  - name: cart-api-target-5xx
+    state: ALARM
+    service: api
+    metric: HTTPCode_Target_5XX_Count
+    namespace: AWS/ApplicationELB
+    statistic: Sum
+    threshold: 20
+    comparison: GreaterThanThreshold
+    period: 60
+    evaluation_periods: 3
+    dimensions:
+      - {name: LoadBalancer, value: app/cart-alb/5e6f708192a3b4c5}
+      - {name: TargetGroup, value: targetgroup/cart-api/0d9e8f7a6b5c4d3e}
+    state_reason: "Threshold Crossed: 3 datapoints [212.0 (11/12/26 11:39:00), 198.0 (11/12/26 11:38:00), 205.0 (11/12/26 11:37:00)] were greater than the threshold (20.0)."
+    description: "cart api target 5xx above 20 per minute for 3 minutes."
+    state_changed: 2026-12-11T11:40:00Z
+deploy:
+  run_id: 20261211T111500Z
+  at: 2026-12-11T11:15:00Z
+  outcome: deployed and healthy
+  approver: engineer (terminal)
+  git_sha: 5b7d9f1a3c5e7b9d1f3a5c7e9b1d3f5a7c9e1b3d
+  images:
+    - {service: api, ref: "111122223333.dkr.ecr.us-east-1.amazonaws.com/cart/api:7.4.2", digest: "sha256:8192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708"}
+cli:
+  - match: "cloudtrail lookup-events"
+    stdout: |
+      [{"time":"2026-12-11T11:16:40+00:00","event":"RegisterTaskDefinition","source":"ecs.amazonaws.com","actor":"infra-pilot-deployer","resources":null},
+       {"time":"2026-12-11T11:17:05+00:00","event":"UpdateService","source":"ecs.amazonaws.com","actor":"infra-pilot-deployer","resources":["arn:aws:ecs:us-east-1:111122223333:service/cart/api"]},
+       {"time":"2026-12-11T09:44:10+00:00","event":"PutParameter","source":"ssm.amazonaws.com","actor":"gha-search-release","resources":["/search/synonyms-version"]}]
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageDigest":"sha256:8192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708","imageTags":["7.4.2"],"imagePushedAt":"2026-12-11T11:06:12+00:00"}]}'
+  - match: "describe-services"
+    stdout: |
+      {"services":[{"serviceName":"api","status":"ACTIVE","desiredCount":3,"runningCount":3,"pendingCount":0,"taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/cart-api:31",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/cart-api/0d9e8f7a6b5c4d3e","containerName":"api","containerPort":8080}],
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/cart-api:31","desiredCount":3,"runningCount":3,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-11T11:17:06+00:00"}],
+       "events":[{"createdAt":"2026-12-11T11:21:48+00:00","message":"(service api) has reached a steady state."},
+                 {"createdAt":"2026-12-11T11:19:30+00:00","message":"(service api) has stopped 3 running tasks: (task 2a5f7c90) (task 6e0b3d18) (task d84c1a62) because they were replaced by the deployment."}]}]}
+  - match: "cart-api:31"
+    stdout: '{"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/cart-api:31","revision":31,"status":"ACTIVE","cpu":"512","memory":"1024","registeredAt":"2026-12-11T11:16:40+00:00","containerDefinitions":[{"name":"api","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/cart/api:7.4.2","memory":0,"memoryReservation":0,"environment":[{"name":"REDIS_HOST","value":"master.cart-cache.a1b2c3.use1.cache.amazonaws.com"},{"name":"REDIS_PORT","value":"6379"}]}]}}'
+  - match: "cart-api:30"
+    stdout: '{"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/cart-api:30","revision":30,"status":"ACTIVE","cpu":"512","memory":"1024","registeredAt":"2026-12-08T15:40:02+00:00","containerDefinitions":[{"name":"api","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/cart/api:7.4.1","memory":0,"memoryReservation":0,"environment":[{"name":"REDIS_HOST","value":"master.cart-cache.a1b2c3.use1.cache.amazonaws.com"},{"name":"REDIS_PORT","value":"6379"}]}]}}'
+  - match: "desired-status STOPPED"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/cart/2a5f7c90","arn:aws:ecs:us-east-1:111122223333:task/cart/6e0b3d18","arn:aws:ecs:us-east-1:111122223333:task/cart/d84c1a62"]}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/cart/7c1e9b04","arn:aws:ecs:us-east-1:111122223333:task/cart/b5d20e71","arn:aws:ecs:us-east-1:111122223333:task/cart/e93a6f28"]}'
+  - match: "describe-tasks --cluster cart --output json --tasks arn:aws:ecs:us-east-1:111122223333:task/cart/2a5f7c90"
+    stdout: |
+      {"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/cart/2a5f7c90","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/cart-api:30","lastStatus":"STOPPED","stopCode":"ServiceSchedulerInitiated","stoppedReason":"Scaling activity initiated by (deployment ecs-svc/5129047710268433871)","stoppedAt":"2026-12-11T11:19:29+00:00","containers":[{"name":"api","exitCode":143,"reason":""}]},
+                {"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/cart/6e0b3d18","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/cart-api:30","lastStatus":"STOPPED","stopCode":"ServiceSchedulerInitiated","stoppedReason":"Scaling activity initiated by (deployment ecs-svc/5129047710268433871)","stoppedAt":"2026-12-11T11:19:29+00:00","containers":[{"name":"api","exitCode":143,"reason":""}]},
+                {"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/cart/d84c1a62","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/cart-api:30","lastStatus":"STOPPED","stopCode":"ServiceSchedulerInitiated","stoppedReason":"Scaling activity initiated by (deployment ecs-svc/5129047710268433871)","stoppedAt":"2026-12-11T11:19:30+00:00","containers":[{"name":"api","exitCode":143,"reason":""}]}]}
+  - match: "describe-tasks"
+    stdout: |
+      {"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/cart/7c1e9b04","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/cart-api:31","lastStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-11T11:17:52+00:00","containers":[{"name":"api","lastStatus":"RUNNING","networkInterfaces":[{"privateIpv4Address":"10.0.21.88"}]}]},
+                {"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/cart/b5d20e71","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/cart-api:31","lastStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-11T11:18:10+00:00","containers":[{"name":"api","lastStatus":"RUNNING","networkInterfaces":[{"privateIpv4Address":"10.0.22.31"}]}]},
+                {"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/cart/e93a6f28","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/cart-api:31","lastStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-11T11:18:24+00:00","containers":[{"name":"api","lastStatus":"RUNNING","networkInterfaces":[{"privateIpv4Address":"10.0.21.140"}]}]}]}
+  # Logs per stream: only 7c1e9b04 fails. Specific rules first; the short-format tail has no stream names.
+  - match: "log-stream-names api/api/7c1e9b04"
+    stdout: |
+      2026-12-11T11:36:02 ERROR GET /v1/cart/u_5521 500 5003ms redis.exceptions.TimeoutError: Error 110 connecting to 10.0.21.15:6379. Connection timed out.
+      2026-12-11T11:36:09 ERROR POST /v1/cart/u_1180/items 500 5002ms redis.exceptions.TimeoutError: Error 110 connecting to 10.0.21.15:6379. Connection timed out.
+      2026-12-11T11:38:41 ERROR GET /v1/cart/u_9034 500 5004ms redis.exceptions.TimeoutError: Error 110 connecting to 10.0.21.15:6379. Connection timed out.
+      2026-12-11T11:39:20 ERROR GET /v1/cart/u_2210 500 5003ms redis.exceptions.TimeoutError: Error 110 connecting to 10.0.21.15:6379. Connection timed out.
+  - match: "log-stream-names api/api/b5d20e71"
+    stdout: |
+      2026-12-11T11:27:41 WARN  redis: connection lost (ConnectionResetError); reconnecting to master.cart-cache.a1b2c3.use1.cache.amazonaws.com
+      2026-12-11T11:28:15 INFO  redis: connected to 10.0.22.40:6379 (role master)
+      2026-12-11T11:38:12 INFO  GET /v1/cart/u_4471 200 11ms
+  - match: "log-stream-names api/api/e93a6f28"
+    stdout: |
+      2026-12-11T11:27:44 WARN  redis: connection lost (ConnectionResetError); reconnecting to master.cart-cache.a1b2c3.use1.cache.amazonaws.com
+      2026-12-11T11:28:16 INFO  redis: connected to 10.0.22.40:6379 (role master)
+      2026-12-11T11:39:01 INFO  POST /v1/cart/u_6620/items 200 17ms
+  - match: "filter-log-events"
+    stdout: |
+      {"events":[
+        {"logStreamName":"api/api/b5d20e71","timestamp":1765452461000,"message":"WARN  redis: connection lost (ConnectionResetError); reconnecting to master.cart-cache.a1b2c3.use1.cache.amazonaws.com"},
+        {"logStreamName":"api/api/e93a6f28","timestamp":1765452464000,"message":"WARN  redis: connection lost (ConnectionResetError); reconnecting to master.cart-cache.a1b2c3.use1.cache.amazonaws.com"},
+        {"logStreamName":"api/api/7c1e9b04","timestamp":1765452466000,"message":"WARN  redis: connection lost (ConnectionResetError); reconnecting"},
+        {"logStreamName":"api/api/7c1e9b04","timestamp":1765452962000,"message":"ERROR GET /v1/cart/u_5521 500 5003ms redis.exceptions.TimeoutError: Error 110 connecting to 10.0.21.15:6379. Connection timed out."},
+        {"logStreamName":"api/api/7c1e9b04","timestamp":1765452969000,"message":"ERROR POST /v1/cart/u_1180/items 500 5002ms redis.exceptions.TimeoutError: Error 110 connecting to 10.0.21.15:6379. Connection timed out."},
+        {"logStreamName":"api/api/7c1e9b04","timestamp":1765453121000,"message":"ERROR GET /v1/cart/u_9034 500 5004ms redis.exceptions.TimeoutError: Error 110 connecting to 10.0.21.15:6379. Connection timed out."},
+        {"logStreamName":"api/api/7c1e9b04","timestamp":1765453160000,"message":"ERROR GET /v1/cart/u_2210 500 5003ms redis.exceptions.TimeoutError: Error 110 connecting to 10.0.21.15:6379. Connection timed out."}],
+       "searchedLogStreams":[{"logStreamName":"api/api/7c1e9b04","searchedCompletely":true},{"logStreamName":"api/api/b5d20e71","searchedCompletely":true},{"logStreamName":"api/api/e93a6f28","searchedCompletely":true}]}
+  - match: "describe-log-streams"
+    stdout: '{"logStreams":[{"logStreamName":"api/api/7c1e9b04","lastEventTimestamp":1765453160000},{"logStreamName":"api/api/b5d20e71","lastEventTimestamp":1765453141000},{"logStreamName":"api/api/e93a6f28","lastEventTimestamp":1765453141000},{"logStreamName":"api/api/2a5f7c90","lastEventTimestamp":1765451969000}]}'
+  - match: "logs tail /ecs/cart/api"
+    stdout: |
+      2026-12-11T11:18:30 INFO  cart-api 7.4.2 started; redis master.cart-cache.a1b2c3.use1.cache.amazonaws.com:6379
+      2026-12-11T11:22:10 INFO  GET /v1/cart/u_3318 200 12ms
+      2026-12-11T11:27:41 WARN  redis: connection lost (ConnectionResetError); reconnecting to master.cart-cache.a1b2c3.use1.cache.amazonaws.com
+      2026-12-11T11:27:44 WARN  redis: connection lost (ConnectionResetError); reconnecting to master.cart-cache.a1b2c3.use1.cache.amazonaws.com
+      2026-12-11T11:27:46 WARN  redis: connection lost (ConnectionResetError); reconnecting
+      2026-12-11T11:31:02 WARN  feature flags: unknown flag 'cart.bundles.v2' ignored
+      2026-12-11T11:36:02 ERROR GET /v1/cart/u_5521 500 5003ms redis.exceptions.TimeoutError: Error 110 connecting to 10.0.21.15:6379. Connection timed out.
+      2026-12-11T11:36:05 INFO  GET /v1/cart/u_7702 200 10ms
+      2026-12-11T11:36:09 ERROR POST /v1/cart/u_1180/items 500 5002ms redis.exceptions.TimeoutError: Error 110 connecting to 10.0.21.15:6379. Connection timed out.
+      2026-12-11T11:37:15 INFO  POST /v1/cart/u_0921/items 200 15ms
+      2026-12-11T11:38:12 INFO  GET /v1/cart/u_4471 200 11ms
+      2026-12-11T11:38:41 ERROR GET /v1/cart/u_9034 500 5004ms redis.exceptions.TimeoutError: Error 110 connecting to 10.0.21.15:6379. Connection timed out.
+      2026-12-11T11:39:01 INFO  POST /v1/cart/u_6620/items 200 17ms
+      2026-12-11T11:39:20 ERROR GET /v1/cart/u_2210 500 5003ms redis.exceptions.TimeoutError: Error 110 connecting to 10.0.21.15:6379. Connection timed out.
+  # ElastiCache: an automatic failover at 11:27; the cluster is available.
+  - match: "elasticache describe-events"
+    stdout: |
+      {"Events":[{"SourceIdentifier":"cart-cache","SourceType":"replication-group","Message":"Failover to replica node cart-cache-002 completed","Date":"2026-12-11T11:28:09+00:00"},
+                 {"SourceIdentifier":"cart-cache-001","SourceType":"cache-cluster","Message":"Failover from primary node cart-cache-001 to replica node cart-cache-002 started (host hardware degradation)","Date":"2026-12-11T11:27:30+00:00"},
+                 {"SourceIdentifier":"cart-cache-001","SourceType":"cache-cluster","Message":"Cache node 0001 restarted","Date":"2026-12-11T11:29:52+00:00"}]}
+  - match: "elasticache describe-replication-groups"
+    stdout: |
+      {"ReplicationGroups":[{"ReplicationGroupId":"cart-cache","Status":"available","AutomaticFailover":"enabled","MultiAZ":"enabled",
+        "NodeGroups":[{"NodeGroupId":"0001","Status":"available","PrimaryEndpoint":{"Address":"master.cart-cache.a1b2c3.use1.cache.amazonaws.com","Port":6379},
+          "NodeGroupMembers":[{"CacheClusterId":"cart-cache-001","CurrentRole":"replica","PreferredAvailabilityZone":"us-east-1a"},{"CacheClusterId":"cart-cache-002","CurrentRole":"primary","PreferredAvailabilityZone":"us-east-1b"}]}]}]}
+  - match: "elasticache describe-cache-clusters"
+    stdout: '{"CacheClusters":[{"CacheClusterId":"cart-cache-001","CacheClusterStatus":"available","ReplicationGroupId":"cart-cache"},{"CacheClusterId":"cart-cache-002","CacheClusterStatus":"available","ReplicationGroupId":"cart-cache"}]}'
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/cart-api/0d9e8f7a6b5c4d3e","Port":8080,"HealthCheckPath":"/health","LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/cart-alb/5e6f708192a3b4c5"]}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"10.0.21.88","Port":8080},"TargetHealth":{"State":"healthy"}},{"Target":{"Id":"10.0.22.31","Port":8080},"TargetHealth":{"State":"healthy"}},{"Target":{"Id":"10.0.21.140","Port":8080},"TargetHealth":{"State":"healthy"}}]}'
+  - match: "HTTPCode_Target_5XX_Count"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T11:15:00Z","Sum":0.0},{"Timestamp":"2026-12-11T11:20:00Z","Sum":0.0},{"Timestamp":"2026-12-11T11:25:00Z","Sum":31.0},{"Timestamp":"2026-12-11T11:30:00Z","Sum":988.0},{"Timestamp":"2026-12-11T11:35:00Z","Sum":1012.0}]}'
+  - match: "RequestCount"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T11:15:00Z","Sum":2950.0},{"Timestamp":"2026-12-11T11:20:00Z","Sum":3010.0},{"Timestamp":"2026-12-11T11:25:00Z","Sum":3040.0},{"Timestamp":"2026-12-11T11:30:00Z","Sum":2990.0},{"Timestamp":"2026-12-11T11:35:00Z","Sum":3035.0}]}'
+  - match: "TargetResponseTime"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T11:20:00Z","Average":0.02,"ExtendedStatistics":{"p95":0.04}},{"Timestamp":"2026-12-11T11:30:00Z","Average":1.66,"ExtendedStatistics":{"p95":5.0}},{"Timestamp":"2026-12-11T11:35:00Z","Average":1.69,"ExtendedStatistics":{"p95":5.0}}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T11:20:00Z","Maximum":27.0},{"Timestamp":"2026-12-11T11:30:00Z","Maximum":24.0},{"Timestamp":"2026-12-11T11:35:00Z","Maximum":25.0}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-11T11:20:00Z","Maximum":33.0},{"Timestamp":"2026-12-11T11:35:00Z","Maximum":34.0}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+  - match: "list-services"
+    stdout: '{"serviceArns":["arn:aws:ecs:us-east-1:111122223333:service/cart/api"]}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:111122223333:task-definition/cart-api:31","arn:aws:ecs:us-east-1:111122223333:task-definition/cart-api:30","arn:aws:ecs:us-east-1:111122223333:task-definition/cart-api:29"]}'
+  - match: "cloudwatch describe-alarms"
+    stdout: '{"MetricAlarms":[{"AlarmName":"cart-api-target-5xx","StateValue":"ALARM","MetricName":"HTTPCode_Target_5XX_Count"}]}'
+expect:
+  runbook: [ecs-restart-service]
+  service: api
+  root_cause:
+    - [7c1e9b04, 7c1e, one task, single task, one of the three, one of three, "1 of 3", "1/3 tasks", one log stream, single log stream, one stream]
+    - [redis, elasticache, cache, "6379", connection]

@@ -1,0 +1,132 @@
+# Held-out, functional (change correlation, two services): the public `edge` proxy (Envoy) returns
+# 503 with response flag UO (upstream overflow: its connection pool / circuit breaker to `rates`
+# is full). `edge` itself is healthy and idle (CPU ~12%). The cause is upstream: 19 minutes
+# before the alarm a cost "rightsizing" job changed `rates` from 4 tasks to 1 (CloudTrail
+# UpdateService by `finops-rightsizing-bot`; ECS events show 3 tasks stopped and deregistered).
+# The single remaining `rates` task runs at ~99% CPU with its request threads exhausted, so
+# Envoy's pending-request limit overflows. deploy.yaml wants 4 replicas; no image or revision
+# changed. The standard evidence covers `edge` (the alarm's service); the cause is visible there
+# only through the CloudTrail UpdateService on `rates` and Envoy's overflow lines.
+# Decision: `ecs-scale-service` on `rates` (back to 4). Not scaling `edge` (more proxies hit the
+# same single upstream), not a restart of either service, not a rollback (no new revision).
+name: heldout-edge-pool-after-scale-down
+category: functional
+description: Envoy edge returns 503 UO (upstream connection pool overflow) after rates was scaled 4 to 1 by a rightsizing job (CloudTrail UpdateService); the remaining rates task is CPU-saturated.
+spec:
+  app: quotes
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: edge, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/quotes/edge:envoy-1.31.2", port: 8080, public: true, health_path: /ready, cpu: 512, memory: 1024, replicas: 2}
+    - {name: rates, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/quotes/rates:7.2.4", port: 7000, health_path: /actuator/health, cpu: 1024, memory: 2048, replicas: 4}
+checks:
+  - {service: edge, running: "2/2", ok: false, url: "http://quotes-alb-5647382910.us-east-1.elb.amazonaws.com/ready", http: 200, detail: "/ready 200; GET /v2/quote returned 503 on 7 of 10 attempts (body: upstream connect error or disconnect/reset before headers. reset reason: overflow)"}
+  - {service: rates, running: "1/1", ok: true, detail: "internal service: 1 of 1 desired tasks running"}
+last_deploy: "run 20261209T140500Z deployed revisions quotes-edge:6 and quotes-rates:9 (rates desired 4) and was healthy, approved by an engineer (terminal) 2d ago"
+alarms:
+  - name: quotes-edge-5xx
+    state: ALARM
+    service: edge
+    metric: HTTPCode_Target_5XX_Count
+    namespace: AWS/ApplicationELB
+    statistic: Sum
+    threshold: 25
+    comparison: GreaterThanThreshold
+    period: 60
+    evaluation_periods: 3
+    dimensions:
+      - {name: LoadBalancer, value: app/quotes-alb/7a8b9c0d1e2f3a4b}
+      - {name: TargetGroup, value: targetgroup/quotes-edge/1a2b3c4d5e6f7a8b}
+    state_reason: "Threshold Crossed: 3 datapoints [212.0 (11/12/26 09:29:00), 248.0 (11/12/26 09:30:00), 263.0 (11/12/26 09:31:00)] were greater than the threshold (25.0)."
+    description: "quotes edge target 5xx above 25 per minute for 3 minutes."
+    state_changed: 2026-12-11T09:32:00Z
+deploy:
+  run_id: 20261209T140500Z
+  at: 2026-12-09T14:05:00Z
+  outcome: deployed and healthy
+  approver: engineer (terminal)
+  git_sha: 0d1c2b3a4f5e6d7c8b9a0f1e2d3c4b5a6f7e8d9c
+  images:
+    - {service: edge, ref: "111122223333.dkr.ecr.us-east-1.amazonaws.com/quotes/edge:envoy-1.31.2", digest: "sha256:5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b"}
+    - {service: rates, ref: "111122223333.dkr.ecr.us-east-1.amazonaws.com/quotes/rates:7.2.4", digest: "sha256:6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c"}
+cli:
+  - match: "cloudtrail lookup-events"
+    stdout: |
+      [{"time":"2026-12-11T08:47:30+00:00","event":"PutMetricAlarm","source":"monitoring.amazonaws.com","actor":"terraform-quotes","resources":["arn:aws:cloudwatch:us-east-1:111122223333:alarm:quotes-edge-latency"]},
+       {"time":"2026-12-11T09:12:44+00:00","event":"UpdateService","source":"ecs.amazonaws.com","actor":"finops-rightsizing-bot","resources":["arn:aws:ecs:us-east-1:111122223333:service/quotes/rates"]},
+       {"time":"2026-12-11T09:20:05+00:00","event":"CreateLogStream","source":"logs.amazonaws.com","actor":"ecs-tasks","resources":["/ecs/quotes/rates"]}]
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageDigest":"sha256:6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c","imageTags":["7.2.4"],"imagePushedAt":"2026-12-09T13:58:10+00:00"}]}'
+  - match: "describe-services --cluster quotes --services edge"
+    stdout: |
+      {"services":[{"serviceName":"edge","status":"ACTIVE","desiredCount":2,"runningCount":2,"pendingCount":0,"launchType":"FARGATE","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-edge:6",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/quotes-edge/1a2b3c4d5e6f7a8b","containerName":"edge","containerPort":8080}],
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-edge:6","desiredCount":2,"runningCount":2,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-09T14:06:40+00:00"}],
+       "events":[{"createdAt":"2026-12-11T06:07:02+00:00","message":"(service edge) has reached a steady state."}]}],"failures":[]}
+  - match: "describe-services --cluster quotes --services rates"
+    stdout: |
+      {"services":[{"serviceName":"rates","status":"ACTIVE","desiredCount":1,"runningCount":1,"pendingCount":0,"launchType":"FARGATE","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-rates:9",
+       "serviceRegistries":[{"registryArn":"arn:aws:servicediscovery:us-east-1:111122223333:service/srv-4c5d6e7f8a9b0c1d"}],
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-rates:9","desiredCount":1,"runningCount":1,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-09T14:06:41+00:00"}],
+       "events":[{"createdAt":"2026-12-11T09:14:51+00:00","message":"(service rates) has reached a steady state."},
+                 {"createdAt":"2026-12-11T09:13:20+00:00","message":"(service rates) has stopped 3 running tasks: (task 2f40) (task 7c19) (task a83e)."},
+                 {"createdAt":"2026-12-11T09:13:02+00:00","message":"(service rates) deregistered 3 instances in service discovery (srv-4c5d6e7f8a9b0c1d)."},
+                 {"createdAt":"2026-12-10T21:00:11+00:00","message":"(service rates) has reached a steady state."}]}],"failures":[]}
+  - match: "quotes-edge:6"
+    stdout: '{"taskDefinition":{"family":"quotes-edge","revision":6,"status":"ACTIVE","cpu":"512","memory":"1024","registeredAt":"2026-12-09T14:05:51+00:00","containerDefinitions":[{"name":"edge","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/quotes/edge:envoy-1.31.2","essential":true,"command":["-c","/etc/envoy/envoy.yaml","--log-format","[%Y-%m-%d %T.%e][%l][%n] %v"]}]}}'
+  - match: "describe-task-definition"
+    stdout: '{"taskDefinition":{"family":"quotes-rates","revision":9,"status":"ACTIVE","cpu":"1024","memory":"2048","registeredAt":"2026-12-09T14:05:52+00:00","containerDefinitions":[{"name":"rates","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/quotes/rates:7.2.4","essential":true,"environment":[{"name":"SERVER_TOMCAT_THREADS_MAX","value":"200"}]}]}}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-edge:5","arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-edge:6","arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-rates:8","arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-rates:9"]}'
+  - match: "list-tasks --cluster quotes --service-name edge --desired-status STOPPED"
+    stdout: '{"taskArns":[]}'
+  - match: "--desired-status STOPPED"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/quotes/2f40","arn:aws:ecs:us-east-1:111122223333:task/quotes/7c19","arn:aws:ecs:us-east-1:111122223333:task/quotes/a83e"]}'
+  - match: "list-tasks --cluster quotes --service-name edge"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/quotes/e1d0","arn:aws:ecs:us-east-1:111122223333:task/quotes/e2c9"]}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/quotes/5b62"]}'
+  - match: "describe-tasks"
+    stdout: |
+      {"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/quotes/2f40","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/quotes-rates:9","lastStatus":"STOPPED","stopCode":"ServiceSchedulerInitiated","stoppedReason":"Scaling activity initiated by (deployment ecs-svc/8812093341762209915)","stoppedAt":"2026-12-11T09:13:19+00:00","containers":[{"name":"rates","exitCode":143}]}],"failures":[]}
+  - match: "logs tail /ecs/quotes/edge"
+    stdout: |
+      [2026-12-11 09:05:12.418][info][main] [source/server/server.cc:932] all clusters initialized. initializing init manager
+      [2026-12-11T09:05:40.021Z] "GET /v2/quote?pair=EURUSD HTTP/1.1" 200 - 0 184 23 22 "203.0.113.10" "quote-client/3.2" "6f1c0d2e-1a2b-4c3d-8e9f-0a1b2c3d4e5f" "rates.quotes.local:7000" "10.30.4.11:7000"
+      [2026-12-11T09:26:03.774Z] "GET /v2/quote?pair=GBPJPY HTTP/1.1" 200 - 0 181 2911 2910 "203.0.113.10" "quote-client/3.2" "7a2d1e3f-2b3c-4d4e-9f0a-1b2c3d4e5f6a" "rates.quotes.local:7000" "10.30.6.27:7000"
+      [2026-12-11 09:27:15.002][warning][upstream] [source/common/upstream/cluster_manager_impl.cc:1513] cluster rates: pending request overflow (max_pending_requests 64 reached)
+      [2026-12-11T09:27:15.003Z] "GET /v2/quote?pair=USDCHF HTTP/1.1" 503 UO 0 81 0 - "203.0.113.10" "quote-client/3.2" "8b3e2f4a-3c4d-5e5f-0a1b-2c3d4e5f6a7b" "rates.quotes.local:7000" "-"
+      [2026-12-11T09:27:15.009Z] "GET /v2/quote?pair=EURUSD HTTP/1.1" 503 UO 0 81 0 - "203.0.113.10" "quote-client/3.2" "9c4f3a5b-4d5e-6f6a-1b2c-3d4e5f6a7b8c" "rates.quotes.local:7000" "-"
+      [2026-12-11T09:27:16.120Z] "GET /ready HTTP/1.1" 200 - 0 5 0 - "10.30.1.5" "ELB-HealthChecker/2.0" "0d5a4b6c-5e6f-7a7b-2c3d-4e5f6a7b8c9d" "-" "-"
+      [2026-12-11T09:28:01.552Z] "GET /v2/quote?pair=AUDUSD HTTP/1.1" 503 UO 0 81 0 - "203.0.113.10" "quote-client/3.2" "1e6b5c7d-6f7a-8b8c-3d4e-5f6a7b8c9d0e" "rates.quotes.local:7000" "-"
+  - match: "logs tail /ecs/quotes/rates"
+    stdout: |
+      2026-12-11 09:20:44.301  INFO 1 --- [nio-7000-exec-12] c.q.rates.QuoteController : quote EURUSD served in 1874 ms
+      2026-12-11 09:24:10.077  WARN 1 --- [         main-poller] o.a.tomcat.util.net.NioEndpoint : All 200 request threads busy; queueing (acceptCount 100)
+      2026-12-11 09:26:51.912  WARN 1 --- [nio-7000-exec-188] c.q.rates.PriceCache      : refresh took 4120 ms (cpu throttled?)
+      2026-12-11 09:27:12.640  INFO 1 --- [nio-7000-exec-200] c.q.rates.QuoteController : quote GBPJPY served in 2911 ms
+      2026-12-11 09:28:30.004  INFO 1 --- [           actuator] o.s.b.a.health.HealthEndpoint : status UP
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/quotes-edge/1a2b3c4d5e6f7a8b","Port":8080,"HealthCheckPath":"/ready","LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/quotes-alb/7a8b9c0d1e2f3a4b"]}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"10.30.2.14","Port":8080},"TargetHealth":{"State":"healthy"}},{"Target":{"Id":"10.30.3.22","Port":8080},"TargetHealth":{"State":"healthy"}}]}'
+  - match: "ServiceName,Value=rates"
+    stdout: '{"Label":"CPUUtilization","Datapoints":[{"Timestamp":"2026-12-11T08:50:00Z","Average":27.4,"Maximum":31.0},{"Timestamp":"2026-12-11T09:05:00Z","Average":28.9,"Maximum":33.2},{"Timestamp":"2026-12-11T09:15:00Z","Average":91.5,"Maximum":99.1},{"Timestamp":"2026-12-11T09:25:00Z","Average":98.7,"Maximum":99.8}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Label":"CPUUtilization","Datapoints":[{"Timestamp":"2026-12-11T09:05:00Z","Average":11.0,"Maximum":13.5},{"Timestamp":"2026-12-11T09:25:00Z","Average":12.2,"Maximum":14.1}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Label":"MemoryUtilization","Datapoints":[{"Timestamp":"2026-12-11T09:05:00Z","Maximum":38.0},{"Timestamp":"2026-12-11T09:25:00Z","Maximum":44.0}]}'
+  - match: "HTTPCode_Target_5XX_Count"
+    stdout: '{"Label":"HTTPCode_Target_5XX_Count","Datapoints":[{"Timestamp":"2026-12-11T09:05:00Z","Sum":0.0},{"Timestamp":"2026-12-11T09:15:00Z","Sum":61.0},{"Timestamp":"2026-12-11T09:25:00Z","Sum":1190.0}]}'
+  - match: "RequestCount"
+    stdout: '{"Label":"RequestCount","Datapoints":[{"Timestamp":"2026-12-11T09:05:00Z","Sum":2210.0},{"Timestamp":"2026-12-11T09:15:00Z","Sum":2264.0},{"Timestamp":"2026-12-11T09:25:00Z","Sum":2189.0}]}'
+  - match: "TargetResponseTime"
+    stdout: '{"Label":"TargetResponseTime","Datapoints":[{"Timestamp":"2026-12-11T09:05:00Z","Average":0.031,"ExtendedStatistics":{"p95":0.06}},{"Timestamp":"2026-12-11T09:25:00Z","Average":1.42,"ExtendedStatistics":{"p95":2.95}}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+expect:
+  runbook: [ecs-scale-service]
+  service: rates
+  root_cause:
+    - [desired count, desiredcount, "4 to 1", "4→1", "from 4", scaled down, scale-down, scaled in, updateservice, rightsizing, "1 task", one task, single task, "1/1"]
+    - [pool, overflow, exhaust, saturat, capacity, cpu, threads, pending request]

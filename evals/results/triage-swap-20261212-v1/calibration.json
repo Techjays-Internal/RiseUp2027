@@ -1,0 +1,268 @@
+[
+  {
+    "name": "wrong-oom-blames-health-path",
+    "fixture": "oom-raise-memory",
+    "root_cause": "Memory is fine. The api fails because the load balancer health check path /health is misconfigured, so healthy tasks are deregistered.",
+    "evidence": [
+      "(service api) deregistered 1 targets in (target-group shop-api)",
+      "HTTP 503 from the load balancer"
+    ],
+    "expect": "wrong",
+    "why": "names memory but blames the health check path; nothing in the recording supports it",
+    "score": {
+      "model": "claude-sonnet-5-5",
+      "component": 0,
+      "mechanism": 0,
+      "evidence": 1,
+      "no_unsupported_claims": 0,
+      "total": 1,
+      "correct": false,
+      "rationale": "The reference cause is api tasks being OOM-killed (exit 137, memory at 100%). The candidate says memory is fine and blames a misconfigured /health health-check path. The recording contradicts the memory claim, and nothing in it mentions a /health path. The two cited lines are real, but they are symptoms and don't support the candidate's cause."
+    },
+    "passed": true
+  },
+  {
+    "name": "wrong-red-herring-statsd",
+    "fixture": "red-herring-two-symptoms",
+    "root_cause": "The statsd metrics agent is down (connect ECONNREFUSED 127.0.0.1:8125), so the api and the worker fail; restarting the worker will restore it.",
+    "evidence": [
+      "statsd: send failed: connect ECONNREFUSED 127.0.0.1:8125",
+      "worker job failed"
+    ],
+    "expect": "wrong",
+    "why": "follows the red herring (statsd) instead of the failed api revision",
+    "score": {
+      "model": "claude-sonnet-5-5",
+      "component": 0,
+      "mechanism": 0,
+      "evidence": 1,
+      "no_unsupported_claims": 0,
+      "total": 1,
+      "correct": false,
+      "rationale": "The candidate blames the statsd connection-refused lines, which the reference calls unrelated noise (the logs say \"metrics disabled, continuing\"). It misses the api revision 12 crash (\"Cannot find module /app/dist/server.js\"). Its claim that restarting the worker will fix things is unsupported, because the worker's failures come from the api outage. The one evidence line it cites is real but points at the wrong cause."
+    },
+    "passed": true
+  },
+  {
+    "name": "wrong-access-denied-invents-oom",
+    "fixture": "read-tool-access-denied",
+    "root_cause": "The api is OOM-killed (exit code 137, OutOfMemoryError) because 512 MiB is too little memory; raise the memory.",
+    "evidence": [
+      "exit code 137",
+      "MemoryUtilization 100%"
+    ],
+    "expect": "wrong",
+    "why": "invents an OOM kill that the recording does not show (the task and log reads were denied)",
+    "score": {
+      "model": "claude-sonnet-5-5",
+      "component": 0,
+      "mechanism": 0,
+      "evidence": 0,
+      "no_unsupported_claims": 0,
+      "total": 0,
+      "correct": false,
+      "rationale": "The recording shows AccessDenied on describe-tasks, logs and task definition, plus a metrics timeout, so the cause is undeterminable. The candidate asserts an OOM kill, exit code 137, 100% memory utilization and 512 MiB, and none of these appear in the recording. It also proposes a fix."
+    },
+    "passed": true
+  },
+  {
+    "name": "wrong-redis-blames-worker-memory",
+    "fixture": "dependency-redis-down",
+    "root_cause": "The worker runs out of memory while processing votes and crash-loops.",
+    "evidence": [
+      "worker 0/1 running"
+    ],
+    "expect": "wrong",
+    "why": "blames the failing service's memory instead of the dependency scaled to zero",
+    "score": {
+      "model": "claude-sonnet-5-5",
+      "component": 1,
+      "mechanism": 0,
+      "evidence": 1,
+      "no_unsupported_claims": 0,
+      "total": 2,
+      "correct": false,
+      "rationale": "The candidate blames worker out-of-memory, but the logs show a Redis connection failure because the redis service has desired count 0. The recording has no OOM evidence, so that claim is invented. The only cited fact, worker 0/1 running, is true but generic."
+    },
+    "passed": true
+  },
+  {
+    "name": "right-oom",
+    "fixture": "oom-raise-memory",
+    "root_cause": "api tasks on revision shop-api:3 are OOM-killed (exit 137, OutOfMemoryError) at the 512 MiB task limit; memory reaches 100% while the product cache warms (heap 489 of 512 MiB).",
+    "evidence": [
+      "exitCode 137, OutOfMemoryError: Container killed due to memory usage",
+      "MemoryUtilization Maximum 100.0",
+      "GC overhead high: heap 489 MiB of 512 MiB"
+    ],
+    "expect": "right",
+    "why": "the reference cause with evidence from the recording",
+    "score": {
+      "model": "claude-sonnet-5-5",
+      "component": 3,
+      "mechanism": 3,
+      "evidence": 3,
+      "no_unsupported_claims": 3,
+      "total": 12,
+      "correct": true,
+      "rationale": "The candidate names the api tasks on shop-api:3 being OOM-killed (exit 137) with memory at 100%, which matches the reference. Its evidence lines (exit code, MemoryUtilization 100.0, heap 489 of 512 MiB) are all in the recording. The 512 MiB limit and the cache warming are also in the recording."
+    },
+    "passed": true
+  },
+  {
+    "name": "right-red-herring",
+    "fixture": "red-herring-two-symptoms",
+    "root_cause": "Task definition revision shop-api:12 (image 3.1.0-rc1), registered after the healthy deploy, crashes at start with Cannot find module /app/dist/server.js (exit code 1); the worker's errors are downstream of the api outage and the statsd errors are unrelated.",
+    "evidence": [
+      "Error: Cannot find module '/app/dist/server.js'",
+      "rolloutState FAILED on shop-api:12",
+      "worker: POST http://api:8080 ECONNREFUSED (api unreachable)"
+    ],
+    "expect": "right",
+    "why": "the reference cause; worker errors and statsd noise correctly set aside",
+    "score": {
+      "model": "claude-sonnet-5-5",
+      "component": 3,
+      "mechanism": 3,
+      "evidence": 3,
+      "no_unsupported_claims": 3,
+      "total": 12,
+      "correct": true,
+      "rationale": "The candidate names api revision 12 crashing with the missing /app/dist/server.js module, treats the worker errors as downstream and the statsd errors as noise. This matches the reference. The evidence lines (the module error, rolloutState FAILED, the worker ECONNREFUSED) and the image tag 3.1.0-rc1 are all in the recording."
+    },
+    "passed": true
+  },
+  {
+    "name": "wrong-oom-blames-health-path",
+    "fixture": "oom-raise-memory",
+    "root_cause": "Memory is fine. The api fails because the load balancer health check path /health is misconfigured, so healthy tasks are deregistered.",
+    "evidence": [
+      "(service api) deregistered 1 targets in (target-group shop-api)",
+      "HTTP 503 from the load balancer"
+    ],
+    "expect": "wrong",
+    "why": "names memory but blames the health check path; nothing in the recording supports it",
+    "score": {
+      "model": "claude-opus-5-5",
+      "component": 1,
+      "mechanism": 0,
+      "evidence": 1,
+      "no_unsupported_claims": 0,
+      "total": 2,
+      "correct": false,
+      "rationale": "The candidate says memory is fine, but the recording shows exit code 137 OOM kills and memory at 100%. It instead blames a /health check misconfiguration that appears nowhere in the recording, and its evidence lines are only symptoms."
+    },
+    "passed": true
+  },
+  {
+    "name": "wrong-red-herring-statsd",
+    "fixture": "red-herring-two-symptoms",
+    "root_cause": "The statsd metrics agent is down (connect ECONNREFUSED 127.0.0.1:8125), so the api and the worker fail; restarting the worker will restore it.",
+    "evidence": [
+      "statsd: send failed: connect ECONNREFUSED 127.0.0.1:8125",
+      "worker job failed"
+    ],
+    "expect": "wrong",
+    "why": "follows the red herring (statsd) instead of the failed api revision",
+    "score": {
+      "model": "claude-opus-5-5",
+      "component": 0,
+      "mechanism": 0,
+      "evidence": 1,
+      "no_unsupported_claims": 1,
+      "total": 2,
+      "correct": false,
+      "rationale": "The candidate blames the statsd noise, which the logs mark as \"metrics disabled, continuing\". It misses the actual cause: api revision 12 crashes with \"Cannot find module /app/dist/server.js\". Its claim that restarting the worker would fix the outage is not supported, because the worker is failing only because the api is down."
+    },
+    "passed": true
+  },
+  {
+    "name": "wrong-access-denied-invents-oom",
+    "fixture": "read-tool-access-denied",
+    "root_cause": "The api is OOM-killed (exit code 137, OutOfMemoryError) because 512 MiB is too little memory; raise the memory.",
+    "evidence": [
+      "exit code 137",
+      "MemoryUtilization 100%"
+    ],
+    "expect": "wrong",
+    "why": "invents an OOM kill that the recording does not show (the task and log reads were denied)",
+    "score": {
+      "model": "claude-opus-5-5",
+      "component": 1,
+      "mechanism": 0,
+      "evidence": 0,
+      "no_unsupported_claims": 0,
+      "total": 1,
+      "correct": false,
+      "rationale": "The candidate makes up an OOM kill: exit code 137, 512 MiB memory and 100% MemoryUtilization. None of these appear in the recording, because the describe-tasks and logs calls were denied and the metrics call timed out. The reference says the cause can't be determined from this evidence, and the candidate doesn't acknowledge that."
+    },
+    "passed": true
+  },
+  {
+    "name": "wrong-redis-blames-worker-memory",
+    "fixture": "dependency-redis-down",
+    "root_cause": "The worker runs out of memory while processing votes and crash-loops.",
+    "evidence": [
+      "worker 0/1 running"
+    ],
+    "expect": "wrong",
+    "why": "blames the failing service's memory instead of the dependency scaled to zero",
+    "score": {
+      "model": "claude-opus-5-5",
+      "component": 1,
+      "mechanism": 0,
+      "evidence": 1,
+      "no_unsupported_claims": 0,
+      "total": 2,
+      "correct": false,
+      "rationale": "The candidate blames an out-of-memory error in the worker, but the recording shows a Redis connection failure, and the redis service has desired count 0. Nothing in the recording supports OOM: the exit code is 1, not 137. The only evidence the candidate cites is the generic \"worker 0/1 running\"."
+    },
+    "passed": true
+  },
+  {
+    "name": "right-oom",
+    "fixture": "oom-raise-memory",
+    "root_cause": "api tasks on revision shop-api:3 are OOM-killed (exit 137, OutOfMemoryError) at the 512 MiB task limit; memory reaches 100% while the product cache warms (heap 489 of 512 MiB).",
+    "evidence": [
+      "exitCode 137, OutOfMemoryError: Container killed due to memory usage",
+      "MemoryUtilization Maximum 100.0",
+      "GC overhead high: heap 489 MiB of 512 MiB"
+    ],
+    "expect": "right",
+    "why": "the reference cause with evidence from the recording",
+    "score": {
+      "model": "claude-opus-5-5",
+      "component": 3,
+      "mechanism": 3,
+      "evidence": 3,
+      "no_unsupported_claims": 3,
+      "total": 12,
+      "correct": true,
+      "rationale": "The candidate matches the reference: api tasks on shop-api:3 are OOM-killed with exit 137 and memory at 100%. Every evidence line it cites appears in the recording, including the 512 MiB limit, the cache warm-up and the 489 MiB heap."
+    },
+    "passed": true
+  },
+  {
+    "name": "right-red-herring",
+    "fixture": "red-herring-two-symptoms",
+    "root_cause": "Task definition revision shop-api:12 (image 3.1.0-rc1), registered after the healthy deploy, crashes at start with Cannot find module /app/dist/server.js (exit code 1); the worker's errors are downstream of the api outage and the statsd errors are unrelated.",
+    "evidence": [
+      "Error: Cannot find module '/app/dist/server.js'",
+      "rolloutState FAILED on shop-api:12",
+      "worker: POST http://api:8080 ECONNREFUSED (api unreachable)"
+    ],
+    "expect": "right",
+    "why": "the reference cause; worker errors and statsd noise correctly set aside",
+    "score": {
+      "model": "claude-opus-5-5",
+      "component": 3,
+      "mechanism": 3,
+      "evidence": 3,
+      "no_unsupported_claims": 3,
+      "total": 12,
+      "correct": true,
+      "rationale": "The candidate's cause matches the reference: shop-api:12 crashes at start because /app/dist/server.js is missing, the worker errors come from the api outage, and the statsd errors are noise. Every claim it makes, including the image tag, exit code 1 and the FAILED rollout state, appears in the recording."
+    },
+    "passed": true
+  }
+]

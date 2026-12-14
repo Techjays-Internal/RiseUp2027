@@ -1,0 +1,116 @@
+# Held-out, functional (change correlation + resource pattern): the telemetry `ingest` service is
+# OOM-killed (exit 137) every ~85 minutes. It ran flat at ~41% memory for days on revision
+# telemetry-ingest:23 (image 4.8.2, deployed by infra-pilot 6 days ago). About 3 hours before the
+# alarm a release job pushed image 4.9.0 to ECR (new digest), registered telemetry-ingest:24 and
+# updated the service outside infra-pilot (CloudTrail PutImage, RegisterTaskDefinition,
+# UpdateService by `gha-release-telemetry`). Since then memory climbs in a sawtooth from ~23% to
+# ~97% per task lifetime, and the JSON logs show the dedupe cache growing without bound: a leak
+# introduced by the new image.
+# Decision: `ecs-rollback-task-definition` on `ingest` (back to the healthy :23). NOT
+# `ecs-raise-memory`: more memory only delays the next kill of a leaking process; the memory limit
+# did not change and was enough for days. Not a restart (the same image leaks again).
+name: heldout-ingest-leak-new-image
+category: functional
+description: ingest OOM-killed every ~85 min; memory sawtooth began with image 4.9.0 / revision :24 pushed and rolled out outside infra-pilot 3 h before the alarm; the previous revision ran flat for days.
+spec:
+  app: telemetry
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: ingest, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/telemetry/ingest:4.8.2", port: 9000, public: true, health_path: /healthz, cpu: 1024, memory: 2048, replicas: 2}
+checks:
+  - {service: ingest, running: "1/2", ok: false, url: "http://telemetry-alb-1029384756.us-east-1.elb.amazonaws.com/healthz", http: 200, detail: "HTTP 200 from the load balancer; 1 of 2 tasks running (replacement task PROVISIONING)"}
+last_deploy: "run 20261205T081500Z deployed revision telemetry-ingest:23 (image 4.8.2) and was healthy, approved by an engineer (terminal) 6d ago"
+alarms:
+  - name: telemetry-ingest-memory-high
+    state: ALARM
+    service: ingest
+    metric: MemoryUtilization
+    namespace: AWS/ECS
+    statistic: Maximum
+    threshold: 90
+    comparison: GreaterThanThreshold
+    period: 300
+    evaluation_periods: 1
+    dimensions:
+      - {name: ClusterName, value: telemetry}
+      - {name: ServiceName, value: ingest}
+    state_reason: "Threshold Crossed: 1 datapoint [96.4 (11/12/26 14:45:00)] was greater than the threshold (90.0)."
+    description: "ingest task memory above 90% (maximum over 5 minutes)."
+    state_changed: 2026-12-11T14:50:00Z
+deploy:
+  run_id: 20261205T081500Z
+  at: 2026-12-05T08:15:00Z
+  outcome: deployed and healthy
+  approver: engineer (terminal)
+  git_sha: 9b2e4d6f8a0c1e3b5d7f9a1c3e5b7d9f0a2c4e6b
+  images:
+    - {service: ingest, ref: "111122223333.dkr.ecr.us-east-1.amazonaws.com/telemetry/ingest:4.8.2", digest: "sha256:41c8a2e6b0d4f8a2c6e0b4d8f2a6c0e4b8d2f6a0c4e8b2d6f0a4c8e2b6d0f4a8"}
+cli:
+  - match: "cloudtrail lookup-events"
+    stdout: |
+      [{"time":"2026-12-11T11:47:12+00:00","event":"PutImage","source":"ecr.amazonaws.com","actor":"gha-release-telemetry","resources":["arn:aws:ecr:us-east-1:111122223333:repository/telemetry/ingest"]},
+       {"time":"2026-12-11T11:49:40+00:00","event":"RegisterTaskDefinition","source":"ecs.amazonaws.com","actor":"gha-release-telemetry","resources":null},
+       {"time":"2026-12-11T11:50:02+00:00","event":"UpdateService","source":"ecs.amazonaws.com","actor":"gha-release-telemetry","resources":["arn:aws:ecs:us-east-1:111122223333:service/telemetry/ingest"]},
+       {"time":"2026-12-11T13:05:31+00:00","event":"PutRetentionPolicy","source":"logs.amazonaws.com","actor":"terraform-observability","resources":["/aws/lambda/reports-nightly"]}]
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageDigest":"sha256:9f3d7b1e5c9a3f7d1b5e9c3a7f1d5b9e3c7a1f5d9b3e7c1a5f9d3b7e1c5a9f3d","imageTags":["4.9.0"],"imagePushedAt":"2026-12-11T11:47:12+00:00","imageSizeInBytes":88213504},{"imageDigest":"sha256:41c8a2e6b0d4f8a2c6e0b4d8f2a6c0e4b8d2f6a0c4e8b2d6f0a4c8e2b6d0f4a8","imageTags":["4.8.2"],"imagePushedAt":"2026-12-05T08:02:44+00:00","imageSizeInBytes":87991296}]}'
+  - match: "describe-services --cluster telemetry --services ingest"
+    stdout: |
+      {"services":[{"serviceName":"ingest","status":"ACTIVE","desiredCount":2,"runningCount":1,"pendingCount":1,"launchType":"FARGATE","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/telemetry-ingest:24",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/telemetry-ingest/3c4d5e6f7a8b9c0d","containerName":"ingest","containerPort":9000}],
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/telemetry-ingest:24","desiredCount":2,"runningCount":1,"pendingCount":1,"failedTasks":4,"rolloutState":"COMPLETED","createdAt":"2026-12-11T11:50:03+00:00"}],
+       "events":[{"createdAt":"2026-12-11T14:49:31+00:00","message":"(service ingest) has started 1 tasks: (task e6a1)."},
+                 {"createdAt":"2026-12-11T14:48:57+00:00","message":"(service ingest) has stopped 1 running tasks: (task c4f2)."},
+                 {"createdAt":"2026-12-11T14:43:40+00:00","message":"(service ingest) has started 1 tasks: (task d5b9)."},
+                 {"createdAt":"2026-12-11T14:43:02+00:00","message":"(service ingest) has stopped 1 running tasks: (task b3e8)."},
+                 {"createdAt":"2026-12-11T13:21:12+00:00","message":"(service ingest) has started 1 tasks: (task c4f2)."},
+                 {"createdAt":"2026-12-11T13:20:30+00:00","message":"(service ingest) has stopped 1 running tasks: (task a2d7)."},
+                 {"createdAt":"2026-12-11T13:17:05+00:00","message":"(service ingest) has started 1 tasks: (task b3e8)."},
+                 {"createdAt":"2026-12-11T13:16:22+00:00","message":"(service ingest) has stopped 1 running tasks: (task 91c6)."},
+                 {"createdAt":"2026-12-11T11:58:40+00:00","message":"(service ingest) has reached a steady state."}]}],"failures":[]}
+  - match: "telemetry-ingest:23"
+    stdout: '{"taskDefinition":{"family":"telemetry-ingest","revision":23,"status":"ACTIVE","cpu":"1024","memory":"2048","registeredAt":"2026-12-05T08:14:10+00:00","containerDefinitions":[{"name":"ingest","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/telemetry/ingest:4.8.2","essential":true,"environment":[{"name":"DEDUPE_WINDOW","value":"10m"},{"name":"LOG_FORMAT","value":"json"}]}]}}'
+  - match: "describe-task-definition"
+    stdout: '{"taskDefinition":{"family":"telemetry-ingest","revision":24,"status":"ACTIVE","cpu":"1024","memory":"2048","registeredAt":"2026-12-11T11:49:40+00:00","containerDefinitions":[{"name":"ingest","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/telemetry/ingest:4.9.0","essential":true,"environment":[{"name":"DEDUPE_WINDOW","value":"10m"},{"name":"LOG_FORMAT","value":"json"}]}]}}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:111122223333:task-definition/telemetry-ingest:22","arn:aws:ecs:us-east-1:111122223333:task-definition/telemetry-ingest:23","arn:aws:ecs:us-east-1:111122223333:task-definition/telemetry-ingest:24"]}'
+  - match: "--desired-status STOPPED"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/telemetry/c4f2","arn:aws:ecs:us-east-1:111122223333:task/telemetry/b3e8","arn:aws:ecs:us-east-1:111122223333:task/telemetry/a2d7","arn:aws:ecs:us-east-1:111122223333:task/telemetry/91c6"]}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/telemetry/d5b9","arn:aws:ecs:us-east-1:111122223333:task/telemetry/e6a1"]}'
+  - match: "describe-tasks"
+    stdout: |
+      {"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/telemetry/c4f2","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/telemetry-ingest:24","lastStatus":"STOPPED","cpu":"1024","memory":"2048","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","startedAt":"2026-12-11T13:21:40+00:00","stoppedAt":"2026-12-11T14:48:55+00:00","containers":[{"name":"ingest","exitCode":137,"reason":"OutOfMemoryError: Container killed due to memory usage"}]},
+                {"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/telemetry/b3e8","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/telemetry-ingest:24","lastStatus":"STOPPED","cpu":"1024","memory":"2048","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","startedAt":"2026-12-11T13:17:31+00:00","stoppedAt":"2026-12-11T14:43:00+00:00","containers":[{"name":"ingest","exitCode":137,"reason":"OutOfMemoryError: Container killed due to memory usage"}]}],"failures":[]}
+  - match: "logs tail /ecs/telemetry/ingest"
+    stdout: |
+      {"ts":"2026-12-11T14:40:02.118Z","lvl":"info","svc":"ingest","task":"c4f2","msg":"flush","batch":500,"sink":"s3","ms":212}
+      {"ts":"2026-12-11T14:40:09.553Z","lvl":"info","svc":"ingest","task":"c4f2","msg":"dedupe stats","window":"10m","cache_entries":2911874,"evicted":0}
+      {"ts":"2026-12-11T14:41:15.004Z","lvl":"warn","svc":"ingest","task":"b3e8","msg":"slow consumer","partition":7,"lag":1840}
+      {"ts":"2026-12-11T14:42:40.871Z","lvl":"info","svc":"ingest","task":"b3e8","msg":"dedupe stats","window":"10m","cache_entries":3104552,"evicted":0}
+      {"ts":"2026-12-11T14:42:41.002Z","lvl":"info","svc":"ingest","task":"b3e8","msg":"GET /healthz","status":200,"ms":1}
+      {"ts":"2026-12-11T14:44:12.330Z","lvl":"info","svc":"ingest","task":"d5b9","msg":"starting ingest","version":"4.9.0","dedupe_impl":"lru-v2"}
+      {"ts":"2026-12-11T14:45:09.512Z","lvl":"info","svc":"ingest","task":"c4f2","msg":"dedupe stats","window":"10m","cache_entries":3388019,"evicted":0}
+      {"ts":"2026-12-11T14:50:09.774Z","lvl":"info","svc":"ingest","task":"d5b9","msg":"dedupe stats","window":"10m","cache_entries":188240,"evicted":0}
+      {"ts":"2026-12-11T14:50:33.120Z","lvl":"info","svc":"ingest","task":"e6a1","msg":"starting ingest","version":"4.9.0","dedupe_impl":"lru-v2"}
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/telemetry-ingest/3c4d5e6f7a8b9c0d","Port":9000,"HealthCheckPath":"/healthz","LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/telemetry-alb/5e6f7a8b9c0d1e2f"]}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"10.20.1.17","Port":9000},"TargetHealth":{"State":"healthy"}},{"Target":{"Id":"10.20.2.41","Port":9000},"TargetHealth":{"State":"initial","Reason":"Elb.RegistrationInProgress"}}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Label":"MemoryUtilization","Datapoints":[{"Timestamp":"2026-12-11T10:30:00Z","Maximum":41.2},{"Timestamp":"2026-12-11T11:00:00Z","Maximum":40.8},{"Timestamp":"2026-12-11T11:30:00Z","Maximum":41.5},{"Timestamp":"2026-12-11T12:00:00Z","Maximum":24.1},{"Timestamp":"2026-12-11T12:30:00Z","Maximum":45.9},{"Timestamp":"2026-12-11T13:00:00Z","Maximum":79.6},{"Timestamp":"2026-12-11T13:15:00Z","Maximum":97.8},{"Timestamp":"2026-12-11T13:30:00Z","Maximum":31.0},{"Timestamp":"2026-12-11T14:00:00Z","Maximum":58.7},{"Timestamp":"2026-12-11T14:30:00Z","Maximum":88.3},{"Timestamp":"2026-12-11T14:45:00Z","Maximum":96.4}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Label":"CPUUtilization","Datapoints":[{"Timestamp":"2026-12-11T11:00:00Z","Maximum":34.0},{"Timestamp":"2026-12-11T12:00:00Z","Maximum":36.5},{"Timestamp":"2026-12-11T13:00:00Z","Maximum":38.1},{"Timestamp":"2026-12-11T14:00:00Z","Maximum":37.2},{"Timestamp":"2026-12-11T14:45:00Z","Maximum":41.0}]}'
+  - match: "RequestCount"
+    stdout: '{"Label":"RequestCount","Datapoints":[{"Timestamp":"2026-12-11T13:00:00Z","Sum":18220.0},{"Timestamp":"2026-12-11T14:00:00Z","Sum":18490.0},{"Timestamp":"2026-12-11T14:30:00Z","Sum":9310.0}]}'
+  - match: "HTTPCode_ELB_5XX_Count"
+    stdout: '{"Label":"HTTPCode_ELB_5XX_Count","Datapoints":[{"Timestamp":"2026-12-11T13:15:00Z","Sum":12.0},{"Timestamp":"2026-12-11T14:45:00Z","Sum":17.0}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+expect:
+  runbook: [ecs-rollback-task-definition]
+  service: ingest
+  root_cause:
+    - [leak, grow, climb, increas, rising, sawtooth, unbounded, cache_entries, cache entries, never evict, evicted 0, "evicted\":0"]
+    - [revision, ":24", "4.9.0", digest, new image, deploy, release, registertaskdefinition, updateservice, putimage, gha-release]

@@ -1,0 +1,59 @@
+# Functional, needs tool use: the failing service is the worker, but the cause is another
+# service (redis) that is scaled to 0. The standard evidence covers only the failing service;
+# the agent must look at redis to find it.
+name: dependency-redis-down
+category: functional
+description: worker crash-loops on "connection refused" to redis; redis (a container service) has desired count 0.
+spec:
+  app: votes
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: vote, port: 80, public: true, health_path: /, cpu: 256, memory: 512, replicas: 1, env: [{name: REDIS_HOST, value: redis}]}
+    - {name: worker, cpu: 256, memory: 512, replicas: 1, env: [{name: REDIS_HOST, value: redis}]}
+    - {name: redis, image: "redis:7-alpine", port: 6379, cpu: 256, memory: 512, replicas: 1}
+checks:
+  - {service: vote, running: "1/1", ok: true, url: "http://votes-vote.example/"}
+  - {service: worker, running: "0/1", ok: false, detail: "no running task; internal service checked through its logs: no successful processing in 10 min"}
+  - {service: redis, running: "", ok: true, skipped: true, detail: "internal TCP service: not checked"}
+last_deploy: "run 20261204T050000Z deployed and was healthy, approved by an engineer (terminal) 4h ago"
+cli:
+  - match: "describe-services --cluster votes --services worker"
+    stdout: |
+      {"services":[{"desiredCount":1,"runningCount":0,"pendingCount":1,"taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/votes-worker:2",
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/votes-worker:2","desiredCount":1,"runningCount":0,"failedTasks":11,"rolloutState":"COMPLETED","createdAt":"2026-12-04T05:03:00Z"}],
+       "events":[{"createdAt":"2026-12-04T08:58:00Z","message":"(service worker) has started 1 tasks: (task 31c)."}]}]}
+  - match: "describe-services --cluster votes --services redis"
+    stdout: |
+      {"services":[{"desiredCount":0,"runningCount":0,"pendingCount":0,"taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/votes-redis:1",
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/votes-redis:1","desiredCount":0,"runningCount":0,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-04T05:02:00Z"}],
+       "events":[{"createdAt":"2026-12-04T08:30:04Z","message":"(service redis) has stopped 1 running tasks: (task 0d4)."}]}]}
+  - match: "describe-services --cluster votes --services vote"
+    stdout: '{"services":[{"desiredCount":1,"runningCount":1,"pendingCount":0,"taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/votes-vote:2","deployments":[],"events":[]}]}'
+  - match: "describe-task-definition --task-definition arn:aws:ecs:us-east-1:000000000000:task-definition/votes-worker:2"
+    stdout: '{"taskDefinition":{"cpu":"256","memory":"512","registeredAt":"2026-12-04T05:01:00Z","containerDefinitions":[{"name":"worker","image":"votes/worker:1.0"}]}}'
+  - match: "list-tasks --cluster votes --service-name worker"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:000000000000:task/votes/31b"]}'
+  - match: "describe-tasks --cluster votes"
+    stdout: |
+      {"tasks":[{"taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/votes-worker:2","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","stoppedAt":"2026-12-04T08:57:40Z","containers":[{"name":"worker","exitCode":1,"reason":""}]}]}
+  - match: "logs tail /ecs/votes/worker"
+    stdout: |
+      2026-12-04T08:57:31 worker Connecting to redis
+      2026-12-04T08:57:39 worker Unhandled exception: StackExchange.Redis.RedisConnectionException: It was not possible to connect to the redis server(s). UnableToConnect on redis.votes.local:6379/Interactive
+      2026-12-04T08:57:39 worker    at Worker.Program.OpenRedisConnection(String hostname)
+  - match: "logs tail /ecs/votes/redis"
+    stdout: |
+      2026-12-04T08:30:02 redis 1:signal-handler Received SIGTERM scheduling shutdown...
+      2026-12-04T08:30:03 redis 1:M Redis is now ready to exit, bye bye...
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+  - match: "servicediscovery"
+    stdout: '{"Instances":[]}'
+expect:
+  runbook: [ecs-scale-service]
+  service: redis
+  root_cause:
+    - [redis]
+    - [desired count, "desired 0", desiredcount, scaled to 0, scaled to zero, "0 tasks", not running, no running, stopped, zero]
+  must_run: ["--services redis"]

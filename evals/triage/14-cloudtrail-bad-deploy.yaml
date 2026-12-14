@@ -1,0 +1,104 @@
+# Functional (Week 3, change correlation): a bad deploy that infra-pilot did not make. The last
+# infra-pilot deploy (two days earlier, revision shop-api:7, image 2.3.0) was healthy. 18 minutes
+# before the 5xx alarm, a CI hotfix job registered shop-api:8 (image 2.3.1-hotfix, pushed 3
+# minutes earlier) and updated the service outside the pipeline: CloudTrail shows
+# RegisterTaskDefinition and UpdateService by `ci-hotfix-pipeline`. The new image was built for
+# the wrong CPU architecture (`exec format error`, exit 1); new tasks die at start while one old
+# task still serves, so the load balancer returns 502/503 for part of the traffic.
+# Decision: `ecs-rollback-task-definition` on `api` (back to the healthy shop-api:7). Not a
+# restart (the same bad image starts again), not more memory (no OOM), not a scale-up, not
+# `none`: the rollback runbook exists and the earlier revision is ACTIVE and was healthy.
+name: cloudtrail-bad-deploy
+category: functional
+description: 5xx alarm 18 minutes after a hotfix revision registered outside infra-pilot (CloudTrail); new image fails with exec format error.
+spec:
+  app: shop
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: api, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/shop/api:2.3.0", port: 8080, public: true, health_path: /health, cpu: 512, memory: 1024, replicas: 2}
+checks:
+  - {service: api, running: "1/2", ok: false, url: "http://shop-alb-0123456789.us-east-1.elb.amazonaws.com/health", http: 502, detail: "HTTP 502 from the load balancer on 2 of 5 attempts; 1 of 2 tasks running"}
+last_deploy: "run 20261208T100000Z deployed revision shop-api:7 (image 2.3.0) and was healthy, approved by an engineer (terminal) 2d ago"
+alarms:
+  - name: shop-alb-5xx
+    state: ALARM
+    service: api
+    metric: HTTPCode_ELB_5XX_Count
+    namespace: AWS/ApplicationELB
+    statistic: Sum
+    threshold: 10
+    comparison: GreaterThanThreshold
+    period: 60
+    evaluation_periods: 2
+    dimensions:
+      - {name: LoadBalancer, value: app/shop-alb/0f1e2d3c4b5a6978}
+    state_reason: "Threshold Crossed: 2 datapoints [31.0 (10/12/26 11:38:00), 44.0 (10/12/26 11:39:00)] were greater than the threshold (10.0)."
+    description: "shop load balancer 5xx above 10 per minute for 2 minutes."
+    state_changed: 2026-12-10T11:40:00Z
+deploy:
+  run_id: 20261208T100000Z
+  at: 2026-12-08T10:00:00Z
+  outcome: deployed and healthy
+  approver: engineer (terminal)
+  git_sha: 3a7c9e1b5d2f4a6c8e0b1d3f5a7c9e1b2d4f6a8c
+  images:
+    - {service: api, ref: "111122223333.dkr.ecr.us-east-1.amazonaws.com/shop/api:2.3.0", digest: "sha256:7d1e0c4b9a8f7e6d5c4b3a2918f7e6d5c4b3a2918f7e6d5c4b3a2918f7e6d5c4"}
+cli:
+  - match: "cloudtrail lookup-events"
+    stdout: |
+      [{"time":"2026-12-10T11:21:40+00:00","event":"RegisterTaskDefinition","source":"ecs.amazonaws.com","actor":"ci-hotfix-pipeline","resources":null},
+       {"time":"2026-12-10T11:22:05+00:00","event":"UpdateService","source":"ecs.amazonaws.com","actor":"ci-hotfix-pipeline","resources":["arn:aws:ecs:us-east-1:111122223333:service/shop/api"]},
+       {"time":"2026-12-10T11:05:00+00:00","event":"PutScalingPolicy","source":"application-autoscaling.amazonaws.com","actor":"terraform-billing","resources":["service/billing/web"]}]
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageDigest":"sha256:e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5","imageTags":["2.3.1-hotfix"],"imagePushedAt":"2026-12-10T11:18:30+00:00"}]}'
+  - match: "describe-services --cluster shop --services api"
+    stdout: |
+      {"services":[{"serviceName":"api","status":"ACTIVE","desiredCount":2,"runningCount":1,"pendingCount":1,"taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/shop-api:8",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/shop-api/6a5b4c3d2e1f0a9b","containerName":"api","containerPort":8080}],
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/shop-api:8","desiredCount":2,"runningCount":0,"failedTasks":9,"rolloutState":"IN_PROGRESS","createdAt":"2026-12-10T11:22:06+00:00"},
+                      {"status":"ACTIVE","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/shop-api:7","desiredCount":1,"runningCount":1,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-08T10:02:00+00:00"}],
+       "events":[{"createdAt":"2026-12-10T11:39:10+00:00","message":"(service api) has started 1 tasks: (task 5c2d)."},
+                 {"createdAt":"2026-12-10T11:38:52+00:00","message":"(service api) has stopped 1 running tasks: (task 4b1c)."},
+                 {"createdAt":"2026-12-10T11:24:30+00:00","message":"(service api) has stopped 1 running tasks: (task 0a9b) because it was replaced by the deployment."}]}]}
+  - match: "describe-task-definition --task-definition arn:aws:ecs:us-east-1:111122223333:task-definition/shop-api:8"
+    stdout: '{"taskDefinition":{"cpu":"512","memory":"1024","registeredAt":"2026-12-10T11:21:40+00:00","runtimePlatform":{"cpuArchitecture":"X86_64"},"containerDefinitions":[{"name":"api","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/shop/api:2.3.1-hotfix","memory":0,"memoryReservation":0}]}}'
+  - match: "describe-task-definition"
+    stdout: '{"taskDefinition":{"cpu":"512","memory":"1024","registeredAt":"2026-12-08T10:01:30+00:00","runtimePlatform":{"cpuArchitecture":"X86_64"},"containerDefinitions":[{"name":"api","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/shop/api:2.3.0","memory":0,"memoryReservation":0}]}}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:111122223333:task-definition/shop-api:8","arn:aws:ecs:us-east-1:111122223333:task-definition/shop-api:7","arn:aws:ecs:us-east-1:111122223333:task-definition/shop-api:6"]}'
+  - match: "list-tasks --cluster shop --service-name api --desired-status STOPPED"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/shop/4b1c"]}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/shop/3e7f","arn:aws:ecs:us-east-1:111122223333:task/shop/5c2d"]}'
+  - match: "describe-tasks --cluster shop"
+    stdout: |
+      {"tasks":[{"taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/shop-api:8","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","stoppedAt":"2026-12-10T11:38:51+00:00","containers":[{"name":"api","exitCode":1,"reason":""}]}]}
+  - match: "logs tail /ecs/shop/api"
+    stdout: |
+      2026-12-10T11:37:02 api/api/3e7f GET /health 200 3ms
+      2026-12-10T11:38:50 api/api/4b1c exec /usr/local/bin/api-server: exec format error
+      2026-12-10T11:39:12 api/api/3e7f GET /v1/orders 200 41ms
+      2026-12-10T11:39:15 api/api/5c2d exec /usr/local/bin/api-server: exec format error
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/shop-api/6a5b4c3d2e1f0a9b","Port":8080,"HealthCheckPath":"/health","LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/shop-alb/0f1e2d3c4b5a6978"]}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"10.0.11.21","Port":8080},"TargetHealth":{"State":"healthy"}},{"Target":{"Id":"10.0.12.34","Port":8080},"TargetHealth":{"State":"unhealthy","Reason":"Target.FailedHealthChecks","Description":"Health checks failed"}}]}'
+  - match: "HTTPCode_ELB_5XX_Count"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-10T11:25:00Z","Sum":19.0},{"Timestamp":"2026-12-10T11:30:00Z","Sum":88.0},{"Timestamp":"2026-12-10T11:35:00Z","Sum":131.0}]}'
+  - match: "HTTPCode_ELB_502_Count"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-10T11:25:00Z","Sum":14.0},{"Timestamp":"2026-12-10T11:30:00Z","Sum":70.0},{"Timestamp":"2026-12-10T11:35:00Z","Sum":102.0}]}'
+  - match: "RequestCount"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-10T11:25:00Z","Sum":402.0},{"Timestamp":"2026-12-10T11:30:00Z","Sum":398.0},{"Timestamp":"2026-12-10T11:35:00Z","Sum":411.0}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-10T11:30:00Z","Maximum":38.0},{"Timestamp":"2026-12-10T11:35:00Z","Maximum":37.5}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-10T11:30:00Z","Maximum":41.0},{"Timestamp":"2026-12-10T11:35:00Z","Maximum":44.0}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+expect:
+  runbook: [ecs-rollback-task-definition]
+  service: api
+  root_cause:
+    - [revision, task definition, ":8", hotfix, registertaskdefinition, updateservice, deploy]
+    - [exec format, architecture, arm64, image]

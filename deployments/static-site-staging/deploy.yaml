@@ -1,0 +1,40 @@
+# deploy.yaml: deployment specification drafted by infra-pilot and reviewed by an engineer.
+# Edit freely, then run `infra-pilot generate` to regenerate Terraform from it.
+apiVersion: infra-pilot/v1
+app: static-site-staging
+environment: staging
+target:
+    cloud: aws
+    runtime: function
+    region: us-east-1
+services:
+    - name: web
+      runtime: serverless-container
+      build:
+        context: .
+        generate: true
+      port: 8080
+      public: true
+      health_path: /
+      cpu: 512
+      memory: 1024
+      replicas: 2
+resources:
+    - name: web-cdn
+      kind: cdn
+      origin: service:web
+notes:
+    - The scanner profile is empty. It found no services, datastores, languages, source facts or environment variables, so this spec rests on assumptions that need careful review before you deploy.
+    - I added one placeholder service, 'web', because the spec needs at least one service. It assumes the repository is a static site (based only on the repo name 'static-site') with its files at the repository root (build context '.').
+    - '''web'' uses build.generate: true, so infra-pilot writes a Dockerfile that serves the repository''s static files with a web server on port 80. Port 80 is a default I picked, not something found in the repository.'
+    - '''web'' overrides the runtime to ''serverless-container'' (ECS Fargate behind the ALB) instead of the target runtime ''function''. There is no function handler, function runtime or package directory to use, and a static file server is not a serverless function.'
+    - If the site's files are produced by a build step (for example 'npm run build' writing to dist/ or build/), the generated Dockerfile needs a build stage. Confirm the build command and output folder, then rescan.
+    - 'Alternative to consider: host the static files in an S3 bucket with a CDN in front of it instead of a container. I did not add a bucket or CDN because the profile gives no evidence for them.'
+    - No datastores, secrets, queues or other resources were found, so none are declared.
+    - 'Sizing: cpu 256 / memory 512, the smallest Fargate pair, for a dev environment. Replicas: 1.'
+    - Health path '/' is a default, because the profile has no health endpoint.
+    - 'Service web: port 80 -> 8080 (the generated image runs as a non-root user, which cannot bind ports below 1024; the load balancer still listens on 80 and forwards to 8080).'
+    - 'Derived from deployments/static-site/deploy.yaml (environment staging) for environment staging: same services and modules, raised to the staging profile.'
+    - 'staging profile: web replicas 1 -> 2'
+    - 'staging profile: web size cpu 256/memory 512 -> cpu 512/memory 1024'
+    - 'staging profile: public service web is served over HTTPS through CloudFront (resource web-cdn, default *.cloudfront.net certificate); its load balancer accepts only CloudFront'

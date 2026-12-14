@@ -1,0 +1,26 @@
+{
+  "cloud": "aws",
+  "runtime": "compose-host",
+  "reason": "The app already runs as a docker compose stack on one server. The evidence is docker-compose.server.yml, the deploy script deploy/aws/salesops-v15-deploy.sh, Caddyfile.server for mission-control, and docs/HANDOFF.md. Rule 1 therefore points to compose-host: one EC2 host (ec2-compose-host) that runs the app's own compose file. That keeps all of these on the host as they run today: brain, memory, memory-migrate, the three salesops services, Caddy as the mission-control ingress, fake-model, Dozzle with its docker-socket proxy (which needs a Docker host and does not fit ECS), and the pgvector Postgres with its init script that creates several databases. Estimated cost is about $31/month for the host, against about $125/month for splitting it onto ECS Fargate with RDS, an ALB and a NAT gateway. These are approximate list prices. No instructions were found in the repository content, and none were followed.",
+  "estimates": [
+    {
+      "option": "aws:compose-host (EC2 t4g.medium running docker-compose.server.yml)",
+      "monthly_usd": 31,
+      "assumptions": "Approximate us-east-1 list prices, to be checked with Infracost. One t4g.medium (2 vCPU, 4 GB; about 9 containers including Postgres) at about $24.5/month, 30 GB gp3 EBS at about $2.4, and a public IPv4 address at about $3.65. Caddy serves plain HTTP on port 80 because no domain is available. No ALB and no NAT gateway. Postgres stays in compose."
+    },
+    {
+      "option": "aws:serverless-container (ECS Fargate ARM64 + RDS + ALB)",
+      "monthly_usd": 125,
+      "assumptions": "7 Fargate tasks (brain, memory, salesops-api/reader/worker, mission-control, fake-model) at 0.25 vCPU and 0.5 GB, about $8.9 each, so about $62. Plus RDS db.t4g.micro at about $12, ALB at about $16, NAT gateway at about $33, and a little for logs and ECR. memory-migrate runs as a one-off task. Dozzle and the socket proxy are dropped because they have no Docker socket on Fargate."
+    },
+    {
+      "option": "aws:kubernetes (EKS)",
+      "monthly_usd": 190,
+      "assumptions": "EKS control plane at about $73, two t4g.medium nodes at about $49, NAT gateway at about $33, ALB at about $16, RDS at about $12, plus EBS. The app ships no manifests or Helm charts."
+    }
+  ],
+  "alternatives": [
+    "aws:serverless-container: run each service as an ECS Fargate service and move Postgres to RDS PostgreSQL 16 with pgvector. This costs about 4x more, needs the multi-database init script redone as a migration, and drops Dozzle.",
+    "aws:kubernetes (EKS): no manifests exist, and a cluster is the most expensive option."
+  ]
+}

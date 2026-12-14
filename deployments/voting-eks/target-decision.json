@@ -1,0 +1,28 @@
+{
+  "cloud": "aws",
+  "runtime": "serverless-container",
+  "reason": "Only AWS options are available here. The app has two stateless HTTP services, vote and result (result uses socket.io/WebSockets), plus a background worker, and needs PostgreSQL and Redis. All of these run well on ECS Fargate (ARM64) behind the existing internet-facing ALB. The databases can move to managed services: RDS PostgreSQL 16 on db.t4g.micro is a minor version bump from the app's Postgres 15 and needs no extensions, and ElastiCache Redis runs on cache.t4g.micro. Seed and sut are one-off data-seeding and test containers, so they should run as on-demand ECS tasks, not always-on services. Result's debug port 9229 must not be exposed. Using the approximate list prices given, which may be out of date, Fargate comes to about $100/month and EKS to about $170/month. EKS's $73 cluster fee alone is more than all three Fargate tasks combined. No instructions were found in the repository content.",
+  "estimates": [
+    {
+      "option": "aws:serverless-container (ECS Fargate + RDS + ElastiCache + ALB)",
+      "monthly_usd": 101,
+      "assumptions": "Approximate list prices, us-east-1, 730 h/month. 3 always-on Fargate ARM64 tasks (vote, result, worker), each 0.25 vCPU / 0.5 GB: about $8.90 each, $26.70 total. ALB about $16 plus light usage. RDS PostgreSQL 16 db.t4g.micro about $12, plus 20 GB gp3 about $2.30. ElastiCache cache.t4g.micro about $11.70. One NAT gateway about $32.90, plus minimal data. Seed/sut run on demand and cost almost nothing. ECR and log storage are negligible. Verify with Infracost."
+    },
+    {
+      "option": "aws:kubernetes (EKS + managed node group + RDS + ElastiCache + ALB)",
+      "monthly_usd": 170,
+      "assumptions": "Approximate list prices. EKS control plane $0.10/h, about $73. 2x t4g.small nodes about $24.50 plus EBS about $3.20. ALB about $16. NAT about $32.90. RDS db.t4g.micro plus storage about $14.30. ElastiCache about $11.70. Running Postgres and Redis as in-cluster StatefulSets would save about $26 but still costs more than Fargate, and the database becomes self-managed."
+    },
+    {
+      "option": "aws:vm (single EC2 running docker compose)",
+      "monthly_usd": 75,
+      "assumptions": "Approximate list prices. One t4g.medium about $24.50 plus 30 GB EBS about $2.40, ALB about $16, NAT about $32.90, with Postgres and Redis running in containers on the same host. Cheaper, but it has a single point of failure, unmanaged data, and is harder to health-check per service, so it is not recommended."
+    }
+  ],
+  "alternatives": [
+    "aws:kubernetes (EKS): reuses the existing k8s-specifications manifests, but costs about $70/month more for a small dev environment because of the cluster fee.",
+    "aws:vm (EC2 with docker compose): lowest cost, but datastores are self-managed on one host and it is less verifiable and resilient.",
+    "aws:function (Lambda): not a good fit. The worker is a long-running Redis-polling loop and result needs persistent WebSocket connections.",
+    "ALB routing note: vote and result both serve at '/'. Use separate ALB listener ports (e.g. :80 for vote, :8080 for result) or host/path rules with the apps' base paths adjusted, rather than path rewriting. Enable stickiness for the socket.io result service."
+  ]
+}

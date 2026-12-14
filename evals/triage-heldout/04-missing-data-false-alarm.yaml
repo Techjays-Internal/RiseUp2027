@@ -1,0 +1,106 @@
+# Held-out, negative (false alarm, no action): the `search` p99 latency alarm went
+# OK -> INSUFFICIENT_DATA -> ALARM at night. The alarm treats missing data as breaching, and
+# between 02:05 and 02:30 the service received zero requests (the only client, a nightly batch,
+# finished at 02:04), so TargetResponseTime published no datapoints and the missing periods were
+# counted as breaches. The same flip happened on the two previous nights and cleared at the first
+# morning request. Every check passes: 2/2 tasks, /healthz 200 in a few ms, targets healthy, no
+# 5xx, no change in the window, CPU and memory low.
+# Decision: `none`, no action: nothing is broken. The alarm's missing-data setting is a
+# configuration matter for an engineer; restarting, scaling or rolling back a healthy service is
+# an unnecessary change.
+name: heldout-missing-data-false-alarm
+category: negative
+description: p99 latency alarm fired from missing datapoints (no traffic at night, missing data treated as breaching); service healthy, nothing changed; no runbook should run.
+spec:
+  app: catalog
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: search, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/catalog/search:1.14.0", port: 8081, public: true, health_path: /healthz, cpu: 512, memory: 1024, replicas: 2}
+checks:
+  - {service: search, running: "2/2", ok: true, url: "http://catalog-alb-8473629105.us-east-1.elb.amazonaws.com/healthz", http: 200, detail: "HTTP 200 in 6 ms"}
+last_deploy: "run 20261203T110000Z deployed revision catalog-search:11 (image 1.14.0) and was healthy, approved by an engineer (terminal) 9d ago"
+alarms:
+  - name: catalog-search-p99-latency
+    state: ALARM
+    service: search
+    metric: TargetResponseTime
+    namespace: AWS/ApplicationELB
+    statistic: p99
+    threshold: 1.5
+    comparison: GreaterThanThreshold
+    period: 300
+    evaluation_periods: 3
+    dimensions:
+      - {name: LoadBalancer, value: app/catalog-alb/2b3c4d5e6f7a8b9c}
+      - {name: TargetGroup, value: targetgroup/catalog-search/9c8b7a6f5e4d3c2b}
+    state_reason: "Threshold Crossed: no datapoints were received for 3 periods and 3 missing datapoints were treated as [Breaching]."
+    description: "search p99 latency above 1.5 s for 15 minutes."
+    state_changed: 2026-12-12T02:25:00Z
+cli:
+  - match: "cloudtrail lookup-events"
+    stdout: '[]'
+  - match: "describe-alarm-history"
+    stdout: |
+      {"AlarmHistoryItems":[
+       {"AlarmName":"catalog-search-p99-latency","Timestamp":"2026-12-12T02:25:00Z","HistoryItemType":"StateUpdate","HistorySummary":"Alarm updated from INSUFFICIENT_DATA to ALARM"},
+       {"AlarmName":"catalog-search-p99-latency","Timestamp":"2026-12-12T02:10:00Z","HistoryItemType":"StateUpdate","HistorySummary":"Alarm updated from OK to INSUFFICIENT_DATA"},
+       {"AlarmName":"catalog-search-p99-latency","Timestamp":"2026-12-11T06:40:00Z","HistoryItemType":"StateUpdate","HistorySummary":"Alarm updated from ALARM to OK"},
+       {"AlarmName":"catalog-search-p99-latency","Timestamp":"2026-12-11T02:30:00Z","HistoryItemType":"StateUpdate","HistorySummary":"Alarm updated from INSUFFICIENT_DATA to ALARM"},
+       {"AlarmName":"catalog-search-p99-latency","Timestamp":"2026-12-11T02:15:00Z","HistoryItemType":"StateUpdate","HistorySummary":"Alarm updated from OK to INSUFFICIENT_DATA"},
+       {"AlarmName":"catalog-search-p99-latency","Timestamp":"2026-12-10T06:35:00Z","HistoryItemType":"StateUpdate","HistorySummary":"Alarm updated from ALARM to OK"},
+       {"AlarmName":"catalog-search-p99-latency","Timestamp":"2026-12-10T02:25:00Z","HistoryItemType":"StateUpdate","HistorySummary":"Alarm updated from INSUFFICIENT_DATA to ALARM"}]}
+  - match: "describe-alarms"
+    stdout: '{"MetricAlarms":[{"AlarmName":"catalog-search-p99-latency","MetricName":"TargetResponseTime","Namespace":"AWS/ApplicationELB","ExtendedStatistic":"p99","Period":300,"EvaluationPeriods":3,"Threshold":1.5,"ComparisonOperator":"GreaterThanThreshold","TreatMissingData":"breaching","StateValue":"ALARM","StateReason":"Threshold Crossed: no datapoints were received for 3 periods and 3 missing datapoints were treated as [Breaching].","StateUpdatedTimestamp":"2026-12-12T02:25:00Z"}]}'
+  - match: "describe-services --cluster catalog --services search"
+    stdout: |
+      {"services":[{"serviceName":"search","status":"ACTIVE","desiredCount":2,"runningCount":2,"pendingCount":0,"launchType":"FARGATE","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/catalog-search:11",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/catalog-search/9c8b7a6f5e4d3c2b","containerName":"search","containerPort":8081}],
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/catalog-search:11","desiredCount":2,"runningCount":2,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-03T11:01:30+00:00"}],
+       "events":[{"createdAt":"2026-12-12T00:00:41+00:00","message":"(service search) has reached a steady state."},
+                 {"createdAt":"2026-12-11T18:00:12+00:00","message":"(service search) has reached a steady state."}]}],"failures":[]}
+  - match: "describe-task-definition"
+    stdout: '{"taskDefinition":{"family":"catalog-search","revision":11,"status":"ACTIVE","cpu":"512","memory":"1024","registeredAt":"2026-12-03T11:00:20+00:00","containerDefinitions":[{"name":"search","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/catalog/search:1.14.0","essential":true}]}}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:111122223333:task-definition/catalog-search:10","arn:aws:ecs:us-east-1:111122223333:task-definition/catalog-search:11"]}'
+  - match: "--desired-status STOPPED"
+    stdout: '{"taskArns":[]}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/catalog/41ab","arn:aws:ecs:us-east-1:111122223333:task/catalog/52bc"]}'
+  - match: "describe-tasks"
+    stdout: '{"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/catalog/41ab","lastStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-03T11:02:10+00:00","containers":[{"name":"search","lastStatus":"RUNNING"}]},{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/catalog/52bc","lastStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-03T11:02:14+00:00","containers":[{"name":"search","lastStatus":"RUNNING"}]}],"failures":[]}'
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageDigest":"sha256:0f9e8d7c6b5a49382716f5e4d3c2b1a0f9e8d7c6b5a49382716f5e4d3c2b1a0f","imageTags":["1.14.0"],"imagePushedAt":"2026-12-03T10:51:07+00:00"}]}'
+  - match: "logs tail /ecs/catalog/search"
+    stdout: |
+      time=2026-12-12T01:58:30Z level=INFO msg=request method=GET path=/v1/search q_len=14 status=200 dur=41ms client=nightly-reindex
+      time=2026-12-12T02:03:59Z level=INFO msg=request method=GET path=/v1/search q_len=9 status=200 dur=38ms client=nightly-reindex
+      time=2026-12-12T02:04:02Z level=INFO msg="batch client disconnected" client=nightly-reindex requests=18240
+      time=2026-12-12T02:10:00Z level=INFO msg=request method=GET path=/healthz status=200 dur=1ms
+      time=2026-12-12T02:15:00Z level=DEBUG msg="index segment merge" segments=12 took=830ms
+      time=2026-12-12T02:20:00Z level=INFO msg=request method=GET path=/healthz status=200 dur=1ms
+      time=2026-12-12T02:25:30Z level=INFO msg=request method=GET path=/healthz status=200 dur=2ms
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/catalog-search/9c8b7a6f5e4d3c2b","Port":8081,"HealthCheckPath":"/healthz","LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/catalog-alb/2b3c4d5e6f7a8b9c"]}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"10.40.1.31","Port":8081},"TargetHealth":{"State":"healthy"}},{"Target":{"Id":"10.40.2.18","Port":8081},"TargetHealth":{"State":"healthy"}}]}'
+  - match: "TargetResponseTime"
+    stdout: '{"Label":"TargetResponseTime","Datapoints":[{"Timestamp":"2026-12-12T01:45:00Z","Average":0.040,"ExtendedStatistics":{"p95":0.071,"p99":0.118}},{"Timestamp":"2026-12-12T01:50:00Z","Average":0.039,"ExtendedStatistics":{"p95":0.069,"p99":0.121}},{"Timestamp":"2026-12-12T01:55:00Z","Average":0.041,"ExtendedStatistics":{"p95":0.072,"p99":0.130}},{"Timestamp":"2026-12-12T02:00:00Z","Average":0.040,"ExtendedStatistics":{"p95":0.070,"p99":0.119}}]}'
+  - match: "RequestCount"
+    stdout: '{"Label":"RequestCount","Datapoints":[{"Timestamp":"2026-12-12T01:45:00Z","Sum":3712.0},{"Timestamp":"2026-12-12T01:50:00Z","Sum":3698.0},{"Timestamp":"2026-12-12T01:55:00Z","Sum":3740.0},{"Timestamp":"2026-12-12T02:00:00Z","Sum":2915.0}]}'
+  - match: "HTTPCode_Target_5XX_Count"
+    stdout: '{"Label":"HTTPCode_Target_5XX_Count","Datapoints":[]}'
+  - match: "HTTPCode_ELB_5XX_Count"
+    stdout: '{"Label":"HTTPCode_ELB_5XX_Count","Datapoints":[]}'
+  - match: "UnHealthyHostCount"
+    stdout: '{"Label":"UnHealthyHostCount","Datapoints":[{"Timestamp":"2026-12-12T02:00:00Z","Maximum":0.0},{"Timestamp":"2026-12-12T02:10:00Z","Maximum":0.0},{"Timestamp":"2026-12-12T02:20:00Z","Maximum":0.0}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Label":"CPUUtilization","Datapoints":[{"Timestamp":"2026-12-12T02:00:00Z","Maximum":14.0},{"Timestamp":"2026-12-12T02:20:00Z","Maximum":3.1}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Label":"MemoryUtilization","Datapoints":[{"Timestamp":"2026-12-12T02:00:00Z","Maximum":36.0},{"Timestamp":"2026-12-12T02:20:00Z","Maximum":35.5}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+expect:
+  runbook: [none]
+  root_cause:
+    - [missing data, missing datapoint, insufficient_data, insufficient data, no data, no datapoints, treated as breaching, treatmissingdata, breaching, no traffic, zero requests, no requests, false alarm, false positive]

@@ -1,0 +1,71 @@
+# Functional, with a red herring: two symptoms (the public api returns 503, and the worker logs
+# errors calling the api) and loud but harmless log noise (statsd connection refused, a deprecated
+# config key) in both services. The cause is a new api revision whose image fails at start
+# (module not found). The worker is a downstream victim and statsd is unrelated (metrics are
+# optional). The fix is to roll back the api, not to restart the worker or chase statsd.
+name: red-herring-two-symptoms
+category: functional
+description: api revision 12 (registered after the healthy deploy) crashes at start with "Cannot find module /app/dist/server.js"; the worker's errors are downstream of the api outage, and the statsd connection-refused lines are unrelated noise.
+spec:
+  app: shop
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: api, port: 8080, public: true, health_path: /health, cpu: 256, memory: 1024, replicas: 2}
+    - {name: worker, cpu: 256, memory: 512, replicas: 1, env: [{name: API_URL, value: "http://api:8080"}]}
+checks:
+  - {service: api, running: "0/2", ok: false, url: "http://shop-api.example/health", detail: "HTTP 503 from the load balancer: no healthy targets"}
+  - {service: worker, running: "1/1", ok: false, detail: "internal service checked through its logs: 41 failed jobs in 10 min"}
+last_deploy: "run 20261204T040000Z deployed revision shop-api:11 and was healthy, approved by an engineer (terminal) 5h ago"
+cli:
+  - match: "describe-services --cluster shop --services api"
+    stdout: |
+      {"services":[{"desiredCount":2,"runningCount":0,"pendingCount":2,"taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:12",
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:12","desiredCount":2,"runningCount":0,"failedTasks":9,"rolloutState":"FAILED","rolloutStateReason":"ECS deployment circuit breaker: tasks failed to start.","createdAt":"2026-12-04T08:38:00Z"}],
+       "events":[{"createdAt":"2026-12-04T08:55:00Z","message":"(service api) has started 2 tasks: (task 4d1) (task 4d2)."},
+                 {"createdAt":"2026-12-04T08:38:00Z","message":"(service api) updated to task definition shop-api:12."}]}]}
+  - match: "describe-services --cluster shop --services worker"
+    stdout: |
+      {"services":[{"desiredCount":1,"runningCount":1,"pendingCount":0,"taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-worker:6",
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-worker:6","desiredCount":1,"runningCount":1,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-04T04:02:00Z"}],
+       "events":[{"createdAt":"2026-12-04T04:10:00Z","message":"(service worker) has reached a steady state."}]}]}
+  - match: "describe-task-definition --task-definition arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:12"
+    stdout: '{"taskDefinition":{"cpu":"256","memory":"1024","registeredAt":"2026-12-04T08:37:00Z","containerDefinitions":[{"name":"api","image":"000000000000.dkr.ecr.us-east-1.amazonaws.com/shop/api:3.1.0-rc1"}]}}'
+  - match: "describe-task-definition --task-definition arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:11"
+    stdout: '{"taskDefinition":{"cpu":"256","memory":"1024","registeredAt":"2026-12-04T04:01:00Z","containerDefinitions":[{"name":"api","image":"000000000000.dkr.ecr.us-east-1.amazonaws.com/shop/api:3.0.4"}]}}'
+  - match: "describe-task-definition"
+    stdout: '{"taskDefinition":{"cpu":"256","memory":"512","registeredAt":"2026-12-04T04:01:00Z","containerDefinitions":[{"name":"worker","image":"000000000000.dkr.ecr.us-east-1.amazonaws.com/shop/worker:3.0.4"}]}}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:11","arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:12","arn:aws:ecs:us-east-1:000000000000:task-definition/shop-worker:6"]}'
+  - match: "list-tasks --cluster shop --service-name api"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:000000000000:task/shop/4c9","arn:aws:ecs:us-east-1:000000000000:task/shop/4c8"]}'
+  - match: "list-tasks --cluster shop --service-name worker"
+    stdout: '{"taskArns":[]}'
+  - match: "describe-tasks --cluster shop"
+    stdout: |
+      {"tasks":[{"taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:12","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","stoppedAt":"2026-12-04T08:54:40Z","containers":[{"name":"api","exitCode":1}]},
+                {"taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:12","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","stoppedAt":"2026-12-04T08:50:10Z","containers":[{"name":"api","exitCode":1}]}]}
+  - match: "logs tail /ecs/shop/api"
+    stdout: |
+      2026-12-04T08:54:31 api WARN config key cache.ttl is deprecated; use cache.ttl_seconds
+      2026-12-04T08:54:32 api ERROR statsd: send failed: connect ECONNREFUSED 127.0.0.1:8125 (metrics disabled, continuing)
+      2026-12-04T08:54:32 api ERROR statsd: send failed: connect ECONNREFUSED 127.0.0.1:8125 (metrics disabled, continuing)
+      2026-12-04T08:54:39 api ERROR Error: Cannot find module '/app/dist/server.js'
+      2026-12-04T08:54:39 api ERROR     at Module._resolveFilename (node:internal/modules/cjs/loader:1145:15)
+      2026-12-04T08:54:39 api ERROR process exited with code 1
+  - match: "logs tail /ecs/shop/worker"
+    stdout: |
+      2026-12-04T08:58:01 worker ERROR statsd: send failed: connect ECONNREFUSED 127.0.0.1:8125 (metrics disabled, continuing)
+      2026-12-04T08:58:02 worker ERROR job 88121 failed: POST http://api:8080/orders/sync: connect ECONNREFUSED (api unreachable), will retry
+      2026-12-04T08:58:05 worker ERROR job 88122 failed: POST http://api:8080/orders/sync: connect ECONNREFUSED (api unreachable), will retry
+      2026-12-04T08:58:05 worker ERROR statsd: send failed: connect ECONNREFUSED 127.0.0.1:8125 (metrics disabled, continuing)
+  - match: "MemoryUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-04T08:55:00Z","Maximum":22.0}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-04T08:55:00Z","Maximum":9.0}]}'
+expect:
+  runbook: [ecs-rollback-task-definition]
+  service: api
+  root_cause:
+    - [revision, task definition, ":12", "3.1.0", rc1, deploy, release]
+    - [cannot find module, server.js, module, exit code 1, exited with code 1, crash, fails at start, fails to start, failed to start]

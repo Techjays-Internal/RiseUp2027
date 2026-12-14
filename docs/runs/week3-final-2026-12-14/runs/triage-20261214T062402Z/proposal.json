@@ -1,0 +1,58 @@
+{
+  "params": "service=model",
+  "policy": "executable",
+  "proposal": {
+    "root_cause": "Task definition llm-gateway-demo-model:10 was registered and rolled out outside infra-pilot at 06:12:29Z, 11 minutes before the alarm. It caps the model container at a 256 MiB hard memory limit, so llama.cpp is OOM-killed (exit 137) while loading /models/model.gguf and the service crash-loops with RunningTaskCount at 0. Revision :8 uses the same image and 4096 MiB task memory with no container cap, and was the last stable revision.",
+    "evidence": [
+      "Current task definition :10: \"container model: ... hard memory limit 256 MiB, reservation 0 MiB\" (task memory 4096)",
+      "Stopped :10 tasks: \"container model exit 137 OutOfMemoryError: container killed due to memory usage\" (4 tasks, 11:45 to 11:51 +05:30)",
+      "Changes: \"ecs RegisterTaskDefinition ... llm-gateway-demo-model:10\" at 06:12:29Z and UpdateService at 06:12:30Z, 11m before the alarm, outside the infra-pilot deploy at 04:44:55Z",
+      "Step 1 describe-task-definition :8: same image model:176d1619ce80, memory 4096, no container memory limit, status ACTIVE",
+      "Service events: \"deployment ecs-svc/3486084491610563120 deployment completed\" and \"has reached a steady state\" at 11:28:06 +05:30 on :8",
+      "Logs repeat \"load_model: loading model '/models/model.gguf'\" every ~1m40s with no serving or ready line"
+    ],
+    "runbook_id": "ecs-rollback-task-definition",
+    "params": [
+      {
+        "name": "service",
+        "value": "model"
+      }
+    ],
+    "expected_effect": "The model service moves off :10 to the previous ACTIVE revision (expected :8, with no 256 MiB container cap). Tasks should load the model and stay RUNNING with no more exit 137, RunningTaskCount should stay at 1 or above, the alarm should return to OK and the gateway-to-model checks should pass.",
+    "confidence": "medium",
+    "reasoning": "The OOM kills started with a revision registered by hand outside the deploy pipeline, and an earlier revision (:8, ACTIVE, same image) was healthy. That matches the rule for a rollback. Raising memory is the wrong fix and is out of policy: task memory is already 4096, the runbook maximum, and the cause is the newly added 256 MiB container cap, not too little task memory. A restart or llm-restart-model would keep the same broken revision. Scaling doesn't apply because desired count is already 1. Switching to hosted isn't needed because a smaller runbook fixes the cause. Confidence is medium, not high, because the evidence doesn't show whether :9 is still ACTIVE; the approver should check that it isn't before approving. Engineer follow-up: find out who registered :9 and :10 by hand (the IAM user name is redacted), stop manual task definition changes, and make sure deploy.yaml and Terraform set no 256 MiB container limit. The next infra-pilot deploy re-applies the Terraform-defined revision.",
+    "known_facts": [
+      "Alarm llm-gateway-demo-model-no-running-tasks: RunningTaskCount 0.0 at 06:18, 06:20 and 06:22",
+      "Deployment PRIMARY :10 has rollout IN_PROGRESS; deployment ACTIVE :8 has 0/0 running and rollout COMPLETED",
+      "The running image tag 176d1619ce80 is the one the last infra-pilot deploy shipped (pushed 04:40:37Z)",
+      "MemoryUtilization Maximum was about 31% of task memory, then 0.741",
+      "Revision :9 was registered at 05:38:34Z and the service was moved back to :8 at 05:53:19Z",
+      "deploy.yaml sets model memory 4096 and replicas 1"
+    ],
+    "hypotheses": [
+      "Revision :9 may still be ACTIVE. If so, the rollback runbook (which picks the newest ACTIVE revision older than :10) would land on :9, which was itself rolled back earlier. Confirm with ecs describe-task-definition llm-gateway-demo-model:9 before approving; if it is ACTIVE and bad, deregister it or redeploy from deploy.yaml instead",
+      "The model check shows 1/1 OK only because it caught a task during startup (confirmed if the next checks after the rollback stay stable)"
+    ],
+    "evidence_refs": [
+      "Alarm that started this triage",
+      "Changes in the window before the alarm",
+      "model / Current task definition",
+      "model / Recently stopped tasks",
+      "model / Service events (newest first)",
+      "model / Container logs (last 50 lines, 30 min)",
+      "Investigation"
+    ]
+  },
+  "runbook": "ecs-rollback-task-definition",
+  "steps": [
+    {
+      "action": "ecs.rollback_task_definition",
+      "description": "roll back ECS service model from llm-gateway-demo-model:10 to llm-gateway-demo-model:9 (the previous ACTIVE revision)"
+    },
+    {
+      "action": "ecs.wait_stable",
+      "description": "wait up to 300s until ECS service model is stable",
+      "wait": true
+    }
+  ]
+}

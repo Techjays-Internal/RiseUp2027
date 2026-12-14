@@ -1,0 +1,100 @@
+# Eval gate: runs on every push and pull request.
+#
+# Live evals call the model through the engineer's Claude subscription (ADR-0003, ADR-0021),
+# which CI cannot reach, so they run locally (`make eval` / `make eval-reliability`) and their
+# result JSON is committed. CI then:
+#   1. runs the eval scoring tests (the scoring logic itself must be right), and
+#   2. applies the release gate (evals/thresholds.yaml) to the result named in
+#      evals/results/LATEST: a change that lowers a measured metric below its bar, or edits the
+#      thresholds to hide a regression, fails the build. No AI calls, no cloud access.
+# The eval job skips when no Go code, eval file or fixture changed (always runs on push to main);
+# the gate job gives one result that fails only if a job failed or was cancelled.
+name: evals
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read   # paths-filter lists pull request files through the API
+    outputs:
+      # Empty when the filter step is skipped or fails: run everything (fail open).
+      evals: ${{ steps.filter.outputs.evals || 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')
+        continue-on-error: true
+        with:
+          # The scoring tests build cmd/infra-pilot (most of internal/) and read fixtures across the
+          # repository: everything counts except the Python-only trees and top-level docs.
+          predicate-quantifier: every
+          filters: |
+            evals:
+              - '**'
+              - '!llmops/**'
+              - '!stacks/**'
+              - '!*.md'
+              - '!.github/dependabot.yml'
+
+  eval:
+    needs: changes
+    if: >-
+      needs.changes.outputs.evals == 'true' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod   # setup-go caches the module and build caches (key: go.sum)
+      - name: Eval scoring tests
+        run: go test ./internal/eval/... ./cmd/infra-pilot/...
+      - name: Release gate on the latest committed result
+        run: |
+          result="evals/results/$(tr -d '[:space:]' < evals/results/LATEST)"
+          test -f "$result" || { echo "::error::evals/results/LATEST points to a missing file: $result"; exit 1; }
+          echo "gating $result"
+          go run ./cmd/infra-pilot eval --check "$result"
+      - name: Every committed triage matrix rebuilds byte for byte from its raw results (no AI calls)
+        run: |
+          for d in evals/results/triage-*/; do
+            go run ./cmd/infra-pilot eval --swap-report "${d%/}" --verify
+          done
+
+  gate:
+    needs: [changes, eval]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any job failed or was cancelled (skipped is fine)
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          case " $RESULTS " in
+            *" failure "*|*" cancelled "*) echo "::error::an evals job failed or was cancelled"; exit 1 ;;
+          esac

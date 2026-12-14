@@ -1,0 +1,45 @@
+# Example deployment specification (from deployments/spring-petclinic/deploy.yaml, notes trimmed).
+# A managed datastore becomes module rds-database; `datastore:postgres.password` becomes a
+# secretsmanager-secrets entry passed to ecs-service through its secrets input.
+apiVersion: infra-pilot/v1
+app: spring-petclinic
+environment: dev
+target:
+    cloud: aws
+    runtime: serverless-container
+    region: us-east-1
+services:
+    - name: petclinic
+      build:
+        context: .
+        generate: true
+      port: 8080
+      public: true
+      health_path: /readyz
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      env:
+        - name: SPRING_PROFILES_ACTIVE
+          value: postgres
+        - name: SPRING_APPLICATION_JSON
+          value: |-
+            {
+              "management.endpoint.health.probes.add-additional-paths": true
+            }
+        - name: SPRING_DATASOURCE_URL
+          value: jdbc:postgresql://${POSTGRES_HOST}:5432/petclinic
+        - name: SPRING_DATASOURCE_USERNAME
+          value: petclinic
+      secret_env:
+        - name: POSTGRES_HOST
+          value: datastore:postgres.host
+        - name: SPRING_DATASOURCE_PASSWORD
+          value: datastore:postgres.password
+datastores:
+    - name: postgres
+      engine: postgres
+      version: "16"
+      mode: managed
+      database: petclinic
+      username: petclinic

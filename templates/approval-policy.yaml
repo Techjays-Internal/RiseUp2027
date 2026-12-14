@@ -1,0 +1,70 @@
+# approval-policy.yaml — who may approve an action, and how.
+#
+# ENFORCED: infra-pilot loads this file from <project root>/templates/approval-policy.yaml at
+# config load (internal/config/config.go Load -> internal/approval/delegation.go LoadPolicy).
+# When the file is absent the built-in DefaultPolicy applies; it is identical to this file
+# (internal/approval/delegation_test.go TestShippedPolicyEqualsDefault).
+# The file may only TIGHTEN the floors below; Validate refuses a weaker file (TestPolicyFloors).
+#
+# Adopting for a new service: keep this file as is; add delegation grants (if ever needed) to
+# approval.delegations in infra-pilot.yaml, never here.
+
+version: 1
+
+# Approval tiers. A runbook's `risk:` selects its tier. `approvals` lists the kinds of approval
+# accepted for that tier (enforced after approval, before execution: internal/triage, TierAllows):
+#   human        typed "yes" in a real terminal or on the `infra-pilot ui` prompt, or an
+#                authorised GitHub review/comment (approval.mode: pr)
+#   delegated    INFRA_PILOT_DELEGATED_APPROVAL within an active grant (see delegation below)
+#   auto-runbook runbooks.auto_approve_safe_in_dev AND an active grant with action auto-runbook
+tiers:
+  safe:
+    description: restarts or reschedules what is already deployed
+    approvals: [human, delegated, auto-runbook]
+  approval:
+    description: changes capacity, configuration or the running revision
+    approvals: [human, delegated]          # floor: auto-runbook is never accepted here
+  forbidden:
+    description: anything outside the runbook catalogue and the guardrails allowlist
+    approvals: []                          # floor: nothing in this tier ever runs
+
+# The human approval prompt (internal/approval/approval.go ConfirmPrompt): only the exact word,
+# any case, surrounding spaces ignored; "y", an empty line or anything else declines. Without an
+# interactive terminal nothing is approved. Pinned: Validate refuses any other value.
+typed_yes:
+  word: "yes"
+  require_tty: true
+
+# Delegation (security finding M-12). The owner may temporarily delegate approvals, e.g. for a
+# planned live test. A delegation is never a human approval: it is recorded as method
+# `delegated` (or `auto-runbook`, `auto-fix`) with the delegator, reason, scope and expiry.
+delegation:
+  enabled: true
+  # Action kinds a grant may cover. auto-fix: a self-healing fix round in dev applied without a
+  # typed yes (wiring-only plan, all checks passed); without such a grant every fix plan is asked.
+  actions: [apply, destroy, runbook, fault, auto-runbook, auto-fix]
+  # Never delegated, whatever a grant says (floor: prod and production; any env starting with
+  # "prod" is refused as well).
+  forbidden_environments: [prod, production]
+  # Longest window from granted_at to expires_at, and the furthest expiry the variable may name.
+  # Hard ceiling 72.
+  max_hours: 24
+  require_reason: true
+  require_delegator: true
+
+# A grant lives in infra-pilot.yaml (revoke it by deleting it or setting revoked: true):
+#
+# approval:
+#   delegations:
+#     - id: live-test-2026-12-12
+#       apps: [example-app]              # explicit names, no wildcard
+#       environments: [dev]              # never prod
+#       actions: [apply, runbook]        # subset of delegation.actions
+#       delegator: Example Engineer      # who delegated
+#       reason: planned live test of the triage demo
+#       granted_at: 2026-12-12T09:00:00Z
+#       expires_at: 2026-12-12T18:00:00Z # mandatory; at most max_hours after granted_at
+#       revoked: false
+#
+# and the run is started with
+#   INFRA_PILOT_DELEGATED_APPROVAL="example-app|2026-12-12T18:00:00Z|live test round 1"

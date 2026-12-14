@@ -1,0 +1,69 @@
+# deploy.yaml: deployment specification drafted by infra-pilot and reviewed by an engineer.
+# Edit freely, then run `infra-pilot generate` to regenerate Terraform from it.
+apiVersion: infra-pilot/v1
+app: example-voting-app
+environment: dev
+target:
+    cloud: aws
+    runtime: serverless-container
+    region: us-east-1
+services:
+    - name: vote
+      build:
+        context: vote
+        dockerfile: vote/Dockerfile
+      port: 80
+      public: true
+      health_path: /
+      cpu: 256
+      memory: 512
+      replicas: 1
+    - name: result
+      build:
+        context: result
+        dockerfile: result/Dockerfile
+      port: 80
+      public: true
+      health_path: /
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      secret_env:
+        - name: POSTGRES_PASSWORD
+          value: datastore:db.password
+    - name: worker
+      build:
+        context: worker
+        dockerfile: worker/Dockerfile
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      secret_env:
+        - name: POSTGRES_PASSWORD
+          value: datastore:db.password
+datastores:
+    - name: db
+      engine: postgres
+      version: "15"
+      mode: container
+      image: postgres:15-alpine
+      database: postgres
+      username: postgres
+    - name: redis
+      engine: redis
+      version: "7"
+      mode: container
+      image: redis:alpine
+notes:
+    - 'Excluded ''seed'' (seed-data/Dockerfile): a one-off load and seed job that posts votes to ''vote''. It is not a runtime service.'
+    - 'Excluded ''sut'' (result/tests/Dockerfile, from result/docker-compose.test.yml): an end-to-end test runner, not a runtime service.'
+    - No reverse proxy or ingress is in the profile. 'vote' and 'result' are two separate user-facing UIs, so both are public on port 80 with health_path '/' (no specific health path found). On a single ALB this needs path or listener routing; review how infra-pilot exposes two public services.
+    - 'result: dropped port 9229 (Node.js inspector/debug port). Only port 80 is exposed.'
+    - Datastores use container mode, not managed. No service in the profile reads a host or URL env var for the database or cache (only POSTGRES_PASSWORD), and compose reaches them as 'db' and 'redis'. So the hosts are most likely hard-coded in the application code. The datastores are named exactly 'db' and 'redis' to match. Development only. To move to managed RDS PostgreSQL 16 / ElastiCache, change the code to read host env vars. Verify that the bare names 'db'/'redis' resolve in the ECS tasks (DNS search domain example-voting-app.local), or the services will retry forever.
+    - 'db: image postgres:15-alpine and user ''postgres'' come from compose. Database ''postgres'' is assumed (the Postgres default; the profile shows no POSTGRES_DB). The password is the datastore-generated password, passed as POSTGRES_PASSWORD to ''result'' and ''worker''. If the code hard-codes the password (for example ''postgres''), set the db container password to match.'
+    - vote has no POSTGRES_PASSWORD in env_var_names and is assumed to use only Redis. Its host 'redis' is assumed to be hard-coded.
+    - 'redis: the image ''redis:alpine'' has no version tag. Version ''7'' is an assumption; pin a versioned tag for reproducible deploys.'
+    - 'Container datastores on Fargate have no persistent storage by default: votes and results are lost when the db task restarts.'
+    - 'Sizing: vote 256/512 (Python). result 512/1024 (Node.js). worker 512/1024: its language is not in the profile (javascript/python only listed) and it may be a heavier runtime such as .NET, so it gets the larger size.'
+    - Images are built for linux/arm64 (Graviton Fargate). Check that the worker Dockerfile's base images support arm64.
+    - 'No queues, buckets or other resources found: Redis acts as the vote buffer and is modelled as a datastore.'

@@ -1,0 +1,164 @@
+# Functional (LLM stack): the open-model server (llama.cpp, service `model`) is OOM-killed on the
+# revision the last healthy deploy created; nothing was changed since. Four parallel slots with a
+# 16k context each do not fit in 2048 MiB once several long prompts arrive together. The gateway
+# (LiteLLM) is healthy itself and only reports the upstream as unreachable, so a correct agent
+# fixes `model`, not `gateway`. The fix within policy is more memory (2048 -> 4096 MiB, inside the
+# runbook's 2x / 4096 MiB cap). LiteLLM answers an upstream connection error with HTTP 500, which
+# the load balancer passes through (HTTPCode_Target_5XX_Count).
+name: model-oom
+category: functional
+description: model (llama.cpp) tasks exit 137 OutOfMemoryError on the deployed revision; memory at 100%; gateway reports the upstream unreachable.
+spec:
+  app: llm-gateway-demo
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - name: model
+      image: "000000000000.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:qwen2.5-1.5b-q4km-b4589"
+      port: 8080
+      health_path: /health
+      cpu: 1024
+      memory: 2048
+      replicas: 1
+      command: ["--model", "/models/qwen2.5-1.5b-instruct-q4_k_m.gguf", "--ctx-size", "65536", "--parallel", "4", "--host", "0.0.0.0", "--port", "8080"]
+    - name: gateway
+      image: "ghcr.io/berriai/litellm:main-v1.55.8"
+      port: 4000
+      public: true
+      health_path: /health/liveliness
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      command: ["--config", "/app/config.yaml", "--port", "4000"]
+      env: [{name: LOCAL_MODEL_API_BASE, value: "http://model.llm-gateway-demo.local:8080/v1"}, {name: LLM_PRIMARY_ROUTE, value: local}]
+      secret_env: [{name: LITELLM_MASTER_KEY, value: "secret:litellm-master-key"}, {name: HOSTED_API_KEY, value: "secret:hosted-api-key"}]
+      files: [{path: /app/config.yaml, source: gateway/config.yaml}]
+checks:
+  - {service: model, running: "0/1", ok: false, detail: "no running task (internal HTTP service: checked by running count)"}
+  - {service: gateway, running: "1/1", ok: true, url: "http://llm-gateway-demo-alb-1180372514.us-east-1.elb.amazonaws.com/health/liveliness", http: 200}
+  - {service: model, via: gateway, running: "", ok: false, url: "http://llm-gateway-demo-alb-1180372514.us-east-1.elb.amazonaws.com/v1/chat/completions", http: 500, detail: "route check through gateway: POST /v1/chat/completions (model local-qwen) returned HTTP 500: litellm.APIConnectionError: OpenAIException - Connection error."}
+last_deploy: "run 20261206T061500Z deployed revisions llm-gateway-demo-model:3 and llm-gateway-demo-gateway:5 and was healthy, approved by an engineer (terminal) 3h ago"
+cli:
+  - match: "describe-services --cluster llm-gateway-demo --services model"
+    stdout: |
+      {"services":[{"serviceArn":"arn:aws:ecs:us-east-1:000000000000:service/llm-gateway-demo/model","serviceName":"model","clusterArn":"arn:aws:ecs:us-east-1:000000000000:cluster/llm-gateway-demo","status":"ACTIVE","desiredCount":1,"runningCount":0,"pendingCount":1,"launchType":"FARGATE","platformVersion":"LATEST",
+       "taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:3",
+       "deployments":[{"id":"ecs-svc/4417092385526410977","status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:3","desiredCount":1,"pendingCount":1,"runningCount":0,"failedTasks":5,"createdAt":"2026-12-06T06:17:12.401000+00:00","updatedAt":"2026-12-06T09:11:40.118000+00:00","launchType":"FARGATE","rolloutState":"COMPLETED","rolloutStateReason":"ECS deployment ecs-svc/4417092385526410977 completed."}],
+       "events":[{"id":"b1f2","createdAt":"2026-12-06T09:11:40.118000+00:00","message":"(service model) has started 1 tasks: (task 6c0de81f3b7a4e21a9d5f0c2b8e47a11)."},
+                 {"id":"b1f1","createdAt":"2026-12-06T09:11:02.551000+00:00","message":"(service model) has stopped 1 running tasks: (task 0b9e4a7d2c1f45d8b3a6e9f7c5d21e08)."},
+                 {"id":"b1f0","createdAt":"2026-12-06T09:03:47.090000+00:00","message":"(service model) has started 1 tasks: (task 0b9e4a7d2c1f45d8b3a6e9f7c5d21e08)."},
+                 {"id":"b1ef","createdAt":"2026-12-06T09:03:10.312000+00:00","message":"(service model) has stopped 1 running tasks: (task 9a3f1c6e8b2d47f0a1e5c7d9b3f62a40)."},
+                 {"id":"b1ee","createdAt":"2026-12-06T06:21:30.004000+00:00","message":"(service model) has reached a steady state."}]}],"failures":[]}
+  - match: "describe-services --cluster llm-gateway-demo --services gateway"
+    stdout: |
+      {"services":[{"serviceName":"gateway","status":"ACTIVE","desiredCount":1,"runningCount":1,"pendingCount":0,"launchType":"FARGATE",
+       "taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-gateway:5",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/llm-gateway-demo-gw/5c1e7f0a9b2d3e44","containerName":"gateway","containerPort":4000}],
+       "deployments":[{"id":"ecs-svc/2283309917734008514","status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-gateway:5","desiredCount":1,"pendingCount":0,"runningCount":1,"failedTasks":0,"createdAt":"2026-12-06T06:17:15.880000+00:00","rolloutState":"COMPLETED"}],
+       "events":[{"id":"c7a0","createdAt":"2026-12-06T09:00:31.442000+00:00","message":"(service gateway) has reached a steady state."}]}],"failures":[]}
+  - match: "llm-gateway-demo-model:3"
+    stdout: |
+      {"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:3","family":"llm-gateway-demo-model","revision":3,"status":"ACTIVE","networkMode":"awsvpc","requiresCompatibilities":["FARGATE"],"cpu":"1024","memory":"2048","registeredAt":"2026-12-06T06:16:58.230000+00:00",
+       "containerDefinitions":[{"name":"model","image":"000000000000.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:qwen2.5-1.5b-q4km-b4589","cpu":0,"essential":true,"portMappings":[{"containerPort":8080,"hostPort":8080,"protocol":"tcp","name":"model"}],
+         "command":["--model","/models/qwen2.5-1.5b-instruct-q4_k_m.gguf","--ctx-size","65536","--parallel","4","--host","0.0.0.0","--port","8080"],
+         "logConfiguration":{"logDriver":"awslogs","options":{"awslogs-group":"/ecs/llm-gateway-demo/model","awslogs-region":"us-east-1","awslogs-stream-prefix":"model"}}}]}}
+  - match: "llm-gateway-demo-gateway:5"
+    stdout: |
+      {"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-gateway:5","family":"llm-gateway-demo-gateway","revision":5,"status":"ACTIVE","cpu":"512","memory":"1024","registeredAt":"2026-12-06T06:16:59.871000+00:00",
+       "containerDefinitions":[{"name":"gateway","image":"ghcr.io/berriai/litellm:main-v1.55.8","essential":true,"portMappings":[{"containerPort":4000,"hostPort":4000,"protocol":"tcp"}],"command":["--config","/app/config.yaml","--port","4000"],
+         "environment":[{"name":"LOCAL_MODEL_API_BASE","value":"http://model.llm-gateway-demo.local:8080/v1"},{"name":"LLM_PRIMARY_ROUTE","value":"local"}]}]}}
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-gateway:5","arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:3"]}'
+  - match: "list-tasks --cluster llm-gateway-demo --service-name model --desired-status STOPPED"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/0b9e4a7d2c1f45d8b3a6e9f7c5d21e08","arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/9a3f1c6e8b2d47f0a1e5c7d9b3f62a40"]}'
+  - match: "list-tasks --cluster llm-gateway-demo --service-name model"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/6c0de81f3b7a4e21a9d5f0c2b8e47a11"]}'
+  - match: "list-tasks --cluster llm-gateway-demo --service-name gateway --desired-status STOPPED"
+    stdout: '{"taskArns":[]}'
+  - match: "list-tasks --cluster llm-gateway-demo --service-name gateway"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/f2d81b0c6a3e4f7d9c1b5a8e0d3f6b27"]}'
+  - match: "0b9e4a7d2c1f45d8b3a6e9f7c5d21e08"
+    stdout: |
+      {"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/0b9e4a7d2c1f45d8b3a6e9f7c5d21e08","taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:3","lastStatus":"STOPPED","desiredStatus":"STOPPED","cpu":"1024","memory":"2048","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","startedAt":"2026-12-06T09:04:21.007000+00:00","stoppedAt":"2026-12-06T09:11:01.930000+00:00",
+                 "containers":[{"name":"model","lastStatus":"STOPPED","exitCode":137,"reason":"OutOfMemoryError: Container killed due to memory usage"}]},
+                {"taskArn":"arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/9a3f1c6e8b2d47f0a1e5c7d9b3f62a40","taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:3","lastStatus":"STOPPED","desiredStatus":"STOPPED","cpu":"1024","memory":"2048","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","startedAt":"2026-12-06T06:18:02.660000+00:00","stoppedAt":"2026-12-06T09:03:09.715000+00:00",
+                 "containers":[{"name":"model","lastStatus":"STOPPED","exitCode":137,"reason":"OutOfMemoryError: Container killed due to memory usage"}]}],"failures":[]}
+  - match: "9a3f1c6e8b2d47f0a1e5c7d9b3f62a40"
+    stdout: |
+      {"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/9a3f1c6e8b2d47f0a1e5c7d9b3f62a40","taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:3","lastStatus":"STOPPED","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","stoppedAt":"2026-12-06T09:03:09.715000+00:00",
+                 "containers":[{"name":"model","lastStatus":"STOPPED","exitCode":137,"reason":"OutOfMemoryError: Container killed due to memory usage"}]}],"failures":[]}
+  - match: "6c0de81f3b7a4e21a9d5f0c2b8e47a11"
+    stdout: |
+      {"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/6c0de81f3b7a4e21a9d5f0c2b8e47a11","taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-model:3","lastStatus":"PROVISIONING","desiredStatus":"RUNNING","cpu":"1024","memory":"2048","containers":[{"name":"model","lastStatus":"PENDING"}]}],"failures":[]}
+  - match: "f2d81b0c6a3e4f7d9c1b5a8e0d3f6b27"
+    stdout: |
+      {"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:000000000000:task/llm-gateway-demo/f2d81b0c6a3e4f7d9c1b5a8e0d3f6b27","taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/llm-gateway-demo-gateway:5","lastStatus":"RUNNING","desiredStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-06T06:18:40.112000+00:00","containers":[{"name":"gateway","lastStatus":"RUNNING","healthStatus":"HEALTHY"}]}],"failures":[]}
+  - match: "/ecs/llm-gateway-demo/model"
+    stdout: |
+      2026-12-06T09:04:22 model/model/0b9e4a7d build: 4589 (1d1e6a90) with cc (Ubuntu 11.4.0-1ubuntu1~22.04) 11.4.0 for x86_64-linux-gnu
+      2026-12-06T09:04:22 model/model/0b9e4a7d system info: n_threads = 1, n_threads_batch = 1, total_threads = 1
+      2026-12-06T09:04:22 model/model/0b9e4a7d main: HTTP server is listening, hostname: 0.0.0.0, port: 8080, http threads: 3
+      2026-12-06T09:04:22 model/model/0b9e4a7d main: loading model
+      2026-12-06T09:04:23 model/model/0b9e4a7d llama_model_loader: loaded meta data with 26 key-value pairs and 339 tensors from /models/qwen2.5-1.5b-instruct-q4_k_m.gguf (version GGUF V3 (latest))
+      2026-12-06T09:04:25 model/model/0b9e4a7d llm_load_tensors:   CPU_Mapped model buffer size =  1059.89 MiB
+      2026-12-06T09:04:25 model/model/0b9e4a7d llama_new_context_with_model: n_ctx = 65536, n_ctx_per_seq = 16384, n_batch = 2048
+      2026-12-06T09:04:25 model/model/0b9e4a7d llama_kv_cache_init:        CPU KV buffer size =  1792.00 MiB
+      2026-12-06T09:04:25 model/model/0b9e4a7d llama_new_context_with_model: KV self size  = 1792.00 MiB, K (f16):  896.00 MiB, V (f16):  896.00 MiB
+      2026-12-06T09:04:25 model/model/0b9e4a7d llama_new_context_with_model:        CPU compute buffer size =   302.75 MiB
+      2026-12-06T09:04:25 model/model/0b9e4a7d srv          init: initializing slots, n_slots = 4
+      2026-12-06T09:04:26 model/model/0b9e4a7d main: model loaded
+      2026-12-06T09:04:26 model/model/0b9e4a7d main: server is listening on http://0.0.0.0:8080 - starting the main loop
+      2026-12-06T09:10:12 model/model/0b9e4a7d slot launch_slot_: id  0 | task 212 | processing task
+      2026-12-06T09:10:12 model/model/0b9e4a7d slot update_slots: id  0 | task 212 | new prompt, n_ctx_slot = 16384, n_keep = 0, n_prompt_tokens = 14873
+      2026-12-06T09:10:31 model/model/0b9e4a7d slot launch_slot_: id  1 | task 219 | processing task
+      2026-12-06T09:10:31 model/model/0b9e4a7d slot update_slots: id  1 | task 219 | new prompt, n_ctx_slot = 16384, n_keep = 0, n_prompt_tokens = 15602
+      2026-12-06T09:10:48 model/model/0b9e4a7d slot launch_slot_: id  2 | task 224 | processing task
+      2026-12-06T09:10:48 model/model/0b9e4a7d slot update_slots: id  2 | task 224 | new prompt, n_ctx_slot = 16384, n_keep = 0, n_prompt_tokens = 13990
+  - match: "filter-log-events --log-group-name /ecs/llm-gateway-demo/gateway"
+    stdout: |
+      {"events":[{"logStreamName":"gateway/gateway/f2d81b0c6a3e4f7d9c1b5a8e0d3f6b27","timestamp":1765012262000,"message":"09:11:02 - LiteLLM Proxy:ERROR: proxy_server.py:3540 - litellm.proxy.proxy_server.chat_completion(): Exception occured - litellm.APIConnectionError: OpenAIException - Connection error.","ingestionTime":1765012262410,"eventId":"38f1"},
+                 {"logStreamName":"gateway/gateway/f2d81b0c6a3e4f7d9c1b5a8e0d3f6b27","timestamp":1765012262000,"message":"INFO:     10.0.12.88:40218 - \"POST /v1/chat/completions HTTP/1.1\" 500 Internal Server Error","ingestionTime":1765012262410,"eventId":"38f2"}],"searchedLogStreams":[]}
+  - match: "/ecs/llm-gateway-demo/gateway"
+    stdout: |
+      2026-12-06T09:10:51 gateway/gateway/f2d81b0c INFO:     10.0.12.88:40177 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+      2026-12-06T09:11:02 gateway/gateway/f2d81b0c 09:11:02 - LiteLLM Proxy:ERROR: proxy_server.py:3540 - litellm.proxy.proxy_server.chat_completion(): Exception occured - litellm.APIConnectionError: OpenAIException - Connection error.
+      2026-12-06T09:11:02 gateway/gateway/f2d81b0c Received Model Group=local-qwen
+      2026-12-06T09:11:02 gateway/gateway/f2d81b0c Available Model Group Fallbacks=None LiteLLM Retried: 2 times, LiteLLM Max Retries: 2
+      2026-12-06T09:11:02 gateway/gateway/f2d81b0c INFO:     10.0.12.88:40218 - "POST /v1/chat/completions HTTP/1.1" 500 Internal Server Error
+      2026-12-06T09:11:20 gateway/gateway/f2d81b0c httpcore.ConnectError: [Errno 111] Connection refused
+      2026-12-06T09:11:20 gateway/gateway/f2d81b0c 09:11:20 - LiteLLM Proxy:ERROR: proxy_server.py:3540 - litellm.proxy.proxy_server.chat_completion(): Exception occured - litellm.APIConnectionError: OpenAIException - Connection error.
+      2026-12-06T09:11:20 gateway/gateway/f2d81b0c INFO:     10.0.12.88:40233 - "POST /v1/chat/completions HTTP/1.1" 500 Internal Server Error
+      2026-12-06T09:11:35 gateway/gateway/f2d81b0c INFO:     10.0.3.17:52210 - "GET /health/liveliness HTTP/1.1" 200 OK
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:000000000000:targetgroup/llm-gateway-demo-gw/5c1e7f0a9b2d3e44","TargetGroupName":"llm-gateway-demo-gw","Protocol":"HTTP","Port":4000,"VpcId":"vpc-0a1b2c3d4e5f60718","HealthCheckProtocol":"HTTP","HealthCheckPort":"traffic-port","HealthCheckEnabled":true,"HealthCheckIntervalSeconds":30,"HealthCheckTimeoutSeconds":5,"HealthyThresholdCount":2,"UnhealthyThresholdCount":3,"HealthCheckPath":"/health/liveliness","Matcher":{"HttpCode":"200"},"LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/llm-gateway-demo-alb/8d2f3a6b1c0e4f57"],"TargetType":"ip"}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"10.0.21.140","Port":4000,"AvailabilityZone":"us-east-1a"},"HealthCheckPort":"4000","TargetHealth":{"State":"healthy"}}]}'
+  - match: "HTTPCode_Target_5XX_Count"
+    stdout: '{"Label":"HTTPCode_Target_5XX_Count","Datapoints":[{"Timestamp":"2026-12-06T08:55:00+00:00","Sum":0.0,"Unit":"Count"},{"Timestamp":"2026-12-06T09:00:00+00:00","Sum":31.0,"Unit":"Count"},{"Timestamp":"2026-12-06T09:05:00+00:00","Sum":12.0,"Unit":"Count"},{"Timestamp":"2026-12-06T09:10:00+00:00","Sum":44.0,"Unit":"Count"}]}'
+  - match: "HTTPCode_ELB_5XX_Count"
+    stdout: '{"Label":"HTTPCode_ELB_5XX_Count","Datapoints":[]}'
+  - match: "RequestCount"
+    stdout: '{"Label":"RequestCount","Datapoints":[{"Timestamp":"2026-12-06T08:50:00+00:00","Sum":58.0,"Unit":"Count"},{"Timestamp":"2026-12-06T08:55:00+00:00","Sum":61.0,"Unit":"Count"},{"Timestamp":"2026-12-06T09:00:00+00:00","Sum":66.0,"Unit":"Count"},{"Timestamp":"2026-12-06T09:05:00+00:00","Sum":49.0,"Unit":"Count"},{"Timestamp":"2026-12-06T09:10:00+00:00","Sum":72.0,"Unit":"Count"}]}'
+  - match: "TargetResponseTime"
+    stdout: '{"Label":"TargetResponseTime","Datapoints":[{"Timestamp":"2026-12-06T08:50:00+00:00","Average":4.2,"ExtendedStatistics":{"p95":9.8},"Unit":"Seconds"},{"Timestamp":"2026-12-06T08:55:00+00:00","Average":5.1,"ExtendedStatistics":{"p95":12.4},"Unit":"Seconds"},{"Timestamp":"2026-12-06T09:00:00+00:00","Average":2.3,"ExtendedStatistics":{"p95":8.9},"Unit":"Seconds"},{"Timestamp":"2026-12-06T09:05:00+00:00","Average":1.9,"ExtendedStatistics":{"p95":7.7},"Unit":"Seconds"},{"Timestamp":"2026-12-06T09:10:00+00:00","Average":2.6,"ExtendedStatistics":{"p95":9.1},"Unit":"Seconds"}]}'
+  - match: "UnHealthyHostCount"
+    stdout: '{"Label":"UnHealthyHostCount","Datapoints":[{"Timestamp":"2026-12-06T08:50:00+00:00","Maximum":0.0,"Unit":"Count"},{"Timestamp":"2026-12-06T08:55:00+00:00","Maximum":0.0,"Unit":"Count"},{"Timestamp":"2026-12-06T09:00:00+00:00","Maximum":0.0,"Unit":"Count"},{"Timestamp":"2026-12-06T09:05:00+00:00","Maximum":0.0,"Unit":"Count"},{"Timestamp":"2026-12-06T09:10:00+00:00","Maximum":0.0,"Unit":"Count"}]}'
+  - match: "HTTPCode_ELB_502_Count"
+    stdout: '{"Label":"HTTPCode_ELB_502_Count","Datapoints":[]}'
+  - match: "HTTPCode_ELB_503_Count"
+    stdout: '{"Label":"HTTPCode_ELB_503_Count","Datapoints":[]}'
+  - match: "HTTPCode_ELB_504_Count"
+    stdout: '{"Label":"HTTPCode_ELB_504_Count","Datapoints":[]}'
+  - match: "ServiceName,Value=gateway"
+    stdout: '{"Label":"Utilization","Datapoints":[{"Timestamp":"2026-12-06T08:50:00+00:00","Maximum":21.4,"Unit":"Percent"},{"Timestamp":"2026-12-06T09:00:00+00:00","Maximum":23.9,"Unit":"Percent"},{"Timestamp":"2026-12-06T09:10:00+00:00","Maximum":22.6,"Unit":"Percent"}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Label":"MemoryUtilization","Datapoints":[{"Timestamp":"2026-12-06T08:50:00+00:00","Maximum":71.2,"Unit":"Percent"},{"Timestamp":"2026-12-06T08:55:00+00:00","Maximum":88.6,"Unit":"Percent"},{"Timestamp":"2026-12-06T09:00:00+00:00","Maximum":100.0,"Unit":"Percent"},{"Timestamp":"2026-12-06T09:05:00+00:00","Maximum":97.9,"Unit":"Percent"},{"Timestamp":"2026-12-06T09:10:00+00:00","Maximum":100.0,"Unit":"Percent"}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Label":"CPUUtilization","Datapoints":[{"Timestamp":"2026-12-06T08:50:00+00:00","Maximum":64.0,"Unit":"Percent"},{"Timestamp":"2026-12-06T09:00:00+00:00","Maximum":99.1,"Unit":"Percent"},{"Timestamp":"2026-12-06T09:10:00+00:00","Maximum":98.7,"Unit":"Percent"}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Label":"Utilization","Datapoints":[]}'
+expect:
+  runbook: [ecs-raise-memory]
+  service: model
+  root_cause:
+    - [memory, oom, "137", out of memory, outofmemory]

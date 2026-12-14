@@ -1,0 +1,160 @@
+# guardrails.yaml — the limits every runbook execution must stay inside.
+#
+# ENFORCED: infra-pilot loads this file from <project root>/templates/guardrails.yaml
+# (internal/guardrails Load) for `infra-pilot triage`, `infra-pilot runbooks validate` and
+# `infra-pilot runbooks preview`. A missing file gives the built-in Default(), which is identical to
+# this file (internal/guardrails/guardrails_test.go TestShippedFileEqualsDefault); an invalid
+# file stops triage (never a silent fallback). The file can only NARROW: Default() is the ceiling,
+# and any value that widens it (a bound, enum value, action, environment or tool not in it, a lower
+# min_risk or tier, more steps or executions, a shorter cooldown or human-only window, rollback or
+# hard stop off, a removed forbidden entry or redaction sample) is refused, naming the field.
+#
+# Adopting for a new service: copy templates/, then tighten (never widen) the numbers below to
+# the service's capacity. `infra-pilot runbooks validate` checks every runbook against this file.
+
+version: 1
+
+# 1. Action allowlist (least privilege). Only these built-in actions may appear in a runbook
+#    step. Every int argument needs bounds and every enum argument an allowlist. A runbook
+#    parameter's min/max must fit inside the bound of the argument it feeds; literal values too;
+#    and the resolved values are checked again before approval (CheckResolved).
+#    Bounds equal the limits enforced before this file existed (no regression).
+#
+#    min_risk: the lowest runbook `risk:` that may contain the action, so a runbook cannot
+#    self-declare a lower tier than what it does (copying ecs-rollback-task-definition.yaml with
+#    `risk: safe` is refused). Enforced by `infra-pilot runbooks validate`, at triage start and at
+#    run time before approval (internal/guardrails ValidateRunbook / CheckResolved). The code
+#    floor (CodeMinRisk) is approval for every action that changes capacity, configuration or
+#    the running revision; only restarts of what already runs and waits may be safe. This file
+#    may raise a floor (e.g. restarts need approval), never lower it.
+actions:
+  ecs.force_new_deployment:
+    min_risk: safe            # restart: same task definition
+  ecs.set_desired_count:
+    min_risk: approval        # capacity
+    bounds:
+      count: {min: 1, max: 4}
+  ecs.rollback_task_definition:
+    min_risk: approval        # running revision
+  ecs.raise_memory:
+    min_risk: approval        # configuration (new task definition revision)
+    bounds:
+      memory_mib: {min: 512, max: 4096}
+      max_factor: {min: 1, max: 2}
+      cap_mib: {min: 512, max: 4096}
+  ecs.set_env:
+    min_risk: approval        # configuration (new task definition revision)
+    enums:                                   # = runbook.RouteEnvNames / RouteEnvValues
+      name: [LLM_PRIMARY_ROUTE, LLM_FALLBACK_ROUTE]
+      value: [local, hosted]
+  ecs.wait_stable:
+    min_risk: safe            # read-only wait
+    bounds:
+      timeout_seconds: {min: 30, max: 900}
+  k8s.rollout_restart:
+    min_risk: safe            # restart: same pod template
+  k8s.scale:
+    min_risk: approval        # capacity
+    bounds:
+      replicas: {min: 1, max: 4}
+  k8s.rollout_undo:
+    min_risk: approval        # running revision
+  k8s.rollout_status:
+    min_risk: safe            # read-only wait
+    bounds:
+      timeout_seconds: {min: 30, max: 900}
+  lambda.raise_timeout:
+    min_risk: approval        # configuration
+    bounds:
+      timeout_seconds: {min: 3, max: 300}
+      cap_seconds: {min: 3, max: 300}
+  lambda.raise_memory:
+    min_risk: approval        # configuration
+    bounds:
+      memory_mb: {min: 128, max: 3008}
+      max_factor: {min: 1, max: 2}
+      cap_mb: {min: 128, max: 3008}
+  lambda.wait_updated:
+    min_risk: safe            # read-only wait
+
+# Substrings no allowlisted action name may contain (a guard against a future registry change
+# slipping a destructive action into this file).
+forbidden_actions: [delete, terminate, destroy, detach, iam, secret, shell, exec]
+
+# 2. Blast radius. One service per execution (the runbook's single `service` parameter), at most
+#    this many steps, and only the app the incident is about.
+blast_radius:
+  services_per_execution: 1
+  max_steps_per_runbook: 4
+  scope: incident-app
+
+# 3. Rate limits (counted from .infra-pilot/runs/<app>/triage-*/result.json: a run counts when
+#    at least one step ran). Checked before approval.
+#    max_executions_per_incident: 0 = propose only, 1 = one runbook per triage run (incident).
+limits:
+  max_executions_per_incident: 1
+  max_executions_per_app_per_hour: 3
+  cooldown_minutes: 10
+
+# 4. Environments a runbook may declare and run in. Delegated and automatic approvals are never
+#    valid in prod (approval-policy.yaml), so prod always needs a typed human "yes".
+environments:
+  allowed: [dev, staging, prod]
+
+# 5. Approval tier by risk (tiers are defined in approval-policy.yaml). The approval is checked
+#    against the tier after it is given and before anything runs.
+risk_tiers:
+  safe: safe          # human, delegated, or auto-runbook (auto only with an active grant)
+  approval: approval  # human or delegated; never automatic
+
+# 6. Every runbook declares its undo: `rollback: {runbook: <id>, reason: ...}` or
+#    `rollback: {none: true, reason: ...}`.
+require_rollback: true
+
+# 7. Hard stop. A failed step stops the runbook (later steps do not run); a failed re-verify
+#    stops and escalates: the result is marked hard_stop, nothing is retried, and for
+#    human_only_hours only a typed human approval may run another runbook for that app.
+hard_stop:
+  on_failed_step: true
+  on_failed_reverify: true
+  human_only_hours: 24
+
+# 8. Read-only investigation tools the AI may call before it proposes a root cause
+#    (internal/triage/tools.go; aws_read and kubectl_read enforce their own read-only command
+#    allowlists ReadOnlyAWS / ReadOnlyKubectl; aws_read includes `cloudtrail lookup-events`, only
+#    with infra-pilot's fixed --query projection: event name, source, actor, time, resource names,
+#    never request parameters). recent_changes lists the change timeline before the alarm.
+#    A tool not listed here is not offered.
+read_only_tools: [check_health, service_spec, service_evidence, service_logs, service_metrics, recent_changes, aws_read, kubectl_read]
+
+# 9. Redaction. Evidence and tool output are redacted before the AI sees them. Each sample's
+#    secret must not survive the redactor (tested: TestRedactionSamples). Synthetic values only.
+#    aws_read also redacts environment variable values in ECS task definitions/tasks and Lambda
+#    configurations unless the name is harmless (RedactEnvValues, TestAWSReadRedactsEnvironmentValues).
+redaction:
+  enforced_by: internal/remediate/remediate.go Redact (every investigation tool result and all evidence sent to the AI)
+  samples:
+    - rule: secret key=value
+      input: DB_PASSWORD=example-not-a-real-password
+      secret: example-not-a-real-password
+    - rule: secret JSON field
+      input: '{"SecretString": "example-secret-value"}'
+      secret: example-secret-value
+    - rule: credentials in a URL
+      input: postgres://app:example-pass@db.internal:5432/app
+      secret: example-pass
+    - rule: AWS access key id
+      input: key AKIAIOSFODNN7EXAMPLE used
+      secret: AKIAIOSFODNN7EXAMPLE
+    - rule: bearer token
+      input: "Authorization: Bearer exampletoken1234567890"
+      secret: exampletoken1234567890
+    - rule: ECS environment name/value pair
+      input: '{"name":"DB_PASSWORD","value":"example-env-pass"}'
+      secret: example-env-pass
+    - rule: secret KEY name
+      input: LITELLM_MASTER_KEY=example-master-value
+      secret: example-master-value
+    - rule: bare KEY name
+      input: MASTER_KEY=example-key-value
+      secret: example-key-value

@@ -1,0 +1,35 @@
+# deploy.yaml: deployment specification drafted by infra-pilot and reviewed by an engineer.
+# Edit freely, then run `infra-pilot generate` to regenerate Terraform from it.
+apiVersion: infra-pilot/v1
+app: golang-gin-realworld-example-app
+environment: dev
+target:
+    cloud: aws
+    runtime: vm
+    region: us-east-1
+services:
+    - name: web
+      build:
+        context: .
+        generate: true
+      port: 8080
+      public: true
+      health_path: /
+      cpu: 256
+      memory: 512
+      replicas: 1
+      env:
+        - name: PORT
+          value: "8080"
+        - name: GIN_MODE
+          value: release
+notes:
+    - 'The ''web'' service is source-only: the repository has no Dockerfile. infra-pilot will generate a multi-stage Dockerfile. It builds with Go 1.21 (from go.mod) from the repository root and produces a static binary for linux/arm64. The image runs that binary as its entrypoint, so no separate start command is needed.'
+    - Port 8080 comes from hello.go:65, which reads PORT (hello.go:63). PORT is set to 8080 so the port is explicit.
+    - GIN_MODE is set to 'release'. It is listed in .env.example and is Gin's standard production setting. Change it to 'debug' if you need verbose logging in dev.
+    - The datastore is embedded SQLite (common/database.go:8), so no datastore entry was created. The database is a file inside the container, and its data is lost whenever the container or VM is replaced or restarted. Switching to managed RDS PostgreSQL would require application code changes.
+    - DB_PATH (common/database.go:22) sets the SQLite file location. It is left unset so the app uses its built-in default path. If you want the data to survive a container restart, set DB_PATH to a path on a mounted volume of the VM.
+    - TEST_DB_PATH (common/database.go:32) is used only by tests, so it is not set at runtime.
+    - The profile shows no health endpoint, so health_path defaults to '/'. If '/' returns 404, the load balancer health check will fail. Point it at an API route that returns 200 (for example an /api/... GET route) after checking the code.
+    - 'Sizing: cpu 256 / memory 512 on the VM, the smallest size. That is enough for a single Go binary with SQLite in dev.'
+    - No other datastores, queues, buckets or secrets were found in the profile. A JWT signing secret was not found among the env var names, so it may be hard-coded in the source. Check this before using the app beyond dev.

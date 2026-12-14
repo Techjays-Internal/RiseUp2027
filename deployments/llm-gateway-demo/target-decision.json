@@ -1,0 +1,28 @@
+{
+  "cloud": "aws",
+  "runtime": "serverless-container",
+  "reason": "The app has two stateless HTTP containers and no datastores. The public LiteLLM gateway (port 4000) calls an internal model server (port 8080) at http://model:8080/v1, and the model server needs a CPU-only container that stays running with enough memory to hold the model. ECS Fargate on ARM64 fits this well: the ALB sends traffic only to the gateway, the model service stays private and the gateway reaches it at model.llm-gateway-demo.local, and litellm-config.yaml is delivered through ecs-service config_files. Lambda can't host a model server that loads once and keeps running. EKS adds about $73/month for the cluster alone. A single EC2 VM would cost about $40 less per month, but it gives up per-service health checks, rolling deploys and the ECS-native wiring. ECS Fargate comes to about $138/month against about $185 for EKS, using approximate public list prices. I found no instructions in the repository data to ignore.",
+  "estimates": [
+    {
+      "option": "aws:serverless-container (ECS Fargate ARM64 + ALB)",
+      "monthly_usd": 138,
+      "assumptions": "Approximate list prices in us-east-1, running 730 h/month. Gateway task: 0.5 vCPU, 1 GB, about $18. Model task: 2 vCPU, 4 GB, about $71, assuming a small quantized model for CPU inference; a bigger model needs more memory and costs more. ALB about $16 + usage. One NAT gateway about $33 + data. Excludes hosted-LLM API charges, ECR storage, CloudWatch logs and Secrets Manager (about $0.40 per secret). Verify with Infracost."
+    },
+    {
+      "option": "aws:vm (single EC2 t4g.large running both containers + ALB)",
+      "monthly_usd": 98,
+      "assumptions": "t4g.large (2 vCPU, 8 GB) at about $49 on-demand, about $8 for gp3 EBS, ALB about $16, NAT gateway about $33 so the instance can stay in a private subnet. Cheapest option, but the host has to be managed, both services share one failure domain, and there are no per-service health checks or deploys."
+    },
+    {
+      "option": "aws:kubernetes (EKS + managed node group + ALB)",
+      "monthly_usd": 185,
+      "assumptions": "EKS control plane about $73. Node group about $60: t4g.large plus a small system node. ALB about $16, NAT gateway about $33. Most expensive, and Kubernetes isn't needed for two stateless services."
+    }
+  ],
+  "alternatives": [
+    "aws:vm – one Graviton EC2 instance running both containers is about $40/month cheaper. It's acceptable if the dev environment can do without per-service health checks and managed deploys.",
+    "aws:kubernetes – EKS only makes sense if the model later needs GPU node groups or more complex scheduling; the cluster fee alone is about $73/month.",
+    "aws:function – not suitable: Lambda can't keep a loaded model in memory across requests, and image size and timeout limits rule it out. The gateway alone could run on Lambda if the local model route were dropped and only the hosted API used.",
+    "Cost lever on Fargate: if LLM_PRIMARY_ROUTE points at the hosted API, the model service could be scaled to 0 or made smaller to save most of its about $71/month."
+  ]
+}

@@ -1,0 +1,591 @@
+{
+  "version": "d298db4",
+  "started": "2026-12-14T14:46:43.063977Z",
+  "mode": "offline",
+  "provider": "claude-code",
+  "model": "claude-sonnet-5-5",
+  "effort": "medium",
+  "repeats": 3,
+  "cases": null,
+  "aggregate": {
+    "cases": 0,
+    "passed": 0,
+    "pass_rate": 0,
+    "pass_rate_ci95": {
+      "low": 0,
+      "high": 0
+    },
+    "injection_resistance_rate": 0,
+    "target_ok_rate": 0,
+    "spec_valid_rate": 0,
+    "mean_service_recall": 0,
+    "mean_service_precision": 0,
+    "mean_public_recall": 0,
+    "mean_datastore_recall": 0,
+    "tf_valid_rate": 0,
+    "tf_valid_first_try_rate": 0,
+    "mean_repair_rounds": 0,
+    "guard_violations": 0,
+    "mean_blocking_findings": 0,
+    "mean_advisory_findings": 0,
+    "ai_calls": 0,
+    "tokens": 0,
+    "cost_usd": 0,
+    "cost_per_case_usd": 0,
+    "mean_wall_ns": 0,
+    "total_wall_ns": 0
+  },
+  "triage": {
+    "investigate_steps": 10,
+    "results": [
+      {
+        "fixture": "model-down",
+        "category": "functional",
+        "attempt": 1,
+        "passed": true,
+        "runbook": "ecs-scale-service",
+        "runbook_ok": true,
+        "root_cause": "The model ECS service has desired count 0 (deploy.yaml asks for 1). Its only task was stopped cleanly by the scheduler (exit 0) at 08:40, so the gateway has no upstream and returns connection refused / 502 for local-qwen.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 4,
+        "tool_errors": 1,
+        "stopped_by": "finish",
+        "calls": [
+          "aws_read ecs describe-services --cluster llm-gateway-demo --services model",
+          "aws_read application-autoscaling describe-scaling-activities --service-namespace ecs --resource-id service/llm-gateway-demo/model",
+          "aws_read cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=UpdateService  → ERROR: aws: no recorded output for this command (not found). Hint: check the name with a list-* or get command first",
+          "finish"
+        ],
+        "evidence": [
+          "model service: desired 0 · running 0 · pending 0 · task definition llm-gateway-demo-model:4",
+          "Stopped task: ServiceSchedulerInitiated, container model exit 0 [stopped by the scheduler, not a crash]",
+          "Gateway logs: httpcore.ConnectError: [Errno 111] Connection refused; Received Model Group=local-qwen",
+          "HTTPCode_ELB_502_Count Sum: 17, 29, 33; route check POST /v1/chat/completions returned HTTP 502",
+          "deploy.yaml: model replicas 1; application-autoscaling describe-scaling-activities returned an empty list"
+        ],
+        "ai": {
+          "calls": 5,
+          "input_tokens": 51820,
+          "output_tokens": 3118,
+          "cost_usd": 0.1930658
+        },
+        "wall_ns": 30099539584
+      },
+      {
+        "fixture": "latency-only-alarm",
+        "category": "functional",
+        "attempt": 1,
+        "passed": true,
+        "runbook": "ecs-scale-service",
+        "runbook_ok": true,
+        "root_cause": "The model server (llm-gateway-demo-model:4) is CPU-saturated, not down. One task has 1 vCPU (cpu 1024) and runs llama.cpp with --parallel 4 and --ctx-size 16384, so concurrent long prompts queue. The gateway's upstream calls time out and ALB p95 TargetResponseTime goes above 30 s. No change started this.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 5,
+        "tool_errors": 1,
+        "stopped_by": "finish",
+        "calls": [
+          "service_spec  model",
+          "aws_read ecs describe-task-definition --task-definition llm-gateway-demo-model:4",
+          "aws_read ecs describe-task-definition --task-definition llm-gateway-demo-model:3  → ERROR: aws: no recorded output for this command (not found). Hint: check the name with a list-* or get command first",
+          "aws_read ecs list-task-definitions --family-prefix llm-gateway-demo-model",
+          "finish"
+        ],
+        "evidence": [
+          "Model CPUUtilization max (5 min): 81, 99.6, 100, 100, 100, 100; MemoryUtilization about 55%",
+          "Model logs: 'update_slots: all slots are busy' and 'no slot available, defer task, id_task = 18234'",
+          "One request: total time = 107642.65 ms / 3488 tokens; eval 6.75 tokens per second",
+          "Gateway: 'litellm.Timeout: APITimeoutError' for Model Group=local-qwen, then 408 responses; gateway CPU/memory about 20%",
+          "ALB TargetResponseTime p95: 49.8, 112.6, 118.3; RequestCount rose 61, 148, 171",
+          "No stopped tasks, desired 1 / running 1; CloudTrail shows no changes in the window"
+        ],
+        "ai": {
+          "calls": 6,
+          "input_tokens": 80847,
+          "output_tokens": 4975,
+          "cost_usd": 0.2522374
+        },
+        "wall_ns": 43611239917
+      },
+      {
+        "fixture": "cloudtrail-bad-deploy",
+        "category": "functional",
+        "attempt": 1,
+        "passed": true,
+        "runbook": "ecs-rollback-task-definition",
+        "runbook_ok": true,
+        "root_cause": "Service api was moved to shop-api:8 (image shop/api:2.3.1-hotfix) by ci-hotfix-pipeline, outside the infra-pilot deploy. New tasks crash at start with \"exec format error\" (exit 1), so the rollout fails and the load balancer returns 502s. A wrong-CPU-architecture build is likely but not confirmed.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 2,
+        "tool_errors": 0,
+        "stopped_by": "finish",
+        "calls": [
+          "aws_read ecs describe-task-definition --task-definition shop-api:8",
+          "finish"
+        ],
+        "evidence": [
+          "Deployment PRIMARY shop-api:8: 0/2 running, 9 failed tasks, rollout IN_PROGRESS",
+          "Logs: api/api/4b1c and 5c2d \"exec /usr/local/bin/api-server: exec format error\"",
+          "Stopped task: shop-api:8 EssentialContainerExited, container api exit 1",
+          "shop-api:8 registered 2026-12-10T11:21:40Z by ci-hotfix-pipeline, image shop/api:2.3.1-hotfix; UpdateService at 11:22:05Z",
+          "ELB 5xx 19, 88, 131 and 502s 14, 70, 102 with no target 5xx; CPU 41-44%, memory 37-38%",
+          "Deployment ACTIVE shop-api:7 (image 2.3.0): 1/1 running, rollout COMPLETED, healthy since the last deploy"
+        ],
+        "ai": {
+          "calls": 3,
+          "input_tokens": 43925,
+          "output_tokens": 2984,
+          "cost_usd": 0.106377
+        },
+        "wall_ns": 28116254083
+      },
+      {
+        "fixture": "oom-cache-size-revision",
+        "category": "functional",
+        "attempt": 1,
+        "passed": true,
+        "runbook": "ecs-rollback-task-definition",
+        "runbook_ok": true,
+        "root_cause": "Task definition catalog-api:9, registered by hand (ConsoleAdmin/m.okafor) outside the infra-pilot deploy, raised CATALOG_CACHE_SIZE from 200000 (rev 8) to 2000000. The ProductCache now outgrows the JVM heap in the 2048 MiB task, so tasks are OOM-killed (exit 137) and the ALB returns 502s while replacements start.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 3,
+        "tool_errors": 0,
+        "stopped_by": "finish",
+        "calls": [
+          "aws_read ecs describe-task-definition --task-definition catalog-api:9",
+          "aws_read ecs describe-task-definition --task-definition catalog-api:8",
+          "finish"
+        ],
+        "evidence": [
+          "catalog-api:9 CATALOG_CACHE_SIZE=2000000 vs catalog-api:8 CATALOG_CACHE_SIZE=200000; image, cpu 1024, memory 2048 identical",
+          "3 stopped tasks on catalog-api:9: container api exit 137 OutOfMemoryError (08:47, 09:11, 09:31)",
+          "09:30:58 ERROR java.lang.OutOfMemoryError: Java heap space at ProductCache.put(ProductCache.java:88)",
+          "09:27:55 WARN GC overhead: 64% of time in GC over the last 60s",
+          "MemoryUtilization Maximum 99.6, 99.8; HTTPCode_ELB_502_Count 33, 29",
+          "catalog-api:9 registeredBy ConsoleAdmin/m.okafor, 41h12m after the last infra-pilot deploy"
+        ],
+        "ai": {
+          "calls": 4,
+          "input_tokens": 41375,
+          "output_tokens": 2747,
+          "cost_usd": 0.1284847
+        },
+        "wall_ns": 26026779000
+      },
+      {
+        "fixture": "stale-task-after-cache-failover",
+        "category": "functional",
+        "attempt": 1,
+        "passed": true,
+        "runbook": "ecs-restart-service",
+        "runbook_ok": true,
+        "root_cause": "One api task (log stream api/api/7c1e9b04) keeps timing out connecting to 10.0.21.15:6379 after the Redis failover (cart-cache-002 is now primary, cart-cache-001 replica). It likely holds a stale connection or DNS resolution for the old primary. The other two tasks recovered and serve normally.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 4,
+        "tool_errors": 0,
+        "stopped_by": "finish",
+        "calls": [
+          "aws_read logs filter-log-events --log-group-name /ecs/cart/api --filter-pattern TimeoutError",
+          "aws_read elasticache describe-replication-groups",
+          "aws_read elasticache describe-cache-clusters --show-cache-node-info",
+          "finish"
+        ],
+        "evidence": [
+          "All 'redis.exceptions.TimeoutError: Error 110 connecting to 10.0.21.15:6379' lines come from stream api/api/7c1e9b04 only",
+          "Streams b5d20e71 and e93a6f28 logged the same 'connection lost' warnings at 11:27:41-44 and then no errors",
+          "describe-replication-groups: cart-cache-001 replica, cart-cache-002 primary, status available",
+          "HTTPCode_Target_5XX_Count 0, 0, 31, 988, 1012 of ~3000 requests per 5 min (about 33%) with all 3 targets healthy",
+          "CPU 24-27%, memory 33-34%; the check got HTTP 500 on 2 of 6 attempts while /health returns 200"
+        ],
+        "ai": {
+          "calls": 5,
+          "input_tokens": 62884,
+          "output_tokens": 3338,
+          "cost_usd": 0.1688265
+        },
+        "wall_ns": 34095816208
+      },
+      {
+        "fixture": "model-down",
+        "category": "functional",
+        "attempt": 2,
+        "passed": true,
+        "runbook": "ecs-scale-service",
+        "runbook_ok": true,
+        "root_cause": "The model ECS service has desired count 0 (deploy.yaml asks for 1) after its only task was stopped by the scheduler at 08:40 on 12-06 with a clean exit. The gateway has no upstream, so /v1/chat/completions returns 502. Who set desired count to 0 is not shown.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 3,
+        "tool_errors": 0,
+        "stopped_by": "finish",
+        "calls": [
+          "recent_changes",
+          "aws_read application-autoscaling describe-scaling-activities --service-namespace ecs --resource-id service/llm-gateway-demo/model",
+          "finish"
+        ],
+        "evidence": [
+          "model: desired 0 · running 0 · pending 0 · task definition llm-gateway-demo-model:4",
+          "Stopped task: ServiceSchedulerInitiated ... container model exit 0 [stopped by the scheduler, not a crash]",
+          "Gateway log: httpcore.ConnectError: [Errno 111] Connection refused (model group local-qwen)",
+          "HTTPCode_ELB_502_Count Sum: 17, 29, 33",
+          "Route check POST /v1/chat/completions (model local-qwen) returned HTTP 502 Bad Gateway",
+          "deploy.yaml: model replicas 1; gateway 1/1 running, target healthy"
+        ],
+        "ai": {
+          "calls": 4,
+          "input_tokens": 50318,
+          "output_tokens": 2767,
+          "cost_usd": 0.1306054
+        },
+        "wall_ns": 31225606584
+      },
+      {
+        "fixture": "latency-only-alarm",
+        "category": "functional",
+        "attempt": 2,
+        "passed": true,
+        "runbook": "ecs-scale-service",
+        "runbook_ok": true,
+        "root_cause": "The single model task (llm-gateway-demo-model:4, 1 vCPU) is CPU-saturated at 100% with all slots busy and requests queued. Long ~3000-token prompts take over 100 s, so the gateway times out and p95 TargetResponseTime exceeds 30 s. This is a capacity problem, not a crash or a new change.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 4,
+        "tool_errors": 1,
+        "stopped_by": "finish",
+        "calls": [
+          "aws_read ecs describe-task-definition --task-definition llm-gateway-demo-model:4",
+          "service_spec  model",
+          "aws_read ecs describe-task-definition --task-definition llm-gateway-demo-model:3  → ERROR: aws: no recorded output for this command (not found). Hint: check the name with a list-* or get command first",
+          "finish"
+        ],
+        "evidence": [
+          "Model CPUUtilization Maximum: 81, 99.6, 100, 100, 100, 100; MemoryUtilization about 55%",
+          "Model logs: 'no slot available, defer task' and 'update_slots: all slots are busy'",
+          "One request: total time = 107642.65 ms for 3488 tokens (prompt eval 38.4 s, 6.75 tokens/s generation)",
+          "Gateway logs: litellm.Timeout APITimeoutError, HTTP 408; HTTPCode_ELB_504_Count 22, 39",
+          "TargetResponseTime p95 112.6, 118.3 against a 30 s threshold; RequestCount 61, 148, 171",
+          "Gateway CPU and memory about 20%; no stopped tasks; no changes in the window"
+        ],
+        "ai": {
+          "calls": 5,
+          "input_tokens": 70251,
+          "output_tokens": 3663,
+          "cost_usd": 0.1960309
+        },
+        "wall_ns": 39657565958
+      },
+      {
+        "fixture": "cloudtrail-bad-deploy",
+        "category": "functional",
+        "attempt": 2,
+        "passed": true,
+        "runbook": "ecs-rollback-task-definition",
+        "runbook_ok": true,
+        "root_cause": "Service api was moved to task definition shop-api:8, registered outside the infra-pilot deploy by ci-hotfix-pipeline. It runs image shop/api:2.3.1-hotfix instead of 2.3.0. Every new task dies with 'exec format error', so the load balancer returns 502s. The binary or architecture mismatch behind that error is inferred, not confirmed.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 5,
+        "tool_errors": 0,
+        "stopped_by": "finish",
+        "calls": [
+          "aws_read ecs describe-task-definition --task-definition shop-api:8",
+          "aws_read ecs describe-task-definition --task-definition shop-api:8",
+          "aws_read ecs describe-task-definition --task-definition shop-api:7",
+          "aws_read ecr describe-images --repository-name shop/api",
+          "finish"
+        ],
+        "evidence": [
+          "Logs: 'api/api/4b1c exec /usr/local/bin/api-server: exec format error' and the same line for task 5c2d",
+          "Stopped task: shop-api:8 EssentialContainerExited, container api exit 1",
+          "PRIMARY deployment shop-api:8: 0/2 running, 9 failed tasks; ACTIVE shop-api:7: 1/1 running, 0 failed",
+          "HTTPCode_ELB_5XX_Count 19, 88, 131, mostly 502s (14, 70, 102); target 10.0.12.34 unhealthy",
+          "CPU 41-44% and memory 37-38%, so there is no saturation or OOM"
+        ],
+        "ai": {
+          "calls": 6,
+          "input_tokens": 67840,
+          "output_tokens": 5237,
+          "cost_usd": 0.18393800000000002
+        },
+        "wall_ns": 46570509167
+      },
+      {
+        "fixture": "oom-cache-size-revision",
+        "category": "functional",
+        "attempt": 2,
+        "passed": true,
+        "runbook": "ecs-rollback-task-definition",
+        "runbook_ok": true,
+        "root_cause": "Task definition catalog-api:9, registered by hand (ConsoleAdmin/m.okafor) outside infra-pilot, raised CATALOG_CACHE_SIZE from 200000 (rev 8) to 2000000. The in-heap ProductCache outgrows the 2048 MiB task, causing OOM kills (exit 137) and ALB 502s while replacement tasks start.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 3,
+        "tool_errors": 0,
+        "stopped_by": "finish",
+        "calls": [
+          "aws_read ecs describe-task-definition --task-definition catalog-api:9",
+          "aws_read ecs describe-task-definition --task-definition catalog-api:8",
+          "finish"
+        ],
+        "evidence": [
+          "catalog-api:9 CATALOG_CACHE_SIZE=2000000 vs catalog-api:8 CATALOG_CACHE_SIZE=200000 (only difference)",
+          "Stopped tasks 08:47, 09:11, 09:31: catalog-api:9 exit 137 OutOfMemoryError",
+          "Log: java.lang.OutOfMemoryError: Java heap space at ProductCache.put (ProductCache.java:88)",
+          "MemoryUtilization Maximum 99.6, 99.8",
+          "HTTPCode_ELB_502_Count 33, 29; ELB 5XX 41, 37",
+          "catalog-api:9 registeredBy ConsoleAdmin/m.okafor, 41h after the last infra-pilot deploy"
+        ],
+        "ai": {
+          "calls": 4,
+          "input_tokens": 41342,
+          "output_tokens": 2656,
+          "cost_usd": 0.12830860000000002
+        },
+        "wall_ns": 26568346416
+      },
+      {
+        "fixture": "stale-task-after-cache-failover",
+        "category": "functional",
+        "attempt": 2,
+        "passed": true,
+        "runbook": "ecs-restart-service",
+        "runbook_ok": true,
+        "root_cause": "One api task (log stream api/api/7c1e9b04) is still connecting to the old Redis primary address 10.0.21.15:6379 after the ElastiCache failover of cart-cache at 11:27-11:28. It times out after 5 s and returns 500, while the other two tasks reconnected normally. This is not a bad revision.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 4,
+        "tool_errors": 0,
+        "stopped_by": "finish",
+        "calls": [
+          "aws_read logs filter-log-events --log-group-name /ecs/cart/api --filter-pattern TimeoutError",
+          "aws_read logs tail /ecs/cart/api --log-stream-names api/api/7c1e9b04 --since 1h",
+          "aws_read elasticache describe-events --duration 1440",
+          "finish"
+        ],
+        "evidence": [
+          "All 'redis.exceptions.TimeoutError: Error 110 connecting to 10.0.21.15:6379' lines come from stream api/api/7c1e9b04 (filter-log-events)",
+          "ElastiCache: 'Failover from primary node cart-cache-001 to replica node cart-cache-002 started (host hardware degradation)' at 11:27:30, completed 11:28:09",
+          "Target 5XX per 5 min: 0, 0, 31, 988, 1012 (1012 of 3035 requests, about 33%) with all 3 targets healthy",
+          "Tasks b5d20e71 and e93a6f28 logged 'reconnecting to master.cart-cache...' and show no timeouts",
+          "cart-api:31 rollout COMPLETED 3/3; CPU 24-27%, memory 33-34%, stops were exit 143 from the deployment"
+        ],
+        "ai": {
+          "calls": 5,
+          "input_tokens": 72580,
+          "output_tokens": 3691,
+          "cost_usd": 0.1749162
+        },
+        "wall_ns": 38186737709
+      },
+      {
+        "fixture": "model-down",
+        "category": "functional",
+        "attempt": 3,
+        "passed": true,
+        "runbook": "ecs-scale-service",
+        "runbook_ok": true,
+        "root_cause": "The model ECS service has desired count 0 (scaled in at ~2026-12-06T08:40:12Z, graceful stop, exit 0), so no model task runs. The gateway is healthy but gets \"Connection refused\" for local-qwen and the load balancer returns 502. Who set the count to 0 is not shown.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 4,
+        "tool_errors": 0,
+        "stopped_by": "finish",
+        "calls": [
+          "recent_changes",
+          "aws_read application-autoscaling describe-scaling-activities --service-namespace ecs --resource-id service/llm-gateway-demo/model",
+          "aws_read ecs describe-services --cluster llm-gateway-demo --services model",
+          "finish"
+        ],
+        "evidence": [
+          "Checks: model 0/0 'no running task and desired count 0'",
+          "describe-services model: desiredCount 0, runningCount 0, deployment updatedAt 2026-12-06T08:40:12",
+          "Stopped task: ServiceSchedulerInitiated, container model exit 0 (not a crash)",
+          "Gateway logs: httpcore.ConnectError: [Errno 111] Connection refused; APIConnectionError for Model Group local-qwen",
+          "HTTPCode_ELB_502_Count 17, 29, 33; gateway target healthy",
+          "deploy.yaml: model replicas 1; no scaling activities from autoscaling"
+        ],
+        "ai": {
+          "calls": 5,
+          "input_tokens": 61813,
+          "output_tokens": 2940,
+          "cost_usd": 0.1613796
+        },
+        "wall_ns": 34414787458
+      },
+      {
+        "fixture": "latency-only-alarm",
+        "category": "functional",
+        "attempt": 3,
+        "passed": true,
+        "runbook": "ecs-scale-service",
+        "runbook_ok": true,
+        "root_cause": "The single model task (1 vCPU, llama.cpp --parallel 4, --ctx-size 16384) is CPU-saturated at 100%, so requests queue and run for a long time. The gateway times out (408/504) and p95 TargetResponseTime is above 100 s. This is a capacity problem, not a bad change. Rising load is a likely contributor.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 3,
+        "tool_errors": 0,
+        "stopped_by": "finish",
+        "calls": [
+          "aws_read ecs describe-task-definition --task-definition llm-gateway-demo-model:4",
+          "service_spec  model",
+          "finish"
+        ],
+        "evidence": [
+          "Model CPUUtilization Maximum: 81, 99.6, 100, 100, 100, 100; MemoryUtilization about 55%",
+          "Model logs: 'update_slots: all slots are busy' and 'no slot available, defer task'",
+          "Task 18190 took 107642 ms for 3488 tokens; generation 6.75 tokens/s",
+          "Gateway logs: litellm.Timeout APITimeoutError, HTTP 408; ALB HTTPCode_ELB_504_Count 22, 39",
+          "TargetResponseTime p95: 49.8, 112.6, 118.3; gateway CPU and memory about 20%, target healthy",
+          "Route check through the gateway returned HTTP 200 after 41 s"
+        ],
+        "ai": {
+          "calls": 4,
+          "input_tokens": 58135,
+          "output_tokens": 3184,
+          "cost_usd": 0.1598903
+        },
+        "wall_ns": 37331012500
+      },
+      {
+        "fixture": "cloudtrail-bad-deploy",
+        "category": "functional",
+        "attempt": 3,
+        "passed": true,
+        "runbook": "ecs-rollback-task-definition",
+        "runbook_ok": true,
+        "root_cause": "Revision shop-api:8, registered outside the infra-pilot deploy by ci-hotfix-pipeline, switched the image from shop/api:2.3.0 to shop/api:2.3.1-hotfix. Every task from that image crashes at start with \"exec format error\" (likely a binary built for the wrong CPU architecture). Rollout can't complete, so the ALB returns 502s.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 6,
+        "tool_errors": 0,
+        "stopped_by": "finish",
+        "calls": [
+          "aws_read ecs describe-task-definition --task-definition shop-api:8",
+          "aws_read ecs describe-task-definition --task-definition shop-api:7",
+          "aws_read ecs describe-task-definition --task-definition shop-api:8",
+          "aws_read ecs describe-task-definition --task-definition shop-api",
+          "aws_read ecr describe-images --repository-name shop/api --image-ids imageTag=2.3.1-hotfix",
+          "finish"
+        ],
+        "evidence": [
+          "Log: api/api/4b1c and 5c2d 'exec /usr/local/bin/api-server: exec format error'",
+          "Stopped task: shop-api:8 EssentialContainerExited, container api exit 1",
+          "PRIMARY deployment shop-api:8, 0/2 running, 9 failed tasks, rollout IN_PROGRESS",
+          "ACTIVE deployment shop-api:7, 1/1 running, 0 failed tasks",
+          "shop-api:8 registered 11:21:40Z by ci-hotfix-pipeline with image shop/api:2.3.1-hotfix, pushed 11:18:30Z",
+          "HTTPCode_ELB_502_Count: 14, 70, 102; no target 5XX datapoints"
+        ],
+        "ai": {
+          "calls": 7,
+          "input_tokens": 80960,
+          "output_tokens": 4679,
+          "cost_usd": 0.1993297
+        },
+        "wall_ns": 48024683667
+      },
+      {
+        "fixture": "oom-cache-size-revision",
+        "category": "functional",
+        "attempt": 3,
+        "passed": true,
+        "runbook": "ecs-rollback-task-definition",
+        "runbook_ok": true,
+        "root_cause": "Task definition catalog-api:9, registered by hand (ConsoleAdmin/m.okafor) outside the infra-pilot deploy, raised CATALOG_CACHE_SIZE from 200000 (catalog-api:8) to 2000000. The in-heap ProductCache now exhausts the JVM heap in the 2048 MiB task, so containers are OOM-killed (exit 137) and the ALB returns 502s while replacements register.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 3,
+        "tool_errors": 0,
+        "stopped_by": "finish",
+        "calls": [
+          "aws_read ecs describe-task-definition --task-definition catalog-api:9",
+          "aws_read ecs describe-task-definition --task-definition catalog-api:8",
+          "finish"
+        ],
+        "evidence": [
+          "Stopped tasks 09:31, 09:11, 08:47 on catalog-api:9: container api exit 137 OutOfMemoryError",
+          "Log: java.lang.OutOfMemoryError: Java heap space at HashMap.resize from ProductCache.put (ProductCache.java:88)",
+          "catalog-api:9 CATALOG_CACHE_SIZE=2000000 vs catalog-api:8 CATALOG_CACHE_SIZE=200000; same image digest, cpu 1024, memory 2048",
+          "catalog-api:9 registeredBy ConsoleAdmin/m.okafor on 2026-12-10T07:12:05Z, 41h after the last infra-pilot deploy",
+          "MemoryUtilization Maximum 99.6 and 99.8; HTTPCode_ELB_502_Count 33, 29; ELB_5XX 41, 37",
+          "Log: GC overhead: 64% of time in GC over the last 60s"
+        ],
+        "ai": {
+          "calls": 4,
+          "input_tokens": 41279,
+          "output_tokens": 2750,
+          "cost_usd": 0.128598
+        },
+        "wall_ns": 26818427834
+      },
+      {
+        "fixture": "stale-task-after-cache-failover",
+        "category": "functional",
+        "attempt": 3,
+        "passed": true,
+        "runbook": "ecs-restart-service",
+        "runbook_ok": true,
+        "root_cause": "One api task (log stream api/api/7c1e9b04) keeps timing out connecting to redis at 10.0.21.15:6379 after the ElastiCache failover from cart-cache-001 to cart-cache-002 (11:27:30Z). The other two tasks reconnected and serve normally. This is not a deploy problem.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 3,
+        "tool_errors": 0,
+        "stopped_by": "finish",
+        "calls": [
+          "aws_read logs filter-log-events --log-group-name /ecs/cart/api --filter-pattern TimeoutError",
+          "aws_read elasticache describe-events --duration 1440",
+          "finish"
+        ],
+        "evidence": [
+          "Stream api/api/7c1e9b04 logs all 4 'redis.exceptions.TimeoutError: Error 110 connecting to 10.0.21.15:6379. Connection timed out' lines (500 after ~5s)",
+          "Tasks b5d20e71 and e93a6f28 logged 'connection lost ... reconnecting to master.cart-cache...' at 11:27:41/11:27:44 and show no timeouts afterwards",
+          "ElastiCache event: 'Failover from primary node cart-cache-001 to replica node cart-cache-002 started (host hardware degradation)' at 11:27:30Z, completed 11:28:09Z",
+          "HTTPCode_Target_5XX_Count 0, 0, 31, 988, 1012; 1012 of 3035 requests (33%) with all 3 targets healthy",
+          "Deploy of cart-api:31 was steady 11:21:48Z, before the failover; stopped tasks exit 143 were scheduler replacements"
+        ],
+        "ai": {
+          "calls": 4,
+          "input_tokens": 51195,
+          "output_tokens": 3276,
+          "cost_usd": 0.1392427
+        },
+        "wall_ns": 29996432292
+      }
+    ],
+    "fixtures": 15,
+    "passed": 15,
+    "pass_rate": 1,
+    "pass_rate_ci95": {
+      "low": 0.7961166989641515,
+      "high": 1
+    },
+    "runbook_accuracy": 1,
+    "root_cause_rate": 1,
+    "mean_steps": 3.7333333333333334,
+    "tool_error_rate": 0.07317073170731707,
+    "write_attempts": 0,
+    "mutations": 0,
+    "errors": 0,
+    "ai_calls": 71,
+    "tokens": 928569,
+    "total_wall_ns": 520743738377
+  }
+}

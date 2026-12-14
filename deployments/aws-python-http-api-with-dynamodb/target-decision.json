@@ -1,0 +1,27 @@
+{
+  "cloud": "aws",
+  "runtime": "function",
+  "reason": "The app is five Python Lambda handlers triggered by httpApi, plus one DynamoDB table. It has no long-running services and no TCP datastores, so the functions map straight onto lambda-function, apigateway-http-api and dynamodb-table, and the code doesn't need to change. The profile asks for runtime python3.15, which Lambda may not support yet, so the engineer should check this and pin the newest supported Python runtime (for example python3.13 or python3.14) on arm64. The Lambdas only call DynamoDB and S3-style AWS APIs, so they can run outside a VPC with no NAT gateway or ALB. That keeps a low-traffic dev environment at about $0–2 a month, compared with about $60 for the cheapest container option (Fargate, ALB and NAT). All figures are approximate public list prices and should be checked with Infracost.",
+  "estimates": [
+    {
+      "option": "aws:function (Lambda + API Gateway HTTP API + DynamoDB on-demand)",
+      "monthly_usd": 1,
+      "assumptions": "Approximate list prices, us-east-1. Dev traffic is under 100k requests a month. Lambda arm64 at 128–256 MB with short run times, mostly covered by the free tier. HTTP API costs about $1.00 per million requests. DynamoDB on-demand with under 1 GB stored and low read/write volume costs a few cents. CloudWatch Logs costs are minimal. No VPC, NAT or ALB."
+    },
+    {
+      "option": "aws:serverless-container (5 handlers wrapped in one ECS Fargate service + ALB + DynamoDB)",
+      "monthly_usd": 58,
+      "assumptions": "Approximate list prices. One always-on arm64 task at 0.25 vCPU and 0.5 GB (about $7.30 compute plus $1.60 memory, roughly $9). ALB about $16 plus usage. One NAT gateway about $32 plus data. DynamoDB on-demand costs pennies. The handlers would also need wrapping in an HTTP framework."
+    },
+    {
+      "option": "aws:vm (single EC2 t4g.nano behind ALB + DynamoDB)",
+      "monthly_usd": 53,
+      "assumptions": "Approximate list prices. t4g.nano about $3 plus about $2 for an EBS volume. ALB about $16. NAT gateway about $32, because the instance sits in a private subnet. The handlers would need wrapping in a web server, and you would have to patch the OS yourself."
+    }
+  ],
+  "alternatives": [
+    "aws:serverless-container: package the handlers into one Flask or FastAPI container on ECS Fargate behind the ALB. This only makes sense if you need long-running or always-warm behaviour, and it costs about $58/month because of the ALB and NAT gateway.",
+    "aws:vm: one EC2 instance running a web-server wrapper. It's cheap to compute on, but you pay for the ALB and NAT and have to maintain the OS yourself.",
+    "aws:kubernetes (EKS): too much for five stateless functions. The cluster fee alone is about $73/month before nodes."
+  ]
+}

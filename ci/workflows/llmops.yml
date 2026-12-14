@@ -1,0 +1,104 @@
+# Week 2 LLMOps pipeline (llmops/): runs on every push and pull request.
+#
+#   ruff    lint over llmops/ (ruff pinned in llmops/requirements-test.txt)
+#   pytest  unit tests of the pipeline helpers (llmops/pipeline/tests)
+#
+# The lint-test job skips when nothing under llmops/ changed (always runs on push to main); the gate
+# job gives one result that fails only if a job failed or was cancelled.
+# Offline only: no AWS credentials, no SageMaker calls, no model downloads.
+name: llmops
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  UV_VERSION: 0.13.15
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read   # paths-filter lists pull request files through the API
+    outputs:
+      # Empty when the filter step is skipped or fails: run everything (fail open).
+      llmops: ${{ steps.filter.outputs.llmops || 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'push'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main')
+        continue-on-error: true
+        with:
+          filters: |
+            llmops:
+              - 'llmops/**'
+              - '.github/workflows/llmops.yml'
+
+  lint-test:
+    needs: changes
+    if: >-
+      needs.changes.outputs.llmops == 'true' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: llmops/requirements-test.lock.txt
+      - name: Install hash-locked dependencies
+        run: |
+          # The light test set (no MLX, torch or GPU; the tests never load a model), as `make llmops-test`
+          # uses, from its hash lock: any unpinned, changed or tampered package fails the install.
+          uv pip install --system --require-hashes --only-binary :all: \
+            -r llmops/requirements-test.lock.txt
+          ruff --version
+          pytest --version
+      - name: ruff check
+        run: ruff check llmops
+      - name: pytest
+        env:
+          # AWS calls in the tests go through botocore Stubber; make sure nothing can reach a real account.
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_ACCESS_KEY_ID: testing
+          AWS_SECRET_ACCESS_KEY: testing
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: pytest -q -p no:cacheprovider llmops/pipeline/tests
+
+  gate:
+    needs: [changes, lint-test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail if any job failed or was cancelled (skipped is fine)
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          case " $RESULTS " in
+            *" failure "*|*" cancelled "*) echo "::error::an llmops job failed or was cancelled"; exit 1 ;;
+          esac

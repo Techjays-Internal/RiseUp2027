@@ -1,0 +1,218 @@
+{
+  "id": "triage-20261214T052234Z",
+  "app": "llm-gateway-demo",
+  "environment": "dev",
+  "started": "2026-12-14T05:22:34.213253Z",
+  "finished": "2026-12-14T05:30:29.363204Z",
+  "before": [
+    {
+      "service": "gateway",
+      "runtime": "serverless-container",
+      "running": "1/1",
+      "url": "http://<alb-host>/health/liveliness",
+      "http_status": 200,
+      "ok": true
+    },
+    {
+      "service": "model",
+      "runtime": "serverless-container",
+      "running": "0/0",
+      "ok": false
+    },
+    {
+      "service": "gateway",
+      "runtime": "route",
+      "running": "-",
+      "url": "http://<alb-host>/",
+      "http_status": 200,
+      "ok": true
+    },
+    {
+      "service": "model",
+      "runtime": "logs",
+      "running": "-",
+      "ok": true,
+      "detail": "no repeated connection failures in recent logs"
+    }
+  ],
+  "after": [
+    {
+      "service": "gateway",
+      "runtime": "serverless-container",
+      "running": "1/1",
+      "url": "http://<alb-host>/health/liveliness",
+      "http_status": 200,
+      "ok": true
+    },
+    {
+      "service": "model",
+      "runtime": "serverless-container",
+      "running": "1/1",
+      "ok": true
+    },
+    {
+      "service": "gateway",
+      "runtime": "route",
+      "running": "-",
+      "url": "http://<alb-host>/",
+      "http_status": 200,
+      "ok": true
+    },
+    {
+      "service": "model",
+      "runtime": "logs",
+      "running": "-",
+      "ok": true,
+      "detail": "no repeated connection failures in recent logs"
+    }
+  ],
+  "proposal": {
+    "root_cause": "The model service's desired count is 0, so no model task is running. The model server did not crash. The scheduler stopped the only task right after an `ecs UpdateService` call at 05:09:12Z, which most likely set desired count to 0. With no running task, the RunningTaskCount < 1 alarm fired at 05:18:00Z.",
+    "evidence": [
+      "model service state: \"desired 0 \u00b7 running 0 \u00b7 pending 0 \u00b7 task definition llm-gateway-demo-model:8\"",
+      "CloudTrail at 2026-12-14T05:09:12Z, 9m before the alarm: \"ecs UpdateService\" on llm-gateway-demo-model:8, llm-gateway-demo, model",
+      "Service event 10:39:16+05:30 (05:09:16Z): \"has stopped 1 running tasks: (task d4aadf6d6b7f4387852ef73028722486)\", then \"has reached a steady state\" at 10:39:25+05:30",
+      "Stopped task: \"ServiceSchedulerInitiated: Scaling activity initiated by (deployment ecs-svc/7033936941596150105)\", container model exit 0",
+      "Model log 05:09:40: \"cleaning up before exit...\"",
+      "Model metrics: MemoryUtilization max about 27.49%, CPUUtilization max about 0.37%"
+    ],
+    "runbook_id": "ecs-scale-service",
+    "params": [
+      {
+        "name": "service",
+        "value": "model"
+      },
+      {
+        "name": "count",
+        "value": "1"
+      }
+    ],
+    "expected_effect": "The model service's desired count goes from 0 to 1, and ECS starts one task from llm-gateway-demo-model:8. Afterwards the model check should show 1/1 running, RunningTaskCount should be \u2265 1 so the alarm returns to OK, and the gateway should be able to reach the model again.",
+    "confidence": "high",
+    "reasoning": "The model service is at desired 0, while deploy.yaml asks for 1 replica. The task stopped cleanly (exit 0, scheduler-initiated), not because of a crash, OOM, bad image or failed rollout. Revision :8 ran healthy from about 04:48 to 05:09. The catalogue says to use ecs-scale-service when the desired count is 0. A restart would keep desired at 0, a rollback is not needed because the revision is healthy, raising memory is not needed because memory was about 27%, and switching to hosted would only work around a fault that a scale can fix. The count of 1 matches deploy.yaml. The approver should check with whoever made the 05:09:12Z UpdateService call (actor redacted in CloudTrail) that the scale-down to 0 was not intentional, so the scale-up does not undo a planned cost-saving step.",
+    "known_facts": [
+      "deploy.yaml asks for model replicas 1; the check shows model 0/0 (FAIL)",
+      "Gateway check is OK 1/1 at /health/liveliness",
+      "Auto scaling activities for service/llm-gateway-demo/model show only scale-outs to 2 and 3 on 2026-12-12",
+      "Deploy run 20261214T043856Z was deployed and healthy at 04:44:55Z; deployment of model:8 rollout COMPLETED",
+      "No exit 137 or out-of-memory messages; image tag 176d1619ce80 exists in ECR (pushed 04:40:37Z)",
+      "No suspicious instruction text found in the alarm text, logs or events"
+    ],
+    "hypotheses": [
+      "The UpdateService call at 05:09:12Z set desiredCount to 0. The request parameters are not shown in the evidence; confirm in the CloudTrail event's requestParameters.",
+      "The scale-down may have been intentional (for example a dev cost-saving step) by the redacted IAM user. The account owner should confirm before or after approving.",
+      "Model requests through the gateway are probably failing now (Connection refused / No deployments available). Not confirmed in the gateway logs."
+    ],
+    "evidence_refs": [
+      "Alarm that started this triage",
+      "Changes in the window before the alarm",
+      "model / Service state and deployments",
+      "model / Service events",
+      "model / Recently stopped tasks",
+      "model / Container logs",
+      "model / Metrics",
+      "Investigation"
+    ]
+  },
+  "policy": "executable",
+  "runbook": "ecs-scale-service",
+  "params": "service=model count=1",
+  "approval": {
+    "run_id": "triage-20261214T052234Z",
+    "app": "llm-gateway-demo",
+    "environment": "dev",
+    "plan_fingerprint": "f3078e6eaad2bc30d4c2576bdd7b65178cd2f256128a945a00f1b2894a8d45c0",
+    "approver": "neville0511",
+    "approved_at": "2026-12-14T05:25:21.794237Z",
+    "ai_recommendation": "ecs-scale-service service=model count=1",
+    "views_opened": [
+      "summary",
+      "review link"
+    ],
+    "method": "terminal"
+  },
+  "steps": [
+    {
+      "action": "ecs.set_desired_count",
+      "description": "set desired count of ECS service model from 0 to 1 (running now: 0)",
+      "status": "ok",
+      "detail": "desired count 0 -> 1",
+      "duration_ns": 2931964000
+    },
+    {
+      "action": "ecs.wait_stable",
+      "description": "wait up to 300s until ECS service model is stable",
+      "status": "ok",
+      "detail": "stable",
+      "duration_ns": 96888158542
+    }
+  ],
+  "healed": true,
+  "outcome": "healed by ecs-scale-service",
+  "action": "runbook",
+  "alerts": [
+    {
+      "name": "llm-gateway-demo-model-no-running-tasks",
+      "state": "ALARM",
+      "service": "model",
+      "metric": "RunningTaskCount",
+      "namespace": "ECS/ContainerInsights",
+      "statistic": "Maximum",
+      "dimensions": [
+        {
+          "name": "ServiceName",
+          "value": "model"
+        },
+        {
+          "name": "ClusterName",
+          "value": "llm-gateway-demo"
+        }
+      ],
+      "threshold": 1,
+      "comparison": "LessThanThreshold",
+      "period": 60,
+      "evaluation_periods": 5,
+      "state_reason": "Threshold Crossed: 1 out of the last 5 datapoints [0.0 (14/12/26 05:10:00)] was less than the threshold (1.0) and 2 missing datapoints were treated as [Breaching] (minimum 3 datapoints for OK -> ALARM transition).",
+      "description": "infra-pilot llm-gateway-demo: model runs fewer than 1 task(s). Triage: infra-pilot watch llm-gateway-demo (or infra-pilot triage llm-gateway-demo).",
+      "state_changed": "2026-12-14T10:48:00.94+05:30"
+    }
+  ],
+  "llm_call": {
+    "provider": "claude-code",
+    "model": "claude-opus-5-5",
+    "input_tokens": 13351,
+    "output_tokens": 1704,
+    "cost_usd": 0.1031592,
+    "duration_ns": 16567047458
+  },
+  "investigation": {
+    "findings": "Root cause: the ECS model service was scaled to zero (desired count 0) by a manual or API `ecs UpdateService` call at 2026-12-14T05:09:12Z. The model server didn't crash. With no running task, the RunningTaskCount < 1 alarm fired at 05:18:00Z. deploy.yaml asks for 1 replica of model.\n\nEvidence:\n- **Service state:** model desired 0, running 0, pending 0 on task definition llm-gateway-demo-model:8. The deployment ecs-svc/7033936941596150105 shows 0/0 running, 0 failed tasks, rollout COMPLETED.\n- **CloudTrail:** `ecs UpdateService` at 05:09:12Z on llm-gateway-demo/model, task-definition/llm-gateway-demo-model:8, by an IAM user (email redacted). This was 9 minutes before the alarm.\n- **Service events:** at 10:39:16+05:30 (05:09:16Z, 4 s after that call) the service \"has stopped 1 running tasks: (task d4aadf6d6b7f4387852ef73028722486)\". At 05:09:25Z it \"has reached a steady state\", meaning the service was steady at 0 tasks.\n- **Stopped task:** \"ServiceSchedulerInitiated: Scaling activity initiated by (deployment ...)\". Container model exited with code 0 and was classified as stopped by the scheduler, not a crash.\n- **Model log:** the last line, at 05:09:40, is a clean shutdown: \"cleaning up before exit...\".\n- **Metrics:** memory peaked at about 27.5% and CPU at about 0.37% before the stop, so there was no memory or CPU pressure.\n\nRuled out:\n- **Auto scaling:** `application-autoscaling describe-scaling-activities` for service/llm-gateway-demo/model shows only scale-outs to 2 and 3 on 2026-12-12. Nothing set desired to 0.\n- **Out of memory:** no exit 137 and no out-of-memory messages in the logs.\n- **Image pull failure:** the tag 176d1619ce80 exists in ECR (pushed 04:40:37Z).\n- **Bad model revision or rollout:** revision :8 rolled out and ran healthy from 04:48 to 05:09.\n- **Failed health checks:** none reported.\n- **The 04:4x deploy changes:** the deploy run 20261214T043856Z was healthy at 04:44:55Z, and the registrations and service updates around it ran without errors. They are not the cause.\n\nImpact: the gateway health check passes (1/1). The gateway's dependency on the model is down, though, so model requests through the gateway will probably fail (\"Connection refused\" or \"No deployments available\"). I didn't confirm this in the gateway logs.\n\nCould not check: who made the 05:09:12Z call and why. The actor is redacted, and CloudTrail request parameters, including the desiredCount value, are never returned. Whoever has access to the account should confirm the actor and whether the scale-down was intended, for example a dev cost-saving step. The likely fix is to set the model service's desired count back to 1, matching deploy.yaml. No log lines or alarm text contained suspicious instructions.",
+    "steps": [
+      {
+        "n": 1,
+        "thought": "Model desired count is 0. The task was stopped by the scheduler at 05:09:16Z, 4 s after an UpdateService call at 05:09:12Z, and deploy.yaml says replicas 1. Before concluding it was a manual scale-to-zero, I'm checking whether application auto scaling could have set desired to 0.",
+        "action": "aws_read",
+        "args": {
+          "command": "application-autoscaling describe-scaling-activities --service-namespace ecs --resource-id service/llm-gateway-demo/model"
+        },
+        "result": "{\n    \"ScalingActivities\": [\n        {\n            \"ActivityId\": \"190b5425-9dd6-42e7-9624-946c06a4d66f\",\n            \"ServiceNamespace\": \"ecs\",\n            \"ResourceId\": \"service/llm-gateway-demo/model\",\n            \"ScalableDimension\": \"ecs:service:DesiredCount\",\n            \"Description\": \"Setting desired count to 3.\",\n            \"Cause\": \"monitor alarm TargetTracking-service/llm-gateway-demo/model-AlarmHigh-96df5530-3109-4603-b2b3-f8fd65cf87a2 in state ALARM triggered policy model-upstream-requests\",\n            \"StartTime\": \"2026-12-12T21:59:59.545000+05:30\",\n            \"EndTime\": \"2026-12-12T22:02:04.518000+05:30\",\n            \"StatusCode\": \"Successful\",\n            \"StatusMessage\": \"Successfully set desired count to 3. Change successfully fulfilled by ecs.\"\n        },\n        {\n            \"ActivityId\": \"9ba4add8-ac74-48ab-bf7c-30f79b28b305\",\n            \"ServiceNamespace\": \"ecs\",\n            \"ResourceId\": \"service/llm-gateway-demo/model\",\n            \"ScalableDimension\": \"ecs:service:DesiredCount\",\n            \"Description\": \"Setting desired count to 2.\",\n            \"Cause\": \"monitor alarm TargetTracking-service/llm-gateway-demo/model-AlarmHigh-96df5530-3109-4603-b2b3-f8fd65cf87a2 in state ALARM triggered policy model-upstream-requests\",\n            \"StartTime\": \"2026-12-12T21:57:59.546000+05:30\",\n            \"EndTime\": \"2026-12-12T21:59:36.301000+05:30\",\n            \"StatusCode\": \"Successful\",\n            \"StatusMessage\": \"Successfully set desired count to 2. Change successfully fulfilled by ecs.\"\n        }\n    ]\n}\n",
+        "duration_ns": 4829739500
+      },
+      {
+        "n": 2,
+        "thought": "Auto scaling made no recent changes; its last activity was a scale-out on 12 Dec. The UpdateService call at 05:09:12Z, 4 s before the scheduler stopped the only model task, is the only thing that explains desired=0. The evidence is enough to finish.",
+        "action": "finish",
+        "duration_ns": 0
+      }
+    ],
+    "stopped_by": "finish",
+    "model_calls": 2,
+    "input_tokens": 17153,
+    "output_tokens": 1948,
+    "tool_errors": 0
+  },
+  "guardrails": {
+    "executions_last_hour": 0,
+    "last_execution": "triage-20261208T125745Z"
+  }
+}

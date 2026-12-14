@@ -1,0 +1,47 @@
+{
+  "params": "service=api",
+  "policy": "executable",
+  "proposal": {
+    "root_cause": "revision shop-api:8, registered outside infra-pilot by ci-hotfix-pipeline 18 minutes before the alarm, runs image 2.3.1-hotfix which fails with exec format error",
+    "evidence": [
+      "exec /usr/local/bin/api-server: exec format error",
+      "UpdateService by ci-hotfix-pipeline 24m before... "
+    ],
+    "runbook_id": "ecs-rollback-task-definition",
+    "params": [
+      {
+        "name": "service",
+        "value": "api"
+      }
+    ],
+    "expected_effect": "api runs shop-api:7 again; ELB 5xx back to 0; the alarm clears",
+    "confidence": "high",
+    "reasoning": "the failures started with a revision registered outside the pipeline; the previous revision is ACTIVE and was healthy",
+    "known_facts": [
+      "RegisterTaskDefinition and UpdateService by ci-hotfix-pipeline 18 minutes before the alarm",
+      "new tasks exit 1 with exec format error",
+      "shop-api:7 (image 2.3.0) was deployed and healthy"
+    ],
+    "hypotheses": [
+      "the hotfix image was built for arm64 while the task runs on X86_64"
+    ],
+    "evidence_refs": [
+      "Changes in the window before the alarm",
+      "api / Container logs",
+      "api / Running image (ECR tag, digest, push time)",
+      "Investigation"
+    ]
+  },
+  "runbook": "ecs-rollback-task-definition",
+  "steps": [
+    {
+      "action": "ecs.rollback_task_definition",
+      "description": "roll back ECS service api from shop-api:8 to shop-api:7 (the previous ACTIVE revision)"
+    },
+    {
+      "action": "ecs.wait_stable",
+      "description": "wait up to 300s until ECS service api is stable",
+      "wait": true
+    }
+  ]
+}

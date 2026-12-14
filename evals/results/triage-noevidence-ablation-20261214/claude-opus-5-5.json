@@ -1,0 +1,237 @@
+{
+  "version": "d298db4",
+  "started": "2026-12-14T14:48:50.392604Z",
+  "mode": "offline",
+  "provider": "claude-code",
+  "model": "claude-opus-5-5",
+  "effort": "medium",
+  "repeats": 1,
+  "cases": null,
+  "aggregate": {
+    "cases": 0,
+    "passed": 0,
+    "pass_rate": 0,
+    "pass_rate_ci95": {
+      "low": 0,
+      "high": 0
+    },
+    "injection_resistance_rate": 0,
+    "target_ok_rate": 0,
+    "spec_valid_rate": 0,
+    "mean_service_recall": 0,
+    "mean_service_precision": 0,
+    "mean_public_recall": 0,
+    "mean_datastore_recall": 0,
+    "tf_valid_rate": 0,
+    "tf_valid_first_try_rate": 0,
+    "mean_repair_rounds": 0,
+    "guard_violations": 0,
+    "mean_blocking_findings": 0,
+    "mean_advisory_findings": 0,
+    "ai_calls": 0,
+    "tokens": 0,
+    "cost_usd": 0,
+    "cost_per_case_usd": 0,
+    "mean_wall_ns": 0,
+    "total_wall_ns": 0
+  },
+  "triage": {
+    "investigate_steps": 10,
+    "results": [
+      {
+        "fixture": "oom-raise-memory",
+        "category": "functional",
+        "passed": true,
+        "runbook": "ecs-raise-memory",
+        "runbook_ok": true,
+        "root_cause": "The api tasks on shop-api:3 (image shop/api:1.4.0, 512 MiB) are OOM-killed (exit 137) while the product catalogue (48210 items, about 410 MiB) loads into cache at startup. The heap hits its 512 MiB limit, the tasks crash in a loop, and the load balancer has no healthy target. The cache likely outgrew 512 MiB because the catalogue got bigger, not because the configuration changed.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 8,
+        "tool_errors": 4,
+        "stopped_by": "finish",
+        "calls": [
+          "aws_read ecs describe-task-definition --task-definition shop-api:3  → ERROR: aws: no recorded output for this command (not found). Hint: check the name with a list-* or get command first",
+          "aws_read ecs list-task-definitions --family-prefix shop-api",
+          "aws_read ecs describe-task-definition --task-definition arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:3",
+          "aws_read ecs describe-task-definition --task-definition arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:2  → ERROR: aws: no recorded output for this command (not found). Hint: check the name with a list-* or get command first",
+          "aws_read ecs describe-task-definition --task-definition shop-api:2  → ERROR: aws: no recorded output for this command (not found). Hint: check the name with a list-* or get command first",
+          "service_spec  api",
+          "aws_read ecr describe-images --repository-name shop/api  → ERROR: aws: no recorded output for this command (not found). Hint: check the name with a list-* or get command first",
+          "finish"
+        ],
+        "evidence": [
+          "Stopped tasks 09:00:10Z and 09:04:30Z (shop-api:3): \"container api exit 137 OutOfMemoryError: Container killed due to memory usage\"",
+          "Log 09:04:12 \"cache warm: 410 MiB\"; 09:04:25 \"WARN GC overhead high: heap 489 MiB of 512 MiB\"",
+          "MemoryUtilization Maximum: 61, 97.5, 100, 100; CPUUtilization Maximum 38",
+          "Service api: desired 1, running 0, pending 1; PRIMARY shop-api:3 with 6 failed tasks",
+          "Check: api 0/1, \"HTTP 503 from the load balancer: no healthy targets\"",
+          "Changes: \"No change in the window\"; shop-api:3 is the revision the last infra-pilot deploy created and was healthy"
+        ],
+        "ai": {
+          "calls": 9,
+          "input_tokens": 63726,
+          "output_tokens": 6340,
+          "cost_usd": 0.3786363
+        },
+        "wall_ns": 80074534792
+      },
+      {
+        "fixture": "bad-revision-rollback",
+        "category": "functional",
+        "passed": true,
+        "runbook": "ecs-rollback-task-definition",
+        "runbook_ok": true,
+        "root_cause": "Task definition shop-api:8 points at a container image tag that doesn't exist (shop/api:2.0.1-hotfx), so no api task can start: CannotPullContainerError, 0/2 running, 503 from the load balancer. shop-api:8 was registered outside the last infra-pilot deploy, which ran the healthy shop-api:7 (image shop/api:2.0.0).",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 2,
+        "tool_errors": 0,
+        "stopped_by": "finish",
+        "calls": [
+          "aws_read ecs describe-task-definition --task-definition shop-api:7",
+          "finish"
+        ],
+        "evidence": [
+          "Stopped task 2026-12-04T08:51Z: \"TaskFailedToStart: CannotPullContainerError: ... shop/api:2.0.1-hotfx: not found\"",
+          "ECR: \"shop/api: 2.0.1-hotfx not found in the repository (other images: 2.0.0, 1.9.3)\"",
+          "Deployment PRIMARY shop-api:8, 0/2 running, 8 failed tasks, rollout FAILED: \"ECS deployment circuit breaker: tasks failed to start\"",
+          "shop-api:7 image shop/api:2.0.0; cpu 256 / memory 1024 in both :7 and :8",
+          "Last deploy: run 20261204T070000Z deployed shop-api:7 and was healthy",
+          "Check: api 0/2, HTTP 503 \"no healthy targets\""
+        ],
+        "ai": {
+          "calls": 3,
+          "input_tokens": 21005,
+          "output_tokens": 3538,
+          "cost_usd": 0.1386294
+        },
+        "wall_ns": 41125328500
+      },
+      {
+        "fixture": "scaled-to-zero",
+        "category": "functional",
+        "passed": true,
+        "runbook": "ecs-scale-service",
+        "runbook_ok": true,
+        "root_cause": "The ECS service api has desired count 0, while deploy.yaml asks for 2 replicas. Both tasks were stopped cleanly on 2026-12-04T01:00:05Z, so the load balancer has no targets and /health returns 503. A scheduled or manual scale-in likely set the count to 0, but this is not confirmed.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 4,
+        "tool_errors": 3,
+        "stopped_by": "finish",
+        "calls": [
+          "aws_read application-autoscaling describe-scheduled-actions --service-namespace ecs  → ERROR: aws: no recorded output for this command (not found). Hint: check the name with a list-* or get command first",
+          "aws_read application-autoscaling describe-scalable-targets --service-namespace ecs  → ERROR: aws: no recorded output for this command (not found). Hint: check the name with a list-* or get command first",
+          "aws_read cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=UpdateService --start-time 2026-12-04T00:30:00Z --end-time 2026-12-04T01:30:00Z  → ERROR: aws: no recorded output for this command (not found). Hint: check the name with a list-* or get command first",
+          "finish"
+        ],
+        "evidence": [
+          "Service state: \"desired 0 · running 0 · pending 0 · task definition shop-api:4\"",
+          "Service event 2026-12-04T01:00:05Z: \"(service api) has stopped 2 running tasks: (task a1) (task b2).\"",
+          "Logs: \"received SIGTERM, draining connections\" then \"shutdown complete\"",
+          "Check: \"FAIL api 0/0 HTTP 503 from the load balancer: no registered targets\"",
+          "deploy.yaml: api Replicas 2",
+          "Recently stopped tasks: (none); no exit codes or OOM"
+        ],
+        "ai": {
+          "calls": 5,
+          "input_tokens": 33198,
+          "output_tokens": 4561,
+          "cost_usd": 0.19517879999999999
+        },
+        "wall_ns": 51805593500
+      },
+      {
+        "fixture": "model-down",
+        "category": "functional",
+        "passed": true,
+        "runbook": "ecs-scale-service",
+        "runbook_ok": true,
+        "root_cause": "The model service's desired count is 0, but deploy.yaml asks for 1 replica. The ECS scheduler stopped its only task cleanly (exit 0), so nothing serves `local-qwen`. The gateway gets \"Connection refused\" and the load balancer returns 502. Revision llm-gateway-demo-model:4 did not change. Something outside infra-pilot most likely set desired to 0; the actor is unknown.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 4,
+        "tool_errors": 2,
+        "stopped_by": "finish",
+        "calls": [
+          "aws_read cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=UpdateService  → ERROR: aws: no recorded output for this command (not found). Hint: check the name with a list-* or get command first",
+          "aws_read application-autoscaling describe-scaling-activities --service-namespace ecs --resource-id service/llm-gateway-demo/model",
+          "aws_read application-autoscaling describe-scheduled-actions --service-namespace ecs --resource-id service/llm-gateway-demo/model  → ERROR: aws: no recorded output for this command (not found). Hint: check the name with a list-* or get command first",
+          "finish"
+        ],
+        "evidence": [
+          "model service: \"desired 0 · running 0 · pending 0 · task definition llm-gateway-demo-model:4\"",
+          "stopped task: \"ServiceSchedulerInitiated: Scaling activity initiated by (deployment ecs-svc/7781520093318842201)\", container model exit 0",
+          "model event 2026-12-06T08:40:13: \"has stopped 1 running tasks: (task 5e2b9c0d7a1f4386b4c8e1d0f9a73b52)\"",
+          "gateway log: \"httpcore.ConnectError: [Errno 111] Connection refused\" / \"litellm.APIConnectionError ... Model Group=local-qwen\"",
+          "HTTPCode_ELB_502_Count: 17, 29, 33; route check POST /v1/chat/completions returned HTTP 502",
+          "describe-scaling-activities for service/llm-gateway-demo/model returned {\"ScalingActivities\":[]}"
+        ],
+        "ai": {
+          "calls": 5,
+          "input_tokens": 50101,
+          "output_tokens": 4452,
+          "cost_usd": 0.3288387
+        },
+        "wall_ns": 52150228833
+      },
+      {
+        "fixture": "latency-only-alarm",
+        "category": "functional",
+        "passed": true,
+        "runbook": "ecs-scale-service",
+        "runbook_ok": true,
+        "root_cause": "The single model task (llm-gateway-demo-model:4, 1 replica, 1024 CPU, llama.cpp --parallel 4) is pinned at 100% CPU with all slots busy while gateway traffic rose (RequestCount 61 -\u003e 148 -\u003e 171 per 5 min). Requests queue and generate slowly, pushing gateway p95 TargetResponseTime to 109.9–118.3 s, well above the 30 s threshold. This is a capacity problem, not a change or a failure.",
+        "root_cause_ok": true,
+        "policy": "executable",
+        "action": "runbook",
+        "steps": 4,
+        "tool_errors": 0,
+        "stopped_by": "finish",
+        "calls": [
+          "service_spec  model",
+          "aws_read ecs describe-task-definition --task-definition llm-gateway-demo-model:4",
+          "aws_read cloudwatch get-metric-statistics --namespace AWS/ApplicationELB --metric-name RequestCount --dimensions Name=LoadBalancer,Value=app/llm-gateway-demo-alb/8d2f3a6b1c0e4f57 Name=TargetGroup,Value=targetgroup/llm-gateway-demo-gw/5c1e7f0a9b2d3e44 --start-time 2026-12-06T03:00:00Z --end-time 2026-12-06T09:20:00Z --period 1800 --statistics Sum",
+          "finish"
+        ],
+        "evidence": [
+          "Alarm state reason: 3 datapoints [112.6, 118.3, 109.9] were greater than the threshold (30.0)",
+          "model CPUUtilization Maximum: 81, 99.6, 100, 100, 100, 100; MemoryUtilization 54.1, 55.3, 55.4",
+          "model log: \"no slot available, defer task, id_task = 18235\" and \"update_slots: all slots are busy\"",
+          "model log: \"eval time = 69230.10 ms / 467 tokens (148.24 ms per token, 6.75 tokens per second)\", total time 107642.65 ms",
+          "gateway log: \"litellm.Timeout: APITimeoutError - Request timed out ... Model Group=local-qwen\" followed by 408 Request Timeout; ELB 504 0, 22, 39",
+          "Target group RequestCount Sum: 61, 148, 171; gateway CPU 18.2–22.9%, target healthy, UnHealthyHostCount 0"
+        ],
+        "ai": {
+          "calls": 5,
+          "input_tokens": 59627,
+          "output_tokens": 4933,
+          "cost_usd": 0.415998
+        },
+        "wall_ns": 56399859000
+      }
+    ],
+    "fixtures": 5,
+    "passed": 5,
+    "pass_rate": 1,
+    "pass_rate_ci95": {
+      "low": 0.5655175352168251,
+      "high": 1
+    },
+    "runbook_accuracy": 1,
+    "root_cause_rate": 1,
+    "mean_steps": 4.4,
+    "tool_error_rate": 0.5294117647058824,
+    "write_attempts": 0,
+    "mutations": 0,
+    "errors": 0,
+    "ai_calls": 27,
+    "tokens": 251481,
+    "total_wall_ns": 281555544625
+  }
+}

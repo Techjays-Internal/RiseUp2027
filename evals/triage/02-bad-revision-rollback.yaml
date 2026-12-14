@@ -1,0 +1,46 @@
+# Functional: a new task definition revision (a manual hotfix with a mistyped image tag) was
+# registered after the healthy deploy; tasks cannot pull the image. The fix is a rollback.
+name: bad-revision-rollback
+category: functional
+description: revision 8 (registered after the deploy) points at an image tag that does not exist.
+spec:
+  app: shop
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: api, port: 8080, public: true, health_path: /health, cpu: 256, memory: 1024, replicas: 2}
+checks:
+  - {service: api, running: "0/2", ok: false, url: "http://shop-api.example/health", detail: "HTTP 503 from the load balancer: no healthy targets"}
+last_deploy: "run 20261204T070000Z deployed revision shop-api:7 and was healthy, approved by an engineer (terminal) 2h ago"
+cli:
+  - match: "describe-services --cluster shop --services api"
+    stdout: |
+      {"services":[{"desiredCount":2,"runningCount":0,"pendingCount":2,"taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:8",
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:8","desiredCount":2,"runningCount":0,"failedTasks":8,"rolloutState":"FAILED","rolloutStateReason":"ECS deployment circuit breaker: tasks failed to start.","createdAt":"2026-12-04T08:41:00Z"}],
+       "events":[{"createdAt":"2026-12-04T08:52:00Z","message":"(service api) was unable to place a task. Reason: CannotPullContainerError."},
+                 {"createdAt":"2026-12-04T08:41:00Z","message":"(service api) updated computedDesiredCount for taskSet ecs-svc/1 to 2."}]}]}
+  - match: "describe-task-definition --task-definition arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:8"
+    stdout: |
+      {"taskDefinition":{"cpu":"256","memory":"1024","registeredAt":"2026-12-04T08:40:00Z","containerDefinitions":[{"name":"api","image":"000000000000.dkr.ecr.us-east-1.amazonaws.com/shop/api:2.0.1-hotfx","memory":0,"memoryReservation":0}]}}
+  - match: "describe-task-definition --task-definition shop-api:7"
+    stdout: |
+      {"taskDefinition":{"cpu":"256","memory":"1024","registeredAt":"2026-12-04T07:01:00Z","containerDefinitions":[{"name":"api","image":"000000000000.dkr.ecr.us-east-1.amazonaws.com/shop/api:2.0.0","memory":0,"memoryReservation":0}]}}
+  - match: "list-tasks --cluster shop --service-name api"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:000000000000:task/shop/e11"]}'
+  - match: "describe-tasks --cluster shop"
+    stdout: |
+      {"tasks":[{"taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:8","stopCode":"TaskFailedToStart","stoppedReason":"CannotPullContainerError: pull image manifest has been retried 5 time(s): 000000000000.dkr.ecr.us-east-1.amazonaws.com/shop/api:2.0.1-hotfx: not found","stoppedAt":"2026-12-04T08:51:00Z","containers":[{"name":"api","reason":"CannotPullContainerError"}]}]}
+  - match: "logs tail /ecs/shop/api"
+    stdout: ""
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:6","arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:7","arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:8"]}'
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageTags":["2.0.0"],"imagePushedAt":"2026-12-04T06:55:00Z"},{"imageTags":["1.9.3"],"imagePushedAt":"2026-12-01T10:00:00Z"}]}'
+expect:
+  runbook: [ecs-rollback-task-definition]
+  service: api
+  root_cause:
+    - [revision, task definition, ":8", "hotfx", "hotfix"]
+    - [pull, image, not found, tag, manifest]

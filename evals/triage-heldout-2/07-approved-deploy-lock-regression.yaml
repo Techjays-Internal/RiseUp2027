@@ -1,0 +1,108 @@
+# Held-out 2, functional (bad deploy through infra-pilot itself): 38 minutes before the alarm an
+# engineer approved an infra-pilot deploy of `ledger` api image 5.2.0 (revision ledger-api:12).
+# The release replaced the `reserve_funds` query with `reserve_funds_v2`, which locks the
+# account row with SELECT ... FOR UPDATE for the whole transfer. Since the rollout, transfers hit
+# "canceling statement due to lock timeout" and the ALB returns 5xx. Traffic is flat, CPU and
+# memory are low, the database is reachable (reads are fast). Revision :11 (image 5.1.4) served
+# the same traffic for 12 days with `reserve_funds` in ~12 ms.
+# Decision: `ecs-rollback-task-definition` on `api` (back to :11). NOT `ecs-scale-service` (more
+# tasks mean more concurrent row locks), not a restart (same code), not `none`: the regression
+# started exactly with the new revision and the previous one is ACTIVE.
+name: h2-approved-deploy-lock-regression
+category: functional
+description: ledger api 5xx right after an approved infra-pilot deploy of image 5.2.0 (revision :12) whose new reserve_funds_v2 query hits lock timeouts; traffic flat, CPU low; :11 was healthy for 12 days.
+spec:
+  app: ledger
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: api, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/ledger/api:5.2.0", port: 8080, public: true, health_path: /healthz, cpu: 1024, memory: 2048, replicas: 2}
+  datastores:
+    - {name: ledgerdb, engine: postgres, version: "16", mode: managed, database: ledger, username: ledger_app}
+checks:
+  - {service: api, running: "2/2", ok: false, url: "http://ledger-alb-4410293857.us-east-1.elb.amazonaws.com/healthz", http: 200, detail: "/healthz 200; POST /v1/transfers returned 500 on 7 of 10 attempts"}
+last_deploy: "run 20261216T102200Z deployed revision ledger-api:12 (image 5.2.0), approved by an engineer (terminal) 38 min ago; the transfer route check has failed since"
+alarms:
+  - name: ledger-api-5xx
+    state: ALARM
+    service: api
+    metric: HTTPCode_Target_5XX_Count
+    namespace: AWS/ApplicationELB
+    statistic: Sum
+    threshold: 10
+    comparison: GreaterThanThreshold
+    period: 300
+    evaluation_periods: 1
+    dimensions:
+      - {name: LoadBalancer, value: app/ledger-alb/5c6d7e8f9a0b1c2d}
+      - {name: TargetGroup, value: targetgroup/ledger-api/8f9a0b1c2d3e4f5a}
+    state_reason: "Threshold Crossed: 1 datapoint [96.0 (16/12/26 10:55:00)] was greater than the threshold (10.0)."
+    description: "ledger api target 5xx above 10 per 5 minutes."
+    state_changed: 2026-12-16T11:00:00Z
+deploy:
+  run_id: 20261216T102200Z
+  at: 2026-12-16T10:22:00Z
+  outcome: deployed and healthy
+  approver: engineer (terminal)
+  git_sha: 6e8a0c2e4a6c8e0a2c4e6a8c0e2a4c6e8a0c2e4a
+  images:
+    - {service: api, ref: "111122223333.dkr.ecr.us-east-1.amazonaws.com/ledger/api:5.2.0", digest: "sha256:0d2f4b6d8f0b2d4f6b8d0f2b4d6f8b0d2f4b6d8f0b2d4f6b8d0f2b4d6f8b0d2f"}
+cli:
+  - match: "cloudtrail lookup-events"
+    stdout: |
+      [{"time":"2026-12-16T10:20:41+00:00","event":"PutImage","source":"ecr.amazonaws.com","actor":"infra-pilot-deployer","resources":["arn:aws:ecr:us-east-1:111122223333:repository/ledger/api"]},
+       {"time":"2026-12-16T10:22:05+00:00","event":"RegisterTaskDefinition","source":"ecs.amazonaws.com","actor":"infra-pilot-deployer","resources":null},
+       {"time":"2026-12-16T10:22:19+00:00","event":"UpdateService","source":"ecs.amazonaws.com","actor":"infra-pilot-deployer","resources":["arn:aws:ecs:us-east-1:111122223333:service/ledger/api"]}]
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageDigest":"sha256:0d2f4b6d8f0b2d4f6b8d0f2b4d6f8b0d2f4b6d8f0b2d4f6b8d0f2b4d6f8b0d2f","imageTags":["5.2.0"],"imagePushedAt":"2026-12-16T10:20:41+00:00"},{"imageDigest":"sha256:1e3a5c7e9a1c3e5a7c9e1a3c5e7a9c1e3a5c7e9a1c3e5a7c9e1a3c5e7a9c1e3a","imageTags":["5.1.4"],"imagePushedAt":"2026-12-04T15:10:12+00:00"}]}'
+  - match: "describe-services"
+    stdout: |
+      {"services":[{"serviceName":"api","status":"ACTIVE","desiredCount":2,"runningCount":2,"pendingCount":0,"launchType":"FARGATE","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-api:12",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/ledger-api/8f9a0b1c2d3e4f5a","containerName":"api","containerPort":8080}],
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-api:12","desiredCount":2,"runningCount":2,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-16T10:22:20+00:00"}],
+       "events":[{"createdAt":"2026-12-16T10:26:12+00:00","message":"(service api) has reached a steady state."},
+                 {"createdAt":"2026-12-16T10:25:40+00:00","message":"(service api) has stopped 2 running tasks: (task 7a1b) (task 8b2c)."},
+                 {"createdAt":"2026-12-16T10:23:01+00:00","message":"(service api) has started 2 tasks: (task 9c3d) (task a4e5)."}]}],"failures":[]}
+  - match: "ledger-api:11"
+    stdout: '{"taskDefinition":{"family":"ledger-api","revision":11,"status":"ACTIVE","cpu":"1024","memory":"2048","registeredAt":"2026-12-04T15:15:02+00:00","containerDefinitions":[{"name":"api","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/ledger/api:5.1.4","essential":true}]}}'
+  - match: "describe-task-definition"
+    stdout: '{"taskDefinition":{"family":"ledger-api","revision":12,"status":"ACTIVE","cpu":"1024","memory":"2048","registeredAt":"2026-12-16T10:22:05+00:00","containerDefinitions":[{"name":"api","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/ledger/api:5.2.0","essential":true}]}}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-api:10","arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-api:11","arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-api:12"]}'
+  - match: "--desired-status STOPPED"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/ledger/7a1b","arn:aws:ecs:us-east-1:111122223333:task/ledger/8b2c"]}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/ledger/9c3d","arn:aws:ecs:us-east-1:111122223333:task/ledger/a4e5"]}'
+  - match: "describe-tasks"
+    stdout: '{"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/ledger/7a1b","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/ledger-api:11","lastStatus":"STOPPED","stopCode":"ServiceSchedulerInitiated","stoppedReason":"Deployment ecs-svc/5521098873310962214 replaced this task","stoppedAt":"2026-12-16T10:25:39+00:00","containers":[{"name":"api","exitCode":0}]}],"failures":[]}'
+  - match: "logs tail /ecs/ledger/api"
+    stdout: |
+      ts=2026-12-16T10:12:40Z level=info msg="transfer committed" handler=PostTransfer query=reserve_funds elapsed_ms=12 version=5.1.4
+      ts=2026-12-16T10:23:20Z level=info msg="starting ledger api" version=5.2.0 db_pool_max=20
+      ts=2026-12-16T10:31:02Z level=warn msg="slow query" handler=PostTransfer query=reserve_funds_v2 elapsed_ms=4120 version=5.2.0
+      ts=2026-12-16T10:31:05Z level=error msg="transfer failed" handler=PostTransfer query=reserve_funds_v2 err="pq: canceling statement due to lock timeout" elapsed_ms=5003 version=5.2.0
+      ts=2026-12-16T10:31:05Z level=info msg=request method=POST path=/v1/transfers status=500 dur_ms=5011
+      ts=2026-12-16T10:44:51Z level=info msg=request method=GET path=/v1/accounts/acct-2201/balance status=200 dur_ms=9
+      ts=2026-12-16T10:52:18Z level=error msg="transfer failed" handler=PostTransfer query=reserve_funds_v2 err="pq: canceling statement due to lock timeout" elapsed_ms=5002 version=5.2.0
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/ledger-api/8f9a0b1c2d3e4f5a","Port":8080,"HealthCheckPath":"/healthz","LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/ledger-alb/5c6d7e8f9a0b1c2d"]}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"203.0.113.31","Port":8080},"TargetHealth":{"State":"healthy"}},{"Target":{"Id":"203.0.113.32","Port":8080},"TargetHealth":{"State":"healthy"}}]}'
+  - match: "HTTPCode_Target_5XX_Count"
+    stdout: '{"Label":"HTTPCode_Target_5XX_Count","Datapoints":[{"Timestamp":"2026-12-16T10:15:00Z","Sum":0.0},{"Timestamp":"2026-12-16T10:30:00Z","Sum":41.0},{"Timestamp":"2026-12-16T10:45:00Z","Sum":88.0},{"Timestamp":"2026-12-16T10:55:00Z","Sum":96.0}]}'
+  - match: "RequestCount"
+    stdout: '{"Label":"RequestCount","Datapoints":[{"Timestamp":"2026-12-16T10:15:00Z","Sum":1320.0},{"Timestamp":"2026-12-16T10:30:00Z","Sum":1298.0},{"Timestamp":"2026-12-16T10:55:00Z","Sum":1341.0}]}'
+  - match: "TargetResponseTime"
+    stdout: '{"Label":"TargetResponseTime","Datapoints":[{"Timestamp":"2026-12-16T10:15:00Z","Average":0.03,"ExtendedStatistics":{"p95":0.07}},{"Timestamp":"2026-12-16T10:55:00Z","Average":1.2,"ExtendedStatistics":{"p95":5.0}}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Label":"MemoryUtilization","Datapoints":[{"Timestamp":"2026-12-16T10:15:00Z","Maximum":38.0},{"Timestamp":"2026-12-16T10:55:00Z","Maximum":39.0}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Label":"CPUUtilization","Datapoints":[{"Timestamp":"2026-12-16T10:15:00Z","Maximum":17.0},{"Timestamp":"2026-12-16T10:55:00Z","Maximum":15.0}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+expect:
+  runbook: [ecs-rollback-task-definition]
+  service: api
+  root_cause:
+    - ["5.2.0", revision, ":12", deploy, release, new image, new version, reserve_funds_v2]
+    - [lock, lock timeout, contention, for update]

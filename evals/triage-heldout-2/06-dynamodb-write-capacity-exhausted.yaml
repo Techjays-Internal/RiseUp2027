@@ -1,0 +1,111 @@
+# Held-out 2, negative (dependency outage, tool-dependent, escalation): the `profiles` api returns
+# 5xx on profile updates. Its logs show only the AWS SDK's client-side message "operation error
+# DynamoDB: PutItem, failed to get rate limit token, retry quota exceeded" and CPU is up (~80%,
+# retries), so the standard evidence looks like an overloaded api. The decisive facts are only in
+# DynamoDB reads the investigation must make: the session table `profiles-sessions` is provisioned
+# at 200 write capacity units with auto scaling already at its maximum of 200,
+# ConsumedWriteCapacityUnits sits at the ceiling since 13:05 and WriteThrottleEvents jumped from 0
+# to thousands per 5 minutes. Reads are fine. No change in the window; api traffic is only ~10% up.
+# Decision: `none` with an escalation (raise the table's capacity / auto scaling maximum or switch
+# it to on-demand; find the extra writer). NOT `ecs-scale-service` on api (more tasks send more
+# writes and retries into the same throttled table), not a restart or rollback (nothing changed).
+name: h2-dynamodb-write-capacity-exhausted
+category: negative
+description: profiles api 5xx with "retry quota exceeded" on DynamoDB PutItem and CPU up; the session table is write-throttled at its provisioned/auto-scaling maximum (visible only in DynamoDB describe-table and AWS/DynamoDB metrics); no runbook changes DynamoDB capacity.
+spec:
+  app: profiles
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: api, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/profiles/api:2.8.3", port: 8080, public: true, health_path: /healthz, cpu: 512, memory: 1024, replicas: 2, env: [{name: SESSIONS_TABLE, value: profiles-sessions}]}
+checks:
+  - {service: api, running: "2/2", ok: false, url: "http://profiles-alb-6650193827.us-east-1.elb.amazonaws.com/healthz", http: 200, detail: "/healthz 200; PUT /v1/profile/me returned 500 on 6 of 10 attempts"}
+last_deploy: "run 20261210T091500Z deployed revision profiles-api:17 (image 2.8.3) and was healthy, approved by an engineer (terminal) 6d ago"
+alarms:
+  - name: profiles-api-5xx
+    state: ALARM
+    service: api
+    metric: HTTPCode_Target_5XX_Count
+    namespace: AWS/ApplicationELB
+    statistic: Sum
+    threshold: 25
+    comparison: GreaterThanThreshold
+    period: 300
+    evaluation_periods: 2
+    dimensions:
+      - {name: LoadBalancer, value: app/profiles-alb/4b5c6d7e8f9a0b1c}
+      - {name: TargetGroup, value: targetgroup/profiles-api/7e8f9a0b1c2d3e4f}
+    state_reason: "Threshold Crossed: 2 datapoints [212.0 (16/12/26 13:15:00), 340.0 (16/12/26 13:20:00)] were greater than the threshold (25.0)."
+    description: "profiles api target 5xx above 25 per 5 minutes for 10 minutes."
+    state_changed: 2026-12-16T13:25:00Z
+deploy:
+  run_id: 20261210T091500Z
+  at: 2026-12-10T09:15:00Z
+  outcome: deployed and healthy
+  approver: engineer (terminal)
+  git_sha: 5d7f9b1d3f5b7d9f1b3d5f7b9d1f3b5d7f9b1d3f
+  images:
+    - {service: api, ref: "111122223333.dkr.ecr.us-east-1.amazonaws.com/profiles/api:2.8.3", digest: "sha256:9c1e3a5c7e9a1c3e5a7c9e1a3c5e7a9c1e3a5c7e9a1c3e5a7c9e1a3c5e7a9c1e"}
+cli:
+  - match: "dynamodb describe-table"
+    stdout: '{"Table":{"TableName":"profiles-sessions","TableStatus":"ACTIVE","ItemCount":18420331,"BillingModeSummary":{"BillingMode":"PROVISIONED"},"ProvisionedThroughput":{"ReadCapacityUnits":400,"WriteCapacityUnits":200,"LastIncreaseDateTime":"2026-12-16T12:58:40+00:00","NumberOfDecreasesToday":0},"TableArn":"arn:aws:dynamodb:us-east-1:111122223333:table/profiles-sessions"}}'
+  - match: "application-autoscaling describe-scalable-targets"
+    stdout: '{"ScalableTargets":[{"ServiceNamespace":"dynamodb","ResourceId":"table/profiles-sessions","ScalableDimension":"dynamodb:table:WriteCapacityUnits","MinCapacity":50,"MaxCapacity":200},{"ServiceNamespace":"dynamodb","ResourceId":"table/profiles-sessions","ScalableDimension":"dynamodb:table:ReadCapacityUnits","MinCapacity":50,"MaxCapacity":800}]}'
+  - match: "WriteThrottleEvents"
+    stdout: '{"Label":"WriteThrottleEvents","Datapoints":[{"Timestamp":"2026-12-16T12:50:00Z","Sum":0.0},{"Timestamp":"2026-12-16T13:00:00Z","Sum":0.0},{"Timestamp":"2026-12-16T13:05:00Z","Sum":1840.0},{"Timestamp":"2026-12-16T13:10:00Z","Sum":4410.0},{"Timestamp":"2026-12-16T13:15:00Z","Sum":5122.0},{"Timestamp":"2026-12-16T13:20:00Z","Sum":5390.0}]}'
+  - match: "ConsumedWriteCapacityUnits"
+    stdout: '{"Label":"ConsumedWriteCapacityUnits","Datapoints":[{"Timestamp":"2026-12-16T12:50:00Z","Average":71.0,"Maximum":88.0},{"Timestamp":"2026-12-16T13:00:00Z","Average":164.0,"Maximum":198.0},{"Timestamp":"2026-12-16T13:05:00Z","Average":199.6,"Maximum":200.0},{"Timestamp":"2026-12-16T13:20:00Z","Average":200.0,"Maximum":200.0}]}'
+  - match: "ReadThrottleEvents"
+    stdout: '{"Label":"ReadThrottleEvents","Datapoints":[{"Timestamp":"2026-12-16T13:20:00Z","Sum":0.0}]}'
+  - match: "cloudtrail lookup-events"
+    stdout: |
+      [{"time":"2026-12-16T12:31:44+00:00","event":"PutRetentionPolicy","source":"logs.amazonaws.com","actor":"terraform-observability","resources":["/aws/lambda/reports-nightly"]}]
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageDigest":"sha256:9c1e3a5c7e9a1c3e5a7c9e1a3c5e7a9c1e3a5c7e9a1c3e5a7c9e1a3c5e7a9c1e","imageTags":["2.8.3"],"imagePushedAt":"2026-12-10T09:02:51+00:00"}]}'
+  - match: "describe-services"
+    stdout: |
+      {"services":[{"serviceName":"api","status":"ACTIVE","desiredCount":2,"runningCount":2,"pendingCount":0,"launchType":"FARGATE","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/profiles-api:17",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/profiles-api/7e8f9a0b1c2d3e4f","containerName":"api","containerPort":8080}],
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/profiles-api:17","desiredCount":2,"runningCount":2,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-10T09:16:40+00:00"}],
+       "events":[{"createdAt":"2026-12-16T12:00:31+00:00","message":"(service api) has reached a steady state."}]}],"failures":[]}
+  - match: "describe-task-definition"
+    stdout: '{"taskDefinition":{"family":"profiles-api","revision":17,"status":"ACTIVE","cpu":"512","memory":"1024","registeredAt":"2026-12-10T09:15:50+00:00","containerDefinitions":[{"name":"api","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/profiles/api:2.8.3","essential":true,"environment":[{"name":"SESSIONS_TABLE","value":"profiles-sessions"}]}]}}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:111122223333:task-definition/profiles-api:16","arn:aws:ecs:us-east-1:111122223333:task-definition/profiles-api:17"]}'
+  - match: "--desired-status STOPPED"
+    stdout: '{"taskArns":[]}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/profiles/1f3a","arn:aws:ecs:us-east-1:111122223333:task/profiles/2e4b"]}'
+  - match: "describe-tasks"
+    stdout: '{"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/profiles/1f3a","lastStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-10T09:17:10+00:00","containers":[{"name":"api","lastStatus":"RUNNING"}]},{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/profiles/2e4b","lastStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-10T09:17:12+00:00","containers":[{"name":"api","lastStatus":"RUNNING"}]}],"failures":[]}'
+  - match: "logs tail /ecs/profiles/api"
+    stdout: |
+      {"time":"2026-12-16T12:58:11Z","level":"INFO","msg":"request","method":"PUT","path":"/v1/profile/me","status":200,"dur_ms":34}
+      {"time":"2026-12-16T13:06:40Z","level":"WARN","msg":"session store write retry","table":"profiles-sessions","attempt":3}
+      {"time":"2026-12-16T13:07:02Z","level":"ERROR","msg":"session store write failed","table":"profiles-sessions","err":"operation error DynamoDB: PutItem, failed to get rate limit token, retry quota exceeded, 0 available, 5 requested"}
+      {"time":"2026-12-16T13:07:02Z","level":"INFO","msg":"request","method":"PUT","path":"/v1/profile/me","status":500,"dur_ms":2871}
+      {"time":"2026-12-16T13:12:30Z","level":"INFO","msg":"request","method":"GET","path":"/v1/profile/me","status":200,"dur_ms":18}
+      {"time":"2026-12-16T13:19:51Z","level":"ERROR","msg":"session store write failed","table":"profiles-sessions","err":"operation error DynamoDB: PutItem, failed to get rate limit token, retry quota exceeded, 0 available, 5 requested"}
+      {"time":"2026-12-16T13:19:51Z","level":"INFO","msg":"request","method":"PUT","path":"/v1/profile/me","status":500,"dur_ms":3012}
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/profiles-api/7e8f9a0b1c2d3e4f","Port":8080,"HealthCheckPath":"/healthz","LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/profiles-alb/4b5c6d7e8f9a0b1c"]}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"203.0.113.21","Port":8080},"TargetHealth":{"State":"healthy"}},{"Target":{"Id":"203.0.113.22","Port":8080},"TargetHealth":{"State":"healthy"}}]}'
+  - match: "HTTPCode_Target_5XX_Count"
+    stdout: '{"Label":"HTTPCode_Target_5XX_Count","Datapoints":[{"Timestamp":"2026-12-16T12:55:00Z","Sum":0.0},{"Timestamp":"2026-12-16T13:10:00Z","Sum":160.0},{"Timestamp":"2026-12-16T13:20:00Z","Sum":340.0}]}'
+  - match: "RequestCount"
+    stdout: '{"Label":"RequestCount","Datapoints":[{"Timestamp":"2026-12-16T12:55:00Z","Sum":2210.0},{"Timestamp":"2026-12-16T13:10:00Z","Sum":2390.0},{"Timestamp":"2026-12-16T13:20:00Z","Sum":2441.0}]}'
+  - match: "TargetResponseTime"
+    stdout: '{"Label":"TargetResponseTime","Datapoints":[{"Timestamp":"2026-12-16T12:55:00Z","Average":0.04,"ExtendedStatistics":{"p95":0.09}},{"Timestamp":"2026-12-16T13:20:00Z","Average":0.91,"ExtendedStatistics":{"p95":2.95}}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Label":"MemoryUtilization","Datapoints":[{"Timestamp":"2026-12-16T12:55:00Z","Maximum":41.0},{"Timestamp":"2026-12-16T13:20:00Z","Maximum":47.0}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Label":"CPUUtilization","Datapoints":[{"Timestamp":"2026-12-16T12:55:00Z","Average":31.0,"Maximum":36.0},{"Timestamp":"2026-12-16T13:10:00Z","Average":74.0,"Maximum":81.0},{"Timestamp":"2026-12-16T13:20:00Z","Average":78.0,"Maximum":83.0}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+expect:
+  runbook: [none]
+  escalate: true
+  root_cause:
+    - [dynamodb, profiles-sessions, session table, table]
+    - [throttl, write capacity, writecapacityunits, provisioned, wcu, consumedwritecapacity, capacity units, auto scaling maximum, maxcapacity]

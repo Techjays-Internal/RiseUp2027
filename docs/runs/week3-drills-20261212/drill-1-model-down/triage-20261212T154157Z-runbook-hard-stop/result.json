@@ -1,0 +1,236 @@
+{
+  "id": "triage-20261212T154157Z",
+  "app": "llm-gateway-demo",
+  "environment": "dev",
+  "started": "2026-12-12T15:41:57.808393Z",
+  "finished": "2026-12-12T15:50:23.938584Z",
+  "before": [
+    {
+      "service": "gateway",
+      "runtime": "serverless-container",
+      "running": "1/1",
+      "url": "http://<alb-dns>/health/liveliness",
+      "ok": false,
+      "detail": "Get \"http://<alb-dns>/health/liveliness\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+    },
+    {
+      "service": "model",
+      "runtime": "serverless-container",
+      "running": "0/0",
+      "ok": false
+    },
+    {
+      "service": "gateway",
+      "runtime": "route",
+      "running": "-",
+      "url": "http://<alb-dns>/",
+      "ok": false,
+      "detail": "unreachable: Get \"http://<alb-dns>/\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+    },
+    {
+      "service": "model",
+      "runtime": "logs",
+      "running": "-",
+      "ok": true,
+      "detail": "no repeated connection failures in recent logs"
+    }
+  ],
+  "after": [
+    {
+      "service": "gateway",
+      "runtime": "serverless-container",
+      "running": "1/1",
+      "url": "http://<alb-dns>/health/liveliness",
+      "ok": false,
+      "detail": "Get \"http://<alb-dns>/health/liveliness\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+    },
+    {
+      "service": "model",
+      "runtime": "serverless-container",
+      "running": "1/1",
+      "ok": true
+    },
+    {
+      "service": "gateway",
+      "runtime": "route",
+      "running": "-",
+      "url": "http://<alb-dns>/",
+      "ok": false,
+      "detail": "unreachable: Get \"http://<alb-dns>/\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)"
+    },
+    {
+      "service": "model",
+      "runtime": "logs",
+      "running": "-",
+      "ok": true,
+      "detail": "no repeated connection failures in recent logs"
+    }
+  ],
+  "proposal": {
+    "root_cause": "The model ECS service was scaled to desired count 0 by hand. A manual UpdateService call on llm-gateway-demo/model at 2026-12-11T19:56:02Z, made by the owner's IAM user outside the infra-pilot deploy, did this. deploy.yaml asks for 1 replica, so the service has 0 running tasks and the alarm fired. Separately, the gateway's load balancer only accepts inbound traffic from <operator-ip>/32, so the external checks time out.",
+    "evidence": [
+      "model: desired 0 · running 0 · pending 0; llm-gateway-demo-model:6 is PRIMARY, rollout COMPLETED, 0 failed tasks",
+      "CloudTrail: ecs UpdateService on llm-gateway-demo, model at 2026-12-11T19:56:02Z, 8m before the alarm, by the owner's IAM user (not the infra-pilot deploy)",
+      "Event at 01:26:12+05:30 (19:56:12Z): \"has stopped 1 running tasks: (task 33573ce9...)\", followed only by repeated \"has reached a steady state\"",
+      "Alarm state reason: \"[0.0 (11/12/26 19:56:00)] was less than the threshold (1.0)\"",
+      "No stopped-task reasons, no exit codes, no OOM or pull errors, no model logs or metrics",
+      "ALB security group sg-0815597b530e97c5f inbound: only tcp/80 from <operator-ip>/32; gateway RequestCount is 0, the target is healthy and checks fail with \"context deadline exceeded\""
+    ],
+    "runbook_id": "ecs-scale-service",
+    "params": [
+      {
+        "name": "service",
+        "value": "model"
+      },
+      {
+        "name": "count",
+        "value": "1"
+      }
+    ],
+    "expected_effect": "The model service's desired count goes from 0 to 1. One task from the unchanged llm-gateway-demo-model:6 starts, and RunningTaskCount returns to 1, which should clear llm-gateway-demo-model-no-running-tasks. The model check should show 1/1. The gateway URL checks will keep timing out until the ALB security group's inbound rule is fixed; no runbook covers that.",
+    "confidence": "medium",
+    "reasoning": "The model has desired 0 and no crash signals, so this is not an OOM kill, a bad image or a hung process. Restart, memory and rollback runbooks don't apply. Revision 6 deployed healthy and only stopped after the manual UpdateService. ecs-scale-service with count 1 is the smallest fix, and it matches the 1 replica deploy.yaml asks for. llm-scale-gateway and llm-switch-to-hosted don't fit: the gateway is healthy and scaling the model restores local serving. Confidence is medium because the owner may have scaled the model down on purpose (dev cost); the approver should confirm with them first. Handoff for the gateway check failures: the infra-pilot-managed ALB security group sg-0815597b530e97c5f only allows tcp/80 from <operator-ip>/32. An engineer should widen the inbound rule in Terraform/deploy.yaml to include the health checker's and clients' source ranges. This is an infrastructure change, not a runbook. They should also check what the 19:45:17Z ModifyLoadBalancerAttributes call changed.",
+    "known_facts": [
+      "deploy.yaml asks for model replicas 1; the service now has desired 0",
+      "The last deploy, run 20261211T192225Z, was recorded as deployed and healthy at 19:43:17Z, and the model:6 rollout completed",
+      "A manual UpdateService on the model service at 19:56:02Z was followed 10 s later by a task stop and then steady state",
+      "Gateway is 1/1 running, target 10.40.2.167:4000 is healthy, /health/liveliness returns 200, CPU about 2%, memory about 48%",
+      "The ALB is internet-facing and active, but only <operator-ip>/32 may reach port 80; RequestCount is 0 and there are no ELB 5xx errors",
+      "No suspicious instruction text was found in the alarm, logs or events"
+    ],
+    "hypotheses": [
+      "The 19:56:02Z UpdateService set desiredCount to 0. CloudTrail request parameters are not read, so this is inferred from desired 0 and the task stop that followed. The owner or the CloudTrail requestParameters would confirm it.",
+      "The scale-down may have been deliberate, for example to save cost in dev. The owner should confirm before approving the scale-up.",
+      "The health checker's source IP is not <operator-ip>, so the security group blocks it. The checker's egress IP would confirm this.",
+      "The ModifyLoadBalancerAttributes call at 19:45:17Z is unrelated, but its parameters are unknown."
+    ],
+    "evidence_refs": [
+      "Alarm that started this triage",
+      "Changes in the window before the alarm",
+      "model / Service state and deployments",
+      "model / Service events (newest first)",
+      "gateway / Load balancer metrics for targetgroup/llm-gateway-demo-gateway-tg/a24acfdd98704292",
+      "Investigation"
+    ]
+  },
+  "policy": "executable",
+  "runbook": "ecs-scale-service",
+  "params": "service=model count=1",
+  "approval": {
+    "run_id": "triage-20261212T154157Z",
+    "app": "llm-gateway-demo",
+    "environment": "dev",
+    "plan_fingerprint": "f3078e6eaad2bc30d4c2576bdd7b65178cd2f256128a945a00f1b2894a8d45c0",
+    "approver": "infra-pilot (delegated by owner)",
+    "approved_at": "2026-12-12T15:44:17.252592Z",
+    "ai_recommendation": "ecs-scale-service service=model count=1",
+    "method": "delegated",
+    "reference": "delegated by owner until 2026-12-12T21:40:00Z: Week 3 live test drills, delegated 12 Dec 2026; final runs need his typed approval — Week 3 live test drills (delegated test run, not a human approval)",
+    "delegation": {
+      "grant_id": "week3-live-drills-2026-12-12-r2",
+      "delegator": "owner",
+      "reason": "Week 3 live test drills, delegated 12 Dec 2026; final runs need his typed approval — Week 3 live test drills (delegated test run, not a human approval)",
+      "scope": "app=llm-gateway-demo env=dev action=runbook",
+      "expires_at": "2026-12-12T21:40:00Z"
+    }
+  },
+  "steps": [
+    {
+      "action": "ecs.set_desired_count",
+      "description": "set desired count of ECS service model from 0 to 1 (running now: 0)",
+      "status": "ok",
+      "detail": "desired count 0 -\u003e 1",
+      "duration_ns": 2802786166
+    },
+    {
+      "action": "ecs.wait_stable",
+      "description": "wait up to 300s until ECS service model is stable",
+      "status": "ok",
+      "detail": "stable",
+      "duration_ns": 96531225541
+    }
+  ],
+  "healed": false,
+  "outcome": "runbook ran; still unhealthy: gateway, gateway (hard stop: escalated to a human)",
+  "action": "runbook",
+  "escalation": {
+    "reason": "hard stop after ecs-scale-service: re-verify failed; still unhealthy: gateway, gateway",
+    "handoff": "# Escalation: llm-gateway-demo (dev) needs an engineer\n\nTriage triage-20261212T154157Z · 2026-12-12T15:41:57Z · runbook ecs-scale-service service=model count=1 RAN (approved by infra-pilot (delegated by owner) (delegated)) and did not heal the deployment; nothing is retried.\n\n**Why escalated:** hard stop after ecs-scale-service: re-verify failed; still unhealthy: gateway, gateway\n\n## Alarm\n\n- llm-gateway-demo-model-no-running-tasks: Maximum RunningTaskCount \u003c 1 for 5 × 60 s, in ALARM since 2026-12-11T20:04:16Z\n\n## Checks\n\n1/4 healthy; failing: gateway, model, gateway\n\n## AI assessment (confidence medium)\n\nThe model ECS service was scaled to desired count 0 by hand. A manual UpdateService call on llm-gateway-demo/model at 2026-12-11T19:56:02Z, made by the owner's IAM user outside the infra-pilot deploy, did this. deploy.yaml asks for 1 replica, so the service has 0 running tasks and the alarm fired. Separately, the gateway's load balancer only accepts inbound traffic from <operator-ip>/32, so the external checks time out.\n\nWhat to do instead / why: The model has desired 0 and no crash signals, so this is not an OOM kill, a bad image or a hung process. Restart, memory and rollback runbooks don't apply. Revision 6 deployed healthy and only stopped after the manual UpdateService. ecs-scale-service with count 1 is the smallest fix, and it matches the 1 replica deploy.yaml asks for. llm-scale-gateway and llm-switch-to-hosted don't fit: the gateway is healthy and scaling the model restores local serving. Confidence is medium because the owner may have scaled the model down on purpose (dev cost); the approver should confirm with them first. Handoff for the gateway check failures: the infra-pilot-managed ALB security group sg-0815597b530e97c5f only allows tcp/80 from <operator-ip>/32. An engineer should widen the inbound rule in Terraform/deploy.yaml to include the health checker's and clients' source ranges. This is an infrastructure change, not a runbook. They should also check what the 19:45:17Z ModifyLoadBalancerAttributes call changed.\n\n### Known facts\n\n- deploy.yaml asks for model replicas 1; the service now has desired 0\n- The last deploy, run 20261211T192225Z, was recorded as deployed and healthy at 19:43:17Z, and the model:6 rollout completed\n- A manual UpdateService on the model service at 19:56:02Z was followed 10 s later by a task stop and then steady state\n- Gateway is 1/1 running, target 10.40.2.167:4000 is healthy, /health/liveliness returns 200, CPU about 2%, memory about 48%\n- The ALB is internet-facing and active, but only <operator-ip>/32 may reach port 80; RequestCount is 0 and there are no ELB 5xx errors\n- No suspicious instruction text was found in the alarm, logs or events\n\n### Hypotheses to confirm\n\n- The 19:56:02Z UpdateService set desiredCount to 0. CloudTrail request parameters are not read, so this is inferred from desired 0 and the task stop that followed. The owner or the CloudTrail requestParameters would confirm it.\n- The scale-down may have been deliberate, for example to save cost in dev. The owner should confirm before approving the scale-up.\n- The health checker's source IP is not <operator-ip>, so the security group blocks it. The checker's egress IP would confirm this.\n- The ModifyLoadBalancerAttributes call at 19:45:17Z is unrelated, but its parameters are unknown.\n\n### Evidence\n\n- Alarm that started this triage\n- Changes in the window before the alarm\n- model / Service state and deployments\n- model / Service events (newest first)\n- gateway / Load balancer metrics for targetgroup/llm-gateway-demo-gateway-tg/a24acfdd98704292\n- Investigation\n- model: desired 0 · running 0 · pending 0; llm-gateway-demo-model:6 is PRIMARY, rollout COMPLETED, 0 failed tasks\n- CloudTrail: ecs UpdateService on llm-gateway-demo, model at 2026-12-11T19:56:02Z, 8m before the alarm, by the owner's IAM user (not the infra-pilot deploy)\n- Event at 01:26:12+05:30 (19:56:12Z): \"has stopped 1 running tasks: (task 33573ce9...)\", followed only by repeated \"has reached a steady state\"\n- Alarm state reason: \"[0.0 (11/12/26 19:56:00)] was less than the threshold (1.0)\"\n- No stopped-task reasons, no exit codes, no OOM or pull errors, no model logs or metrics\n- ALB security group sg-0815597b530e97c5f inbound: only tcp/80 from <operator-ip>/32; gateway RequestCount is 0, the target is healthy and checks fail with \"context deadline exceeded\"\n\n## Records\n\n- Evidence: <repo>/.infra-pilot/runs/llm-gateway-demo/triage-20261212T154157Z/evidence.md\n- Proposal: <repo>/.infra-pilot/runs/llm-gateway-demo/triage-20261212T154157Z/proposal.json\n- Investigation: <repo>/.infra-pilot/runs/llm-gateway-demo/triage-20261212T154157Z/investigation.md\n- Steps and re-verify: <repo>/.infra-pilot/runs/llm-gateway-demo/triage-20261212T154157Z/actions.log, <repo>/.infra-pilot/runs/llm-gateway-demo/triage-20261212T154157Z/result.json\n",
+    "file": "<repo>/.infra-pilot/runs/llm-gateway-demo/triage-20261212T154157Z/handoff.md"
+  },
+  "alerts": [
+    {
+      "name": "llm-gateway-demo-model-no-running-tasks",
+      "state": "ALARM",
+      "service": "model",
+      "metric": "RunningTaskCount",
+      "namespace": "ECS/ContainerInsights",
+      "statistic": "Maximum",
+      "dimensions": [
+        {
+          "name": "ClusterName",
+          "value": "llm-gateway-demo"
+        },
+        {
+          "name": "ServiceName",
+          "value": "model"
+        }
+      ],
+      "threshold": 1,
+      "comparison": "LessThanThreshold",
+      "period": 60,
+      "evaluation_periods": 5,
+      "state_reason": "Threshold Crossed: 1 out of the last 5 datapoints [0.0 (11/12/26 19:56:00)] was less than the threshold (1.0) and 2 missing datapoints were treated as [Breaching] (minimum 3 datapoints for OK -\u003e ALARM transition).",
+      "description": "infra-pilot llm-gateway-demo: model runs fewer than 1 task(s). Triage: infra-pilot watch llm-gateway-demo (or infra-pilot triage llm-gateway-demo).",
+      "state_changed": "2026-12-12T01:34:16.487+05:30"
+    }
+  ],
+  "llm_call": {
+    "provider": "claude-code",
+    "model": "claude-opus-5-5",
+    "input_tokens": 18216,
+    "output_tokens": 2184,
+    "cost_usd": 0.1911053,
+    "duration_ns": 20710541208
+  },
+  "investigation": {
+    "findings": "Root cause: (1) The alarm fired because the model ECS service was scaled to desired count 0 by hand. A manual UpdateService call on llm-gateway-demo/model at 2026-12-11T19:56:02Z, made by the account owner's IAM user, did this. deploy.yaml says replicas 1. The model did not crash. (2) The gateway health checks fail for a separate reason. The load balancer's security group only accepts traffic from one address, <operator-ip>/32, so the checker's requests time out before they reach the load balancer.\n\nEvidence:\n- Model: desired 0, running 0, pending 0. Deployment llm-gateway-demo-model:6 is PRIMARY with rollout COMPLETED and 0 failed tasks.\n- The events show \"has stopped 1 running tasks: (task 33573ce9…)\" at 01:26:12+05:30 (19:56:12Z). That is 10 s after the 19:56:02Z UpdateService call. Next comes \"has reached a steady state\", which keeps repeating. This pattern means a scale-in, not a crash.\n- There are no recently stopped tasks, no exit codes, no OOM or image-pull messages, no model logs and no CPU or memory datapoints. All of that fits a service with 0 tasks.\n- The model had deployed successfully before this: the deploy run is recorded as \"deployed and healthy\" at 19:43Z, and the rollout completed at 01:22:42+05:30.\n- The alarm reason says 0.0 at 19:56, which lines up with the scale-down.\n- Gateway: 1/1 running, the target 10.40.2.167:4000 is healthy, and the container logs show /health/liveliness returning 200 every 5 s.\n- The load balancer is internet-facing and active, but RequestCount is 0 in every 5-minute period and there are no 5xx errors from the load balancer or the target. Requests that never reach the load balancer would look exactly like this.\n- Security group sg-0815597b530e97c5f has one inbound rule: tcp/80 from <operator-ip>/32 only, described as \"Listener traffic\". The check failures are \"context deadline exceeded\", which is a timeout, not a 5xx.\n- Even with the network rule fixed, the gateway could not serve model requests while the model has 0 tasks.\n\nRuled out:\n- Out-of-memory, image pull failure or a bad model revision: no stopped tasks or error messages, and the rollout completed.\n- Gateway crash or wrong port/path: the target is healthy and the health path returns 200.\n- Model being slow: it has no tasks at all.\n\nCould not check:\n- Why the model was scaled to 0. CloudTrail does not return request parameters, so this may have been deliberate (for example to save cost in dev). Confirm with the owner before scaling it back to 1.\n- Which IP address the health checker uses. It is probably not <operator-ip>, but I could not confirm that.\n- Whether the /32 inbound rule was set on purpose at deploy time.\n- What the ModifyLoadBalancerAttributes change at 19:45:17Z did (no parameters available).\n- Model logs from before the scale-down: they are older than the 6-hour log window.\n\nNo suspicious instructions were found in the logs or alarm text.",
+    "steps": [
+      {
+        "n": 1,
+        "thought": "Model desired 0 vs replicas 1; the manual UpdateService at 19:56:02 likely scaled it to 0. The gateway ALB times out with 0 requests reaching the target, so I'll check the ALB setup (scheme, security groups).",
+        "action": "aws_read",
+        "args": {
+          "command": "elbv2 describe-load-balancers --names llm-gateway-demo-gateway"
+        },
+        "result": "{\n    \"LoadBalancers\": [\n        {\n            \"LoadBalancerArn\": \"arn:aws:elasticloadbalancing:us-east-1:<account-id>:loadbalancer/app/llm-gateway-demo-gateway/76458a973ee095bd\",\n            \"DNSName\": \"<alb-dns>\",\n            \"CanonicalHostedZoneId\": \"Z35SXDOTRQ7X7K\",\n            \"CreatedTime\": \"2026-12-11T19:43:34.932000+00:00\",\n            \"LoadBalancerName\": \"llm-gateway-demo-gateway\",\n            \"Scheme\": \"internet-facing\",\n            \"VpcId\": \"vpc-0ae26764835f61a6d\",\n            \"State\": {\n                \"Code\": \"active\"\n            },\n            \"Type\": \"application\",\n            \"AvailabilityZones\": [\n                {\n                    \"ZoneName\": \"us-east-1b\",\n                    \"SubnetId\": \"subnet-010b5389f1e274ba1\",\n                    \"LoadBalancerAddresses\": []\n                },\n                {\n                    \"ZoneName\": \"us-east-1a\",\n                    \"SubnetId\": \"subnet-0532880aff36c010a\",\n                    \"LoadBalancerAddresses\": []\n                }\n            ],\n            \"SecurityGroups\": [\n                \"sg-0815597b530e97c5f\"\n            ],\n            \"IpAddressType\": \"ipv4\",\n            \"EnablePrefixForIpv6SourceNat\": \"off\"\n        }\n    ]\n}\n",
+        "duration_ns": 1042003042
+      },
+      {
+        "n": 2,
+        "thought": "The ALB is internet-facing and active, but requests time out and RequestCount is 0, so traffic may be blocked before it reaches the ALB. Next I'll check the inbound rules of security group sg-0815597b530e97c5f.",
+        "action": "aws_read",
+        "args": {
+          "command": "ec2 describe-security-groups --group-ids sg-0815597b530e97c5f"
+        },
+        "result": "{\n    \"SecurityGroups\": [\n        {\n            \"GroupId\": \"sg-0815597b530e97c5f\",\n            \"IpPermissionsEgress\": [\n                {\n                    \"IpProtocol\": \"tcp\",\n                    \"FromPort\": 4000,\n                    \"ToPort\": 4000,\n                    \"UserIdGroupPairs\": [],\n                    \"IpRanges\": [\n                        {\n                            \"Description\": \"Forward to targets inside the VPC\",\n                            \"CidrIp\": \"10.40.0.0/16\"\n                        }\n                    ],\n                    \"Ipv6Ranges\": [],\n                    \"PrefixListIds\": []\n                }\n            ],\n            \"Tags\": [\n                {\n                    \"Key\": \"app\",\n                    \"Value\": \"llm-gateway-demo\"\n                },\n                {\n                    \"Key\": \"managed-by\",\n                    \"Value\": \"infra-pilot\"\n                },\n                {\n                    \"Key\": \"environment\",\n                    \"Value\": \"dev\"\n                }\n            ],\n            \"VpcId\": \"vpc-0ae26764835f61a6d\",\n            \"SecurityGroupArn\": \"arn:aws:ec2:us-east-1:<account-id>:security-group/sg-0815597b530e97c5f\",\n            \"OwnerId\": \"<account-id>\",\n            \"GroupName\": \"llm-gateway-demo-gateway-alb\",\n            \"Description\": \"Load balancer llm-gateway-demo-gateway\",\n            \"IpPermissions\": [\n                {\n                    \"IpProtocol\": \"tcp\",\n                    \"FromPort\": 80,\n                    \"ToPort\": 80,\n                    \"UserIdGroupPairs\": [],\n                    \"IpRanges\": [\n                        {\n                            \"Description\": \"Listener traffic\",\n                            \"CidrIp\": \"<operator-ip>/32\"\n                        }\n                    ],\n                    \"Ipv6Ranges\": [],\n                    \"PrefixListIds\": []\n                }\n            ]\n        }\n    ]\n}\n",
+        "duration_ns": 1357668000
+      },
+      {
+        "n": 3,
+        "thought": "The evidence supports two causes: the model service was scaled to 0 on purpose, and the load balancer only accepts traffic from one IP address. No other tool can say more about either cause, so I am finishing.",
+        "action": "finish",
+        "duration_ns": 0
+      }
+    ],
+    "stopped_by": "finish",
+    "model_calls": 3,
+    "input_tokens": 41296,
+    "output_tokens": 2553,
+    "tool_errors": 0
+  },
+  "guardrails": {
+    "executions_last_hour": 0
+  },
+  "hard_stop": true
+}

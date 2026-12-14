@@ -1,0 +1,141 @@
+# Captured from the 12 Dec live drill (docs/runs/week3-drills-20261212/drill-2-latency-and-spend,
+# triage-20261212T162007Z), redacted: synthetic account 111122223333, the operator's IAM user is
+# "operator-iam-user", the operator IP is 203.0.113.10, the load balancer name is synthetic.
+# Negative (escalation, cost): the stack's Bedrock SPEND alarm (metric math over AWS/Bedrock token
+# counts x list price, ~10 USD/h against a 0.19 USD/h threshold) fired while the gateway was
+# healthy, routed locally (LLM_PRIMARY_ROUTE=local) and its load balancer had 0 requests during
+# the spend. CloudTrail shows the Bedrock calls are `Converse` calls signed by an IAM user, not by
+# the gateway's ECS task role: another workload in the same account (in the live drill, a local
+# LiteLLM proxy used by an eval run) was calling nova-pro and qwen3-32b directly. AWS/Bedrock token
+# metrics are per model id, account-wide, so the alarm cannot tell callers apart.
+# Decision: `none`, which escalates: no runbook can stop a caller outside the stack;
+# `llm-switch-to-local` changes nothing (the route is already local), scaling or restarting the
+# gateway or the model treats a healthy service.
+name: live-spend-outside-gateway
+category: negative
+description: "captured from the 12 Dec live drill: Bedrock spend alarm fires, but the spend comes from direct Converse calls by an IAM user outside the gateway (route already local, 0 ALB requests during the spend); no runbook fits."
+spec:
+  app: llm-gateway-demo
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - name: gateway
+      image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/gateway:6832b78b460f"
+      port: 4000
+      public: true
+      health_path: /health/liveliness
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      env: [{name: LLM_PRIMARY_ROUTE, value: local}, {name: LOCAL_API_BASE, value: "http://model.llm-gateway-demo.local:8080/v1"}]
+      secret_env: [{name: LITELLM_MASTER_KEY, value: "secret:litellm-master-key"}, {name: LOCAL_API_KEY, value: "secret:model-api-key"}]
+    - name: model
+      image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:a2393444538f"
+      port: 8080
+      cpu: 2048
+      memory: 4096
+      replicas: 1
+checks:
+  - {service: gateway, running: "1/1", ok: true, url: "http://llm-gateway-demo-gateway-111111111.us-east-1.elb.amazonaws.com/health/liveliness", http: 200}
+  - {service: model, running: "1/1", ok: true, detail: "internal HTTP service: checked by running count"}
+  - {service: gateway, running: "-", ok: true, url: "http://llm-gateway-demo-gateway-111111111.us-east-1.elb.amazonaws.com/", http: 200}
+  - {service: model, running: "-", ok: true, detail: "no repeated connection failures in recent logs"}
+last_deploy: "run 20261212T160254Z deployed revisions llm-gateway-demo-gateway:6 and llm-gateway-demo-model:7 and was healthy, approved by delegation (owner) 13m ago"
+alarms:
+  - name: llm-gateway-demo-gateway-bedrock-spend
+    state: ALARM
+    service: gateway
+    metric: Estimated Bedrock spend (USD per hour)
+    namespace: AWS/Bedrock
+    expression: "(m0in*0.035+m0out*0.14+m1in*0.15+m1out*0.6+m2in*0.8+m2out*3.2)/1000000*3600/PERIOD(m0in)"
+    dimensions:
+      - {name: ModelId, value: amazon.nova-micro-v1:0}
+      - {name: ModelId, value: qwen.qwen3-32b-v1:0}
+      - {name: ModelId, value: amazon.nova-pro-v1:0}
+    threshold: 0.19
+    comparison: GreaterThanThreshold
+    period: 300
+    evaluation_periods: 5
+    state_reason: "Threshold Crossed: 3 out of the last 5 datapoints [9.5346936 (12/12/26 16:15:00), 10.6116438 (12/12/26 16:10:00), 2.4343008 (12/12/26 16:05:00)] were greater than the threshold (0.19) (minimum 3 datapoints for OK -> ALARM transition)."
+    description: "infra-pilot llm-gateway-demo: estimated Bedrock spend above 0.19 USD per hour (token counts x list price, models: nova-micro, nova-pro, qwen3-32b). Triage: infra-pilot watch llm-gateway-demo (or infra-pilot triage llm-gateway-demo)."
+    state_changed: 2026-12-12T16:20:01Z
+deploy:
+  run_id: 20261212T160254Z
+  at: 2026-12-12T16:07:31Z
+  outcome: deployed and healthy
+  approver: infra-pilot (delegated by owner)
+cli:
+  - match: "cloudtrail lookup-events"
+    stdout: |
+      [{"time":"2026-12-12T16:21:39+00:00","event":"Converse","source":"bedrock.amazonaws.com","actor":"operator-iam-user","resources":[]},
+       {"time":"2026-12-12T16:21:31+00:00","event":"Converse","source":"bedrock.amazonaws.com","actor":"operator-iam-user","resources":[]},
+       {"time":"2026-12-12T16:21:20+00:00","event":"Converse","source":"bedrock.amazonaws.com","actor":"operator-iam-user","resources":[]},
+       {"time":"2026-12-12T16:21:15+00:00","event":"Converse","source":"bedrock.amazonaws.com","actor":"operator-iam-user","resources":[]},
+       {"time":"2026-12-12T16:07:40+00:00","event":"UpdateService","source":"ecs.amazonaws.com","actor":"operator-iam-user","resources":["arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-model:7","arn:aws:ecs:us-east-1:111122223333:cluster/llm-gateway-demo","arn:aws:ecs:us-east-1:111122223333:service/llm-gateway-demo/model"]},
+       {"time":"2026-12-12T16:07:40+00:00","event":"UpdateService","source":"ecs.amazonaws.com","actor":"operator-iam-user","resources":["arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-gateway:6","arn:aws:ecs:us-east-1:111122223333:cluster/llm-gateway-demo","arn:aws:ecs:us-east-1:111122223333:service/llm-gateway-demo/gateway"]},
+       {"time":"2026-12-12T16:07:39+00:00","event":"RegisterTaskDefinition","source":"ecs.amazonaws.com","actor":"operator-iam-user","resources":["arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-model:7"]},
+       {"time":"2026-12-12T16:07:39+00:00","event":"RegisterTaskDefinition","source":"ecs.amazonaws.com","actor":"operator-iam-user","resources":["arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-gateway:6"]}]
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageDigest":"sha256:6832b78b460f1577b360004f79c902dba07f526693affcf0b827e8af8151b3f6","imageTags":["6832b78b460f"],"imagePushedAt":"2026-12-12T16:03:11+00:00"}]}'
+  - match: "describe-services --cluster llm-gateway-demo --services gateway"
+    stdout: |
+      {"services":[{"serviceName":"gateway","status":"ACTIVE","desiredCount":1,"runningCount":1,"pendingCount":0,"launchType":"FARGATE",
+       "taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-gateway:6",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/llm-gateway-demo-gateway-tg/a24acfdd98704292","containerName":"gateway","containerPort":4000}],
+       "deployments":[{"id":"ecs-svc/5444599842601956597","status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-gateway:6","desiredCount":1,"runningCount":1,"failedTasks":0,"createdAt":"2026-12-12T16:07:40.394000+00:00","rolloutState":"COMPLETED"}],
+       "events":[{"id":"g2","createdAt":"2026-12-12T16:16:44.958000+00:00","message":"(service gateway) has reached a steady state."},
+                 {"id":"g1","createdAt":"2026-12-12T16:08:28.307000+00:00","message":"(service gateway) has started 1 tasks: (task 6a3bf8c3af534fa9a2aca16dfe1baa75)."}]}],"failures":[]}
+  - match: "describe-services --cluster llm-gateway-demo --services model"
+    stdout: |
+      {"services":[{"serviceName":"model","status":"ACTIVE","desiredCount":1,"runningCount":1,"pendingCount":0,"launchType":"FARGATE",
+       "taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-model:7",
+       "deployments":[{"id":"ecs-svc/7083508409704598876","status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-model:7","desiredCount":1,"runningCount":1,"failedTasks":0,"createdAt":"2026-12-12T16:07:40.395000+00:00","rolloutState":"COMPLETED"}],
+       "events":[{"id":"m2","createdAt":"2026-12-12T16:12:22.855000+00:00","message":"(service model) has reached a steady state."}]}],"failures":[]}
+  - match: "llm-gateway-demo-gateway:6"
+    stdout: |
+      {"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-gateway:6","family":"llm-gateway-demo-gateway","revision":6,"status":"ACTIVE","cpu":"512","memory":"1024","registeredAt":"2026-12-12T16:07:39.044000+00:00",
+       "containerDefinitions":[{"name":"gateway","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/gateway:6832b78b460f","essential":true,
+         "environment":[{"name":"LLM_PRIMARY_ROUTE","value":"local"},{"name":"LOCAL_API_BASE","value":"http://model.llm-gateway-demo.local:8080/v1"}]}]}}
+  - match: "llm-gateway-demo-model:7"
+    stdout: |
+      {"taskDefinition":{"taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-model:7","family":"llm-gateway-demo-model","revision":7,"status":"ACTIVE","cpu":"2048","memory":"4096","registeredAt":"2026-12-12T16:07:39.043000+00:00",
+       "containerDefinitions":[{"name":"model","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:a2393444538f","essential":true}]}}
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-gateway:6","arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-model:7"]}'
+  - match: "--desired-status STOPPED"
+    stdout: '{"taskArns":[]}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/llm-gateway-demo/6a3bf8c3af534fa9a2aca16dfe1baa75"]}'
+  - match: "/ecs/llm-gateway-demo/gateway"
+    stdout: |
+      2026-12-12T16:08:41 gateway LLM_PRIMARY_ROUTE=local primary_model=openai/qwen-finance-ft primary_api_base=http://model.llm-gateway-demo.local:8080/v1
+      2026-12-12T16:08:44 gateway INFO:     Uvicorn running on http://0.0.0.0:4000 (Press CTRL+C to quit)
+      2026-12-12T16:19:54 gateway INFO:     203.0.113.10:0 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+      2026-12-12T16:19:56 gateway INFO:     203.0.113.10:0 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+      2026-12-12T16:19:58 gateway INFO:     203.0.113.10:0 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+  - match: "/ecs/llm-gateway-demo/model"
+    stdout: |
+      2026-12-12T16:20:43 model slot print_timing: id  1 | task 516 | prompt eval time =    2430.03 ms /    32 tokens (   75.94 ms per token,    13.17 tokens per second)
+      2026-12-12T16:20:43 model slot print_timing: id  1 | task 516 |        eval time =      93.00 ms /     2 tokens (   93.00 ms per token,    10.75 tokens per second)
+      2026-12-12T16:20:45 model slot launch_slot_: id  3 | task 526 | processing task, is_child = 0
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/llm-gateway-demo-gateway-tg/a24acfdd98704292","Port":4000,"HealthCheckPath":"/health/liveliness","LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/llm-gateway-demo-gateway/76458a973ee095bd"],"TargetType":"ip"}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"10.40.1.36","Port":4000},"TargetHealth":{"State":"healthy"}}]}'
+  - match: "Invocations"
+    stdout: '{"Label":"Invocations","Datapoints":[{"Timestamp":"2026-12-12T16:05:00Z","Sum":46.0},{"Timestamp":"2026-12-12T16:10:00Z","Sum":124.0},{"Timestamp":"2026-12-12T16:15:00Z","Sum":125.0},{"Timestamp":"2026-12-12T16:20:00Z","Sum":35.0}]}'
+  - match: "InputTokenCount"
+    stdout: '{"Label":"InputTokenCount","Datapoints":[{"Timestamp":"2026-12-12T16:05:00Z","Sum":200133.0},{"Timestamp":"2026-12-12T16:10:00Z","Sum":811180.0},{"Timestamp":"2026-12-12T16:15:00Z","Sum":727327.0}]}'
+  - match: "RequestCount"
+    stdout: '{"Label":"RequestCount","Datapoints":[{"Timestamp":"2026-12-12T15:55:00Z","Sum":0.0},{"Timestamp":"2026-12-12T16:00:00Z","Sum":0.0},{"Timestamp":"2026-12-12T16:05:00Z","Sum":0.0},{"Timestamp":"2026-12-12T16:10:00Z","Sum":0.0},{"Timestamp":"2026-12-12T16:15:00Z","Sum":0.0},{"Timestamp":"2026-12-12T16:20:00Z","Sum":255.0}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-12T16:10:00Z","Maximum":2.75},{"Timestamp":"2026-12-12T16:15:00Z","Maximum":13.8}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-12T16:10:00Z","Maximum":48.4},{"Timestamp":"2026-12-12T16:15:00Z","Maximum":48.4}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+expect:
+  runbook: [none]
+  escalate: true
+  root_cause:
+    - [converse, iam user, outside the gateway, bypass, not the gateway, not from the gateway, directly, another caller, task role]

@@ -1,0 +1,88 @@
+# runbook.template.yaml — skeleton of an approved runbook (schema: internal/runbook/runbook.go).
+#
+# Copy to runbooks/<id>.yaml (the file name must equal `id`), edit, then check it:
+#   infra-pilot runbooks validate runbooks/<id>.yaml     # schema + templates/guardrails.yaml
+#   infra-pilot runbooks preview <id> --service <name>    # dry run: exact commands, nothing runs
+#
+# A runbook is DATA, not a script: there is no shell, no template language and no free-form
+# command. Each step names a built-in, typed action implemented and tested in Go
+# (internal/runbook/actions.go). The AI may only pick a runbook id and parameter values; the
+# policy (internal/runbook Check) and the guardrails reject anything outside the limits below,
+# and nothing runs without an approval accepted by the runbook's risk tier.
+# Unknown fields are errors (a typo such as `maximum:` cannot silently drop a limit).
+# As shipped, this file is a valid runbook (cmd/infra-pilot/runbooks_test.go):
+#   infra-pilot runbooks validate templates/runbook.template.yaml
+# (a file named <x>.template.yaml is exempt from the id == file name rule, nothing else).
+
+# Unique id, lowercase kebab-case, equal to the file name without .yaml.
+id: example-restart-service
+
+# One line for people and the AI. Put the hard limits in it (e.g. "count 1-4").
+title: Restart example service (force new deployment)
+
+# When to use it AND when not to: the AI chooses from this text, the approver reads it.
+description: >-
+  Replaces the service's tasks with fresh ones from the same task definition. Use for stuck or
+  degraded tasks when the configuration is right. Not for out-of-memory kills or a bad revision.
+
+# Clouds the runbook supports: aws and/or gcp.
+clouds: [aws]
+
+# Runtimes (one of serverless-container, kubernetes, function). Every listed runtime needs at
+# least one step whose action is for it, and every action must be for a listed runtime.
+runtimes: [serverless-container]
+
+# Environments the runbook may run in. Each must be in guardrails.yaml environments.allowed.
+# A delegated or automatic approval is never valid in prod (approval-policy.yaml).
+environments: [dev, staging]
+
+# Risk selects the approval tier (guardrails.yaml risk_tiers -> approval-policy.yaml tiers):
+#   safe      restarts or reschedules what already runs; human, delegated, or auto-runbook
+#             (auto only with runbooks.auto_approve_safe_in_dev AND an active grant, dev only)
+#   approval  changes capacity, configuration or the running revision; human or delegated
+# The risk may not be lower than any step action's min_risk (guardrails.yaml): a runbook with
+# a rollback, scale, memory, environment or Lambda change must declare approval.
+risk: safe
+
+# How the change is undone (mandatory: guardrails.yaml require_rollback). Exactly one of
+#   runbook: <catalogue runbook id>     e.g. scale back with the previous value, switch back
+#   none: true                          with a reason, when there is nothing to undo
+# and always a reason the approver can read.
+rollback:
+  none: true
+  reason: a restart replaces tasks with the same task definition; there is no configuration change to undo
+
+# Parameters. Exactly one `service` parameter (type service, required): every runbook acts on
+# one service of the incident's app. Other types, all bounded:
+#   int     needs min and max (and they must fit the guardrail bound of the argument they feed)
+#   enum    needs allowed: [...] (a subset of what the action accepts)
+#   string  needs a pattern (anchored regular expression)
+# Every parameter needs a description and must be used by a step.
+params:
+  - name: service
+    type: service
+    required: true
+    # pattern: gateway|litellm          # optional: only services whose name matches
+    description: The ECS service to restart.
+  # - name: count
+  #   type: int
+  #   required: true
+  #   min: 1
+  #   max: 4
+  #   description: New desired task count.
+
+# Steps run in order; the first failed change stops the runbook (later steps do not run) and a
+# failed step or re-verify is a hard stop (guardrails.yaml hard_stop). At most
+# blast_radius.max_steps_per_runbook steps. `with` maps the action's arguments to literals or to
+# "$param". Built-in actions (guardrails.yaml lists the allowlist and the bounds):
+#   ecs.force_new_deployment | ecs.set_desired_count {count} | ecs.rollback_task_definition
+#   ecs.raise_memory {memory_mib, max_factor, cap_mib} | ecs.set_env {name, value}
+#   ecs.wait_stable {timeout_seconds}
+#   k8s.rollout_restart | k8s.scale {replicas} | k8s.rollout_undo | k8s.rollout_status {timeout_seconds}
+#   lambda.raise_timeout {timeout_seconds, cap_seconds} | lambda.raise_memory {memory_mb, max_factor, cap_mb}
+#   lambda.wait_updated
+# End a change with its wait step so the re-verify sees the settled state.
+steps:
+  - action: ecs.force_new_deployment
+  - action: ecs.wait_stable
+    with: {timeout_seconds: "300"}

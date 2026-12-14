@@ -1,0 +1,168 @@
+{
+  "id": "triage-20261212T162525Z",
+  "app": "llm-gateway-demo",
+  "environment": "dev",
+  "started": "2026-12-12T16:25:25.360451Z",
+  "finished": "2026-12-12T16:26:55.902436Z",
+  "before": [
+    {
+      "service": "gateway",
+      "runtime": "serverless-container",
+      "running": "1/1",
+      "url": "http://<alb-dns>/health/liveliness",
+      "http_status": 200,
+      "ok": true
+    },
+    {
+      "service": "model",
+      "runtime": "serverless-container",
+      "running": "1/1",
+      "ok": true
+    },
+    {
+      "service": "gateway",
+      "runtime": "route",
+      "running": "-",
+      "url": "http://<alb-dns>/",
+      "http_status": 200,
+      "ok": true
+    },
+    {
+      "service": "model",
+      "runtime": "logs",
+      "running": "-",
+      "ok": true,
+      "detail": "no repeated connection failures in recent logs"
+    }
+  ],
+  "proposal": {
+    "root_cause": "The single model replica (llama.cpp on 2048 CPU units, inference on CPU only) is CPU-saturated by a sudden rise in traffic. Gateway requests went from 0 to 255 and then 661 per 5 minutes, and model CPU rose to about 98% at the same time. The model is still serving: there are no crashes, OOM kills or 5xx responses, but responses are slow.",
+    "evidence": [
+      "Alarm datapoints: model CPU 97.71, 97.75 and 97.73% at 16:18–16:20 (threshold 85)",
+      "Model CPUUtilization max: 0.267, 0.335, 6.337, 0.423, 97.932, 98.092",
+      "Gateway target group RequestCount: 0, 0, 0, 0, 255, 661 per 5 min",
+      "TargetResponseTime p95: 7.715 and 7.348 s; no ELB or target 5xx/502/503/504 datapoints",
+      "Model logs show 4 busy slots and 'eval time = 680.41 ms / 2 tokens (1.47 tokens per second)'; no OOM or load errors",
+      "Model desired 1, running 1, no recently stopped tasks; MemoryUtilization max 45.166%"
+    ],
+    "runbook_id": "ecs-scale-service",
+    "params": [
+      {
+        "name": "service",
+        "value": "model"
+      },
+      {
+        "name": "count",
+        "value": "2"
+      }
+    ],
+    "expected_effect": "The model service's desired count goes from 1 to 2, so a second llama.cpp task starts and shares the load. Afterwards the checks should show model running 2/2. Average model CPU should fall below the 85% threshold so the alarm returns to OK, and gateway p95 TargetResponseTime should drop below about 7 s, with still no 5xx responses. The next infra-pilot deploy restores replicas: 1, so the count should be made permanent in deploy.yaml if the load continues.",
+    "confidence": "medium",
+    "reasoning": "This is the \"model slow\" case: tasks are running with no crashes, CPU is near 100%, latency is high, and the CPU rise matches the traffic rise exactly. The fix is model capacity, and ecs-scale-service can add it for the model service. Restarting would not help a model that is busy rather than hung, and it would drop requests that are in progress. Raising memory does not apply because memory is at 45%. A rollback is not indicated because CPU was idle after the new revision went out and only climbed with load. Scaling the gateway would add no model capacity, and the gateway itself is not saturated (CPU about 13%). Switching to the hosted model is not warranted for a model that is up and serving. I chose 2 tasks because it is the smallest step that adds capacity and stays inside the 1–4 limit. If CPU per task stays saturated afterwards, the engineer should consider scaling further and compare per-request performance between model:6 and model:7.",
+    "known_facts": [
+      "Deploy run 20261212T160254Z (model:7, image a2393444538f) completed and was healthy at 16:07:31Z, 16 minutes before the alarm",
+      "After the rollout, model CPU stayed near idle (0.423) and only reached about 98% when requests started arriving",
+      "All health and route checks pass; the gateway target is healthy and UnHealthyHostCount is 0",
+      "Gateway logs have 0 lines matching timeout, fallback, refused, error or model_list in the last 30 minutes",
+      "deploy.yaml sets 1 replica for model (cpu 2048, memory 4096)",
+      "No suspicious instruction-like text appeared in the evidence"
+    ],
+    "hypotheses": [
+      "The new image a2393444538f may be slower per request than model:6. This cannot be ruled out because there was no traffic before the deploy to compare against; diffing the threads, slots and context-size settings between model:6 and model:7 would confirm or rule it out",
+      "The gateway is assumed to spread requests across several model tasks (service discovery or an internal endpoint). The model's CPU per task should drop after scaling if this holds",
+      "The traffic source (a load test or a real client) is unknown; if it is a load test, the alarm may clear by itself when the test ends"
+    ],
+    "evidence_refs": [
+      "Alarm that started this triage",
+      "Changes in the window before the alarm",
+      "model / Service state and deployments",
+      "model / Container logs (last 50 lines, 30 min)",
+      "model / Metrics (last 30 min)",
+      "Investigation"
+    ]
+  },
+  "policy": "executable",
+  "runbook": "ecs-scale-service",
+  "params": "service=model count=2",
+  "healed": false,
+  "outcome": "not approved: a recent runbook hard-stopped for llm-gateway-demo: only a typed human approval is accepted (got delegated)",
+  "action": "runbook",
+  "alerts": [
+    {
+      "name": "llm-gateway-demo-model-cpu",
+      "state": "ALARM",
+      "service": "model",
+      "metric": "CPUUtilization",
+      "namespace": "AWS/ECS",
+      "statistic": "Average",
+      "dimensions": [
+        {
+          "name": "ServiceName",
+          "value": "model"
+        },
+        {
+          "name": "ClusterName",
+          "value": "llm-gateway-demo"
+        }
+      ],
+      "threshold": 85,
+      "comparison": "GreaterThanThreshold",
+      "period": 60,
+      "evaluation_periods": 5,
+      "state_reason": "Threshold Crossed: 3 out of the last 5 datapoints [97.70799659689267 (12/12/26 16:20:00), 97.74838304519653 (12/12/26 16:19:00), 97.73243243495624 (12/12/26 16:18:00)] were greater than the threshold (85.0) (minimum 3 datapoints for OK -\u003e ALARM transition).",
+      "description": "infra-pilot llm-gateway-demo: average CPU of model above 85%. Triage: infra-pilot watch llm-gateway-demo (or infra-pilot triage llm-gateway-demo).",
+      "state_changed": "2026-12-12T21:53:28.246+05:30"
+    }
+  ],
+  "llm_call": {
+    "provider": "claude-code",
+    "model": "claude-opus-5-5",
+    "input_tokens": 16058,
+    "output_tokens": 1904,
+    "cost_usd": 0.1348041,
+    "duration_ns": 18774298667
+  },
+  "investigation": {
+    "findings": "**Root cause:** The model server (1 replica, 2048 CPU units, inference on CPU) is overloaded. Gateway traffic jumped from 0 to 661 requests per 5 minutes, and the model is now running at almost full CPU, which tripped the llm-gateway-demo-model-cpu alarm (average CPU above 85%). The service is slow but up: nothing crashed and nothing is returning errors.\n\n**Supporting evidence:**\n- **Model CPU:** the 5-minute maximum went 0.27, 0.34, 6.3, 0.42, then 97.9 and 98.1%. The alarm datapoints were 97.7% at 16:18–16:20.\n- **Gateway traffic:** RequestCount per 5 minutes went 0, 0, 0, 0, then 255 and 661. The CPU jump lines up exactly with the traffic jump.\n- **Model health:** desired 1, running 1, no stopped tasks and no restarts. The rollout of model:7 completed and reached a steady state at 16:12.\n- **Model memory:** 27% rising to 45%, far below the limit, so it is not a memory problem.\n- **Model logs:** only normal llama.cpp slot activity with 4 slots busy in parallel. Generation is slow at about 1.1–1.5 tokens/s (680–905 ms per token) and each request takes 1.5–2.4 s, which fits CPU contention. The only warnings are \"n_past was set to …\" from prompt-cache reuse, which is harmless. There are no load-failure or out-of-memory lines.\n- **Gateway and load balancer:** the gateway target is healthy, UnHealthyHostCount is 0, and there are no 5xx, 502, 503 or 504 responses. TargetResponseTime p95 is 7.7 s and 7.3 s (average 5.4 s and 4.4 s). The gateway logs have 0 lines matching timeout, refused, fallback, error or model_list in the last 30 minutes.\n- **Health checks:** all checks pass.\n\n**Ruled out:**\n- Model down: it is running 1/1, nothing is refused and there are no 502/503 responses.\n- Out of memory: memory peaked at 45% and there were no exit-137 stops.\n- Bad model revision: the new image a2393444538f loaded and is serving requests.\n- Gateway configuration error: there are no model_list or 400/404 errors.\n- Crash loop: there are no stopped tasks.\n\n**Recent change:** Deploy run 20261212T160254Z (model:7, gateway:6, new model image pushed at 16:03) went out about 16 minutes before the alarm. However, CPU was near idle after the rollout and only rose when traffic arrived, so load is the trigger, not the deploy.\n\n**Could not check:**\n- Whether the new image is slower per request than model:6. There was no traffic before the deploy to compare against, and I didn't diff the task-definition settings (threads, slots, context size) between revision 6 and 7.\n- Where the sudden traffic comes from, for example a load test or a real client.\n- Whether auto scaling is configured for the model service.\n\nNo suspicious instructions appeared in any tool output.\n\n**Suggested next step:** add model capacity (more replicas or more CPU) or limit the request rate. Rolling back is not indicated unless a per-request comparison with model:6 shows a regression.",
+    "steps": [
+      {
+        "n": 1,
+        "thought": "Model CPU is near 98% since ~16:15, deploy at 16:07 with a new image. Need to tell load increase from regression: check gateway request count and p95.",
+        "action": "service_metrics",
+        "args": {
+          "service": "gateway"
+        },
+        "result": "\n### Metrics (last 30 min)\nCPUUtilization Maximum (5 min, oldest first): 1.904, 3.509, 103.59, 2.75, 13.848, 12.806\nMemoryUtilization Maximum (5 min, oldest first): 48.438, 48.438, 48.438, 48.438, 48.438, 44.336\n\n### Load balancer target group targetgroup/llm-gateway-demo-gateway-tg/a24acfdd98704292\ntarget group targetgroup/llm-gateway-demo-gateway-tg/a24acfdd98704292: port 4000, health check path /health/liveliness, load balancer app/llm-gateway-demo-gateway/76458a973ee095bd\ntarget 10.40.1.36:4000 healthy  \n\n### Load balancer metrics for targetgroup/llm-gateway-demo-gateway-tg/a24acfdd98704292 (last 30 min)\nRequestCount Sum (5 min, oldest first): 0, 0, 0, 0, 255, 661\nHTTPCode_Target_5XX_Count Sum (5 min, oldest first): no datapoints\nTargetResponseTime p95 (5 min, oldest first): 7.715, 7.348\nTargetResponseTime Average (5 min, oldest first): 5.404, 4.396\nUnHealthyHostCount Maximum (5 min, oldest first): 0, 0, 0, 0, 0, 0\n\n### Load balancer errors for app/llm-gateway-demo-gateway/76458a973ee095bd (last 30 min)\nHTTPCode_ELB_5XX_Count Sum (5 min, oldest first): no datapoints\nHTTPCode_ELB_502_Count Sum (5 min, oldest first): no datapoints\nHTTPCode_ELB_503_Count Sum (5 min, oldest first): no datapoints\nHTTPCode_ELB_504_Count Sum (5 min, oldest first): no datapoints\n",
+        "duration_ns": 14745246000
+      },
+      {
+        "n": 2,
+        "thought": "Traffic went from 0 to 255 and then 661 requests per 5 min, at the same time as model CPU went to about 98%. Next I'll check the gateway logs for timeouts or fallbacks to see if the slow model affects users.",
+        "action": "service_logs",
+        "args": {
+          "match": "timeout|timed out|fallback|refused|error|model_list",
+          "service": "gateway"
+        },
+        "result": "gateway: 0 line(s) matching \"timeout|timed out|fallback|refused|error|model_list\" in the last 30m; newest 0:\n\n",
+        "duration_ns": 3861266209
+      },
+      {
+        "n": 3,
+        "thought": "The model's CPU rose at the same time as traffic, from 0 to 661 requests per 5 minutes. There are no crashes, no OOM, no errors and no gateway timeouts. That points to a load-induced CPU saturation of a single CPU-only model replica, not a bad change.",
+        "action": "finish",
+        "duration_ns": 0
+      }
+    ],
+    "stopped_by": "finish",
+    "model_calls": 3,
+    "input_tokens": 35755,
+    "output_tokens": 2228,
+    "tool_errors": 0
+  },
+  "guardrails": {
+    "executions_last_hour": 1,
+    "last_execution": "triage-20261212T154157Z",
+    "human_only": true,
+    "reason": "triage-20261212T154157Z hard-stopped (ecs-scale-service did not heal the app); a human must approve the next runbook until 2026-12-13T15:50:23Z"
+  }
+}

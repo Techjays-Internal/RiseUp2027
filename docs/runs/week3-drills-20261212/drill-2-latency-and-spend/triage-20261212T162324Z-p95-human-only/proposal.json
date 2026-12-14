@@ -1,0 +1,63 @@
+{
+  "params": "service=model count=2",
+  "policy": "executable",
+  "proposal": {
+    "root_cause": "The single model server task (llm-gateway-demo-model:7, 2048 CPU) is CPU-saturated (~98%) by chat-completion traffic that began after the 16:07 deploy. Slow inference makes the gateway's responses slow, which pushes the ALB p95 TargetResponseTime above 3 s. This is a capacity problem, not a crash or a bad change.",
+    "evidence": [
+      "Alarm datapoints: p95 TargetResponseTime 4.89, 8.14, 7.65 s (threshold 3)",
+      "RequestCount per 5 min: 0, 0, 0, 0, 57, 398",
+      "model CPUUtilization max: 0.27, 0.34, 0.27, 6.3, 97.9, 98.1; memory max 41%",
+      "model log: \"eval time = 509.23 ms / 2 tokens (1.96 tokens per second)\", total ~1.19 s per tiny request across 4 parallel slots",
+      "gateway: all POST /v1/chat/completions 200 OK; CPU 6.9-13.8% after one 103.6% spike; memory 48%",
+      "No HTTPCode_Target_5XX or ELB 502/503/504 datapoints; UnHealthyHostCount 0; no stopped tasks"
+    ],
+    "runbook_id": "ecs-scale-service",
+    "params": [
+      {
+        "name": "service",
+        "value": "model"
+      },
+      {
+        "name": "count",
+        "value": "2"
+      }
+    ],
+    "expected_effect": "The model service's desired count goes from 1 to 2. A second llama.cpp task shares the inference load, so per-task CPU should fall well below 98%, the target group's p95 TargetResponseTime should drop under 3 s and the alarm should return to OK. Checks should still show no 5xx errors and no unhealthy hosts. deploy.yaml still sets 1 replica, so the next deploy restores 1 task unless it is updated.",
+    "confidence": "medium",
+    "reasoning": "This is the \"model slow\" pattern: the model is running with no crashes, its CPU is near 100% under new load, latency is high and there are no errors. The fix is more model capacity, and ecs-scale-service with service=model is the smallest runbook that provides it. Other runbooks don't fit. A restart (llm-restart-model / ecs-restart-service) is for hung models, and this one is answering while merely saturated. Raise-memory doesn't apply: memory is at 41% with no OOM. A rollback has no target, because model:6 is deregistered, and the latency followed the traffic rather than a failure. llm-scale-gateway would not add model capacity, and the gateway is not saturated. Switching to hosted is not justified while the local model still answers. A count of 2 is the smallest step up and within the 1-4 limit. Engineer follow-up: confirm whether the burst from <operator-ip> is a load test. If the extra capacity should stay, raise the model replicas in deploy.yaml, or tune its CPU or parallel slots.",
+    "known_facts": [
+      "gateway:6 and model:7 deployed by infra-pilot run 20261212T160254Z at 16:07, rollout COMPLETED, both running 1/1",
+      "deploy.yaml: model 2048 CPU / 4096 MiB, 1 replica",
+      "Traffic came from a single client IP <operator-ip> starting after the deploy",
+      "model:6 was deregistered at 16:07:38 (INACTIVE); an UpdateService to model:6 by a user outside the pipeline happened at 15:44",
+      "All health and route checks pass; no 5xx, no OOM, no crash loops",
+      "No suspicious instruction text found in alarm text or logs"
+    ],
+    "hypotheses": [
+      "A second model task will roughly halve the per-task load; confirm that the gateway spreads requests across both model tasks (service discovery / load balancing) and that model CPU and p95 drop afterwards",
+      "The traffic burst from a single IP may be a load test rather than real demand; confirm with the client owner",
+      "The new model image may run slower than the previous one (model size, threads, parallel slots); not checked because there was no pre-deploy baseline under load"
+    ],
+    "evidence_refs": [
+      "Alarm that started this triage",
+      "Changes in the window before the alarm",
+      "gateway / Metrics (last 30 min)",
+      "gateway / Load balancer metrics for targetgroup/llm-gateway-demo-gateway-tg/a24acfdd98704292 (last 30 min)",
+      "model / Metrics (last 30 min)",
+      "model / Container logs (last 50 lines, 30 min)",
+      "Investigation"
+    ]
+  },
+  "runbook": "ecs-scale-service",
+  "steps": [
+    {
+      "action": "ecs.set_desired_count",
+      "description": "set desired count of ECS service model from 1 to 2 (running now: 1)"
+    },
+    {
+      "action": "ecs.wait_stable",
+      "description": "wait up to 300s until ECS service model is stable",
+      "wait": true
+    }
+  ]
+}

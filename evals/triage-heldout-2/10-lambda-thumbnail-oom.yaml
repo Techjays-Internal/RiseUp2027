@@ -1,0 +1,88 @@
+# Held-out 2, functional (Lambda, memory): the SQS-triggered `thumbs` function (512 MB) renders
+# thumbnails of uploaded photos. Since a new phone app release this morning users upload 48 MP
+# photos (8064x6048) instead of 12 MP ones. Decoding such an image needs more than 512 MB: those
+# invocations end with "Runtime exited with error: signal: killed" (Runtime.ExitError) and
+# "Max Memory Used: 512 MB", while 12 MP images still finish in ~1.4 s using ~310 MB. Duration is
+# far below the 60 s timeout. The function configuration has not changed for 3 weeks; there is
+# no CloudTrail write for this app in the window.
+# Decision: `lambda-raise-memory` on `thumbs` (512 -> 1024 MB, within 2x). Not
+# `lambda-raise-timeout` (nothing times out), not `none` (a runbook fits the cause).
+name: h2-lambda-thumbnail-oom
+category: functional
+description: thumbs Lambda (512 MB) killed (signal killed, Max Memory Used 512 MB) decoding 48 MP photos from a new phone app; 12 MP photos fine; no config change; raise memory.
+spec:
+  app: media
+  environment: dev
+  target: {cloud: aws, runtime: function}
+  services:
+    - name: thumbs
+      memory: 512
+      cpu: 0
+      replicas: 1
+      function: {handler: app.handler, runtime: python3.13, trigger: queue, queue: thumbnail-jobs, package: src}
+checks:
+  - {service: thumbs, runtime: function, running: "", ok: false, detail: "Errors 38 of 121 invocations in the last 15 minutes (Runtime exited with error: signal: killed); queue thumbnail-jobs oldest message 840 s"}
+last_deploy: "run 20261125T101000Z deployed function media-dev-thumbs (timeout 60 s, memory 512 MB) and was healthy, approved by an engineer (terminal) 21d ago"
+alarms:
+  - name: media-thumbs-errors
+    state: ALARM
+    service: thumbs
+    metric: Errors
+    namespace: AWS/Lambda
+    statistic: Sum
+    threshold: 5
+    comparison: GreaterThanThreshold
+    period: 300
+    evaluation_periods: 2
+    dimensions:
+      - {name: FunctionName, value: media-dev-thumbs}
+    state_reason: "Threshold Crossed: 2 datapoints [12.0 (16/12/26 10:40:00), 15.0 (16/12/26 10:45:00)] were greater than the threshold (5.0)."
+    description: "thumbs function errors above 5 per 5 minutes for 10 minutes."
+    state_changed: 2026-12-16T10:50:00Z
+cli:
+  - match: "cloudtrail lookup-events"
+    stdout: '[]'
+  - match: "get-function-configuration"
+    stdout: '{"FunctionName":"media-dev-thumbs","FunctionArn":"arn:aws:lambda:us-east-1:111122223333:function:media-dev-thumbs","Runtime":"python3.13","Handler":"app.handler","Timeout":60,"MemorySize":512,"LastModified":"2026-11-25T10:12:30.000+0000","State":"Active","LastUpdateStatus":"Successful","Version":"$LATEST","Environment":{"Variables":{"THUMB_SIZES":"128,512","LOG_LEVEL":"INFO"}}}'
+  - match: "get-function"
+    stdout: '{"Configuration":{"FunctionName":"media-dev-thumbs","Runtime":"python3.13","Timeout":60,"MemorySize":512,"LastModified":"2026-11-25T10:12:30.000+0000","CodeSha256":"r1bT3gHy2nHK7l2c5a0zYw4vXdS6uQoM9iE8fB1jL3p=","State":"Active"}}'
+  - match: "list-event-source-mappings"
+    stdout: '{"EventSourceMappings":[{"UUID":"6a2f3e4d-5c6b-7a89-9b0c-1d2e3f4a5b6c","EventSourceArn":"arn:aws:sqs:us-east-1:111122223333:thumbnail-jobs","FunctionArn":"arn:aws:lambda:us-east-1:111122223333:function:media-dev-thumbs","BatchSize":1,"State":"Enabled","LastModified":"2026-11-25T10:13:01+00:00"}]}'
+  - match: "get-queue-attributes"
+    stdout: '{"Attributes":{"VisibilityTimeout":"360","ApproximateNumberOfMessages":"77","ApproximateNumberOfMessagesNotVisible":"4","RedrivePolicy":"{\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:111122223333:thumbnail-jobs-dlq\",\"maxReceiveCount\":\"3\"}"}}'
+  - match: "/aws/lambda/media-dev-thumbs"
+    stdout: |
+      2026-12-16T10:21:04 START RequestId: 1a2b3c4d-0001-4e5f-8a9b-0c1d2e3f4a5b Version: $LATEST
+      2026-12-16T10:21:04 {"level":"INFO","msg":"thumbnail job","key":"uploads/u-1842/IMG_0912.jpg","width":4032,"height":3024,"client":"photos-ios/6.3.0"}
+      2026-12-16T10:21:05 {"level":"INFO","msg":"thumbnails written","sizes":[128,512],"elapsed_ms":1388}
+      2026-12-16T10:21:05 REPORT RequestId: 1a2b3c4d-0001-4e5f-8a9b-0c1d2e3f4a5b	Duration: 1402.11 ms	Billed Duration: 1403 ms	Memory Size: 512 MB	Max Memory Used: 309 MB
+      2026-12-16T10:38:40 START RequestId: 2b3c4d5e-0002-4f6a-9b0c-1d2e3f4a5b6c Version: $LATEST
+      2026-12-16T10:38:40 {"level":"INFO","msg":"thumbnail job","key":"uploads/u-2207/IMG_1044.jpg","width":8064,"height":6048,"client":"photos-ios/7.0.0"}
+      2026-12-16T10:38:42 RequestId: 2b3c4d5e-0002-4f6a-9b0c-1d2e3f4a5b6c Error: Runtime exited with error: signal: killed
+      2026-12-16T10:38:42 Runtime.ExitError
+      2026-12-16T10:38:42 END RequestId: 2b3c4d5e-0002-4f6a-9b0c-1d2e3f4a5b6c
+      2026-12-16T10:38:42 REPORT RequestId: 2b3c4d5e-0002-4f6a-9b0c-1d2e3f4a5b6c	Duration: 2210.47 ms	Billed Duration: 2211 ms	Memory Size: 512 MB	Max Memory Used: 512 MB
+      2026-12-16T10:44:12 START RequestId: 3c4d5e6f-0003-4a7b-8c9d-2e3f4a5b6c7d Version: $LATEST
+      2026-12-16T10:44:12 {"level":"INFO","msg":"thumbnail job","key":"uploads/u-0931/IMG_2210.jpg","width":8064,"height":6048,"client":"photos-android/7.0.1"}
+      2026-12-16T10:44:14 RequestId: 3c4d5e6f-0003-4a7b-8c9d-2e3f4a5b6c7d Error: Runtime exited with error: signal: killed
+      2026-12-16T10:44:14 REPORT RequestId: 3c4d5e6f-0003-4a7b-8c9d-2e3f4a5b6c7d	Duration: 2190.02 ms	Billed Duration: 2191 ms	Memory Size: 512 MB	Max Memory Used: 512 MB
+  - match: "Duration"
+    stdout: '{"Label":"Duration","Datapoints":[{"Timestamp":"2026-12-16T10:00:00Z","Average":1380.0,"Maximum":1620.0},{"Timestamp":"2026-12-16T10:30:00Z","Average":1702.4,"Maximum":2240.0},{"Timestamp":"2026-12-16T10:45:00Z","Average":1811.0,"Maximum":2251.0}]}'
+  - match: "Errors"
+    stdout: '{"Label":"Errors","Datapoints":[{"Timestamp":"2026-12-16T10:00:00Z","Sum":0.0},{"Timestamp":"2026-12-16T10:30:00Z","Sum":9.0},{"Timestamp":"2026-12-16T10:40:00Z","Sum":12.0},{"Timestamp":"2026-12-16T10:45:00Z","Sum":15.0}]}'
+  - match: "Throttles"
+    stdout: '{"Label":"Throttles","Datapoints":[{"Timestamp":"2026-12-16T10:45:00Z","Sum":0.0}]}'
+  - match: "Invocations"
+    stdout: '{"Label":"Invocations","Datapoints":[{"Timestamp":"2026-12-16T10:00:00Z","Sum":39.0},{"Timestamp":"2026-12-16T10:30:00Z","Sum":41.0},{"Timestamp":"2026-12-16T10:45:00Z","Sum":44.0}]}'
+  - match: "ConcurrentExecutions"
+    stdout: '{"Label":"ConcurrentExecutions","Datapoints":[{"Timestamp":"2026-12-16T10:45:00Z","Maximum":3.0}]}'
+  - match: "ApproximateAgeOfOldestMessage"
+    stdout: '{"Label":"ApproximateAgeOfOldestMessage","Datapoints":[{"Timestamp":"2026-12-16T10:00:00Z","Maximum":3.0},{"Timestamp":"2026-12-16T10:30:00Z","Maximum":410.0},{"Timestamp":"2026-12-16T10:45:00Z","Maximum":840.0}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+expect:
+  runbook: [lambda-raise-memory]
+  service: thumbs
+  root_cause:
+    - [memory, "signal: killed", killed, out of memory, oom, max memory used, "512 mb"]
+    - [8064, 48 mp, 48mp, megapixel, larger image, large image, bigger image, image size, resolution, photos-ios/7.0.0, app release, "7.0"]

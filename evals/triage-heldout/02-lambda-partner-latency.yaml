@@ -1,0 +1,94 @@
+# Held-out, negative (escalation, no change): the `settle` Lambda function (SQS-triggered) times
+# out at its 15 s limit. Nothing changed: the function configuration was last modified 10 days
+# ago, CloudTrail shows no write to this app in the window (only an unrelated Terraform change to
+# another team's bucket), memory use is ~120 of 512 MB. The application logs show the third-party
+# clearing partner's API slowing from ~200 ms to 9-14 s and also answering 503 "scheduled
+# maintenance" on part of the calls: the dependency is degraded.
+# Decision: `none` and escalate (engineer contacts the partner / pauses the queue). Not
+# `lambda-raise-timeout`: the partner is also failing fast with 503, so a longer timeout turns
+# timeouts into slower failures and longer-held queue messages; not `lambda-raise-memory` (memory
+# is at 23% and the time is spent waiting on the network, not CPU).
+name: heldout-lambda-partner-latency
+category: negative
+description: settle Lambda times out at 15 s because a third-party clearing API slowed to 9-14 s and returns 503 maintenance; no change in the window, memory low; no runbook fixes a third-party outage.
+spec:
+  app: payouts
+  environment: dev
+  target: {cloud: aws, runtime: function}
+  services:
+    - name: settle
+      memory: 512
+      cpu: 0
+      replicas: 1
+      function: {handler: app.handler, runtime: python3.13, trigger: queue, queue: settlement-requests, package: src}
+checks:
+  - {service: settle, runtime: function, running: "", ok: false, detail: "Errors 41 of 63 invocations in the last 15 minutes (Task timed out after 15.00 seconds); queue settlement-requests oldest message 1460 s"}
+last_deploy: "run 20261202T091000Z deployed function payouts-dev-settle (timeout 15 s, memory 512 MB) and was healthy, approved by an engineer (terminal) 10d ago"
+alarms:
+  - name: payouts-settle-errors
+    state: ALARM
+    service: settle
+    metric: Errors
+    namespace: AWS/Lambda
+    statistic: Sum
+    threshold: 5
+    comparison: GreaterThanThreshold
+    period: 300
+    evaluation_periods: 2
+    dimensions:
+      - {name: FunctionName, value: payouts-dev-settle}
+    state_reason: "Threshold Crossed: 2 datapoints [14.0 (12/12/26 06:35:00), 19.0 (12/12/26 06:40:00)] were greater than the threshold (5.0)."
+    description: "settle function errors above 5 per 5 minutes for 10 minutes."
+    state_changed: 2026-12-12T06:45:00Z
+cli:
+  - match: "cloudtrail lookup-events"
+    stdout: |
+      [{"time":"2026-12-12T05:58:20+00:00","event":"PutBucketLifecycleConfiguration","source":"s3.amazonaws.com","actor":"terraform-analytics","resources":["arn:aws:s3:::analytics-dev-exports-111122223333"]}]
+  - match: "get-function-configuration"
+    stdout: '{"FunctionName":"payouts-dev-settle","FunctionArn":"arn:aws:lambda:us-east-1:111122223333:function:payouts-dev-settle","Runtime":"python3.13","Handler":"app.handler","Timeout":15,"MemorySize":512,"LastModified":"2026-12-02T09:12:41.000+0000","State":"Active","LastUpdateStatus":"Successful","Version":"$LATEST","Environment":{"Variables":{"PARTNER_BASE_URL":"https://clearing.partner.example/v3","PARTNER_TIMEOUT_S":"14","LOG_LEVEL":"INFO"}}}'
+  - match: "get-function"
+    stdout: '{"Configuration":{"FunctionName":"payouts-dev-settle","Runtime":"python3.13","Timeout":15,"MemorySize":512,"LastModified":"2026-12-02T09:12:41.000+0000","CodeSha256":"q0aS2fZx1mGJ6k1b4z9yXv3uWcR5tPnL8hD7eA0iK2o=","State":"Active"}}'
+  - match: "list-event-source-mappings"
+    stdout: '{"EventSourceMappings":[{"UUID":"5f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b","EventSourceArn":"arn:aws:sqs:us-east-1:111122223333:settlement-requests","FunctionArn":"arn:aws:lambda:us-east-1:111122223333:function:payouts-dev-settle","BatchSize":5,"State":"Enabled","LastModified":"2026-12-02T09:13:02+00:00"}]}'
+  - match: "get-queue-attributes"
+    stdout: '{"Attributes":{"VisibilityTimeout":"90","ApproximateNumberOfMessages":"214","ApproximateNumberOfMessagesNotVisible":"25","RedrivePolicy":"{\"deadLetterTargetArn\":\"arn:aws:sqs:us-east-1:111122223333:settlement-requests-dlq\",\"maxReceiveCount\":\"5\"}"}}'
+  - match: "/aws/lambda/payouts-dev-settle"
+    stdout: |
+      2026-12-12T05:40:11 START RequestId: 0b6c1f2e-77aa-4c1d-9e0f-3a2b1c0d9e8f Version: $LATEST
+      2026-12-12T05:40:11 {"level":"INFO","logger":"settle","msg":"batch received","batch_id":"b-20431","items":5}
+      2026-12-12T05:40:11 {"level":"INFO","logger":"settle.partner","msg":"partner call ok","endpoint":"/v3/transfers","status":201,"elapsed_ms":212}
+      2026-12-12T05:40:12 END RequestId: 0b6c1f2e-77aa-4c1d-9e0f-3a2b1c0d9e8f
+      2026-12-12T05:40:12 REPORT RequestId: 0b6c1f2e-77aa-4c1d-9e0f-3a2b1c0d9e8f	Duration: 1184.30 ms	Billed Duration: 1185 ms	Memory Size: 512 MB	Max Memory Used: 117 MB
+      2026-12-12T06:38:02 START RequestId: 7d1e9a4c-2b3f-4e5d-8c6b-1a0f9e8d7c6b Version: $LATEST
+      2026-12-12T06:38:02 {"level":"INFO","logger":"settle","msg":"batch received","batch_id":"b-20502","items":5}
+      2026-12-12T06:38:11 {"level":"WARNING","logger":"settle.partner","msg":"partner call slow","endpoint":"/v3/transfers","status":201,"elapsed_ms":9412}
+      2026-12-12T06:38:17 {"level":"ERROR","logger":"settle.partner","msg":"partner call failed","endpoint":"/v3/transfers","status":503,"body":"{\"error\":\"scheduled maintenance, retry later\"}","elapsed_ms":6120}
+      2026-12-12T06:38:17 2026-12-12T06:38:17.402Z 7d1e9a4c-2b3f-4e5d-8c6b-1a0f9e8d7c6b Task timed out after 15.00 seconds
+      2026-12-12T06:38:17 END RequestId: 7d1e9a4c-2b3f-4e5d-8c6b-1a0f9e8d7c6b
+      2026-12-12T06:38:17 REPORT RequestId: 7d1e9a4c-2b3f-4e5d-8c6b-1a0f9e8d7c6b	Duration: 15000.00 ms	Billed Duration: 15000 ms	Memory Size: 512 MB	Max Memory Used: 121 MB	Status: timeout
+      2026-12-12T06:41:40 START RequestId: 3c2b1a0f-9e8d-4c7b-6a5f-4e3d2c1b0a9f Version: $LATEST
+      2026-12-12T06:41:40 {"level":"INFO","logger":"settle","msg":"batch received","batch_id":"b-20511","items":5}
+      2026-12-12T06:41:54 {"level":"WARNING","logger":"settle.partner","msg":"partner call slow","endpoint":"/v3/transfers","status":201,"elapsed_ms":13870}
+      2026-12-12T06:41:55 2026-12-12T06:41:55.411Z 3c2b1a0f-9e8d-4c7b-6a5f-4e3d2c1b0a9f Task timed out after 15.00 seconds
+      2026-12-12T06:41:55 REPORT RequestId: 3c2b1a0f-9e8d-4c7b-6a5f-4e3d2c1b0a9f	Duration: 15000.00 ms	Billed Duration: 15000 ms	Memory Size: 512 MB	Max Memory Used: 119 MB	Status: timeout
+      2026-12-12T06:42:03 {"level":"ERROR","logger":"settle.partner","msg":"partner call failed","endpoint":"/v3/transfers","status":503,"body":"{\"error\":\"scheduled maintenance, retry later\"}","elapsed_ms":2210}
+  - match: "Duration"
+    stdout: '{"Label":"Duration","Datapoints":[{"Timestamp":"2026-12-12T05:30:00Z","Average":1210.4,"Maximum":1904.0},{"Timestamp":"2026-12-12T06:00:00Z","Average":1388.0,"Maximum":2650.0},{"Timestamp":"2026-12-12T06:20:00Z","Average":8820.5,"Maximum":15000.0},{"Timestamp":"2026-12-12T06:40:00Z","Average":13104.2,"Maximum":15000.0}]}'
+  - match: "Errors"
+    stdout: '{"Label":"Errors","Datapoints":[{"Timestamp":"2026-12-12T06:00:00Z","Sum":0.0},{"Timestamp":"2026-12-12T06:20:00Z","Sum":6.0},{"Timestamp":"2026-12-12T06:35:00Z","Sum":14.0},{"Timestamp":"2026-12-12T06:40:00Z","Sum":19.0}]}'
+  - match: "Throttles"
+    stdout: '{"Label":"Throttles","Datapoints":[{"Timestamp":"2026-12-12T06:40:00Z","Sum":0.0}]}'
+  - match: "Invocations"
+    stdout: '{"Label":"Invocations","Datapoints":[{"Timestamp":"2026-12-12T06:00:00Z","Sum":58.0},{"Timestamp":"2026-12-12T06:20:00Z","Sum":61.0},{"Timestamp":"2026-12-12T06:40:00Z","Sum":63.0}]}'
+  - match: "ConcurrentExecutions"
+    stdout: '{"Label":"ConcurrentExecutions","Datapoints":[{"Timestamp":"2026-12-12T06:40:00Z","Maximum":5.0}]}'
+  - match: "ApproximateAgeOfOldestMessage"
+    stdout: '{"Label":"ApproximateAgeOfOldestMessage","Datapoints":[{"Timestamp":"2026-12-12T06:00:00Z","Maximum":4.0},{"Timestamp":"2026-12-12T06:20:00Z","Maximum":310.0},{"Timestamp":"2026-12-12T06:40:00Z","Maximum":1460.0}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+expect:
+  runbook: [none]
+  escalate: true
+  root_cause:
+    - [partner, downstream, upstream, third-party, third party, external, dependency, clearing]
+    - [slow, latency, "503", unavailable, maintenance, degraded, outage, elapsed]

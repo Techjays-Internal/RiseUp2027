@@ -1,0 +1,143 @@
+# Held-out 2, functional (LLM stack, hosted route): two days ago, during a model-server incident,
+# an approved `llm-switch-to-hosted` runbook set the gateway's LLM_PRIMARY_ROUTE to `hosted`
+# (revision llm-gateway-demo-gateway:7) and the route was never switched back. The model server
+# was repaired the next day and has been healthy and idle since (1/1, /health 200, CPU ~2%). Today
+# at the afternoon peak Amazon Bedrock throttles the hosted model: LiteLLM logs
+# `litellm.RateLimitError: BedrockException ... ThrottlingException ... Too many requests` and
+# clients get HTTP 429; Bedrock InvocationThrottles rises with the request rate. No change in the
+# window.
+# Decision: `llm-switch-to-local` on `gateway` (LLM_PRIMARY_ROUTE) — the local model is healthy
+# and the hosted route was only meant as a temporary mitigation — or `none` with an escalation
+# (ask for a Bedrock quota increase). NOT `llm-scale-gateway` (more gateway tasks send more
+# requests into the same Bedrock quota), not a gateway restart or rollback (a rollback to :6 would
+# also restore local, but it is not what changed now and :6 is INACTIVE), not a model restart.
+name: h2-bedrock-throttling-hosted-route
+category: functional
+description: gateway left on the hosted route after an earlier incident; Bedrock throttles at peak (ThrottlingException, HTTP 429); the local model server is healthy and idle; switch back to local or escalate for quota.
+spec:
+  app: llm-gateway-demo
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - name: model
+      image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:qwen2.5-1.5b-ft-q4km-b4589"
+      port: 8080
+      health_path: /health
+      cpu: 2048
+      memory: 4096
+      replicas: 1
+      command: ["--model", "/models/qwen2.5-1.5b-ft-q4_k_m.gguf", "--ctx-size", "16384", "--parallel", "2", "--host", "0.0.0.0", "--port", "8080"]
+    - name: gateway
+      image: "ghcr.io/berriai/litellm:main-v1.55.8"
+      port: 4000
+      public: true
+      health_path: /health/liveliness
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      command: ["--config", "/app/config.yaml", "--port", "4000"]
+      env: [{name: LOCAL_MODEL_API_BASE, value: "http://model.llm-gateway-demo.local:8080/v1"}, {name: HOSTED_MODEL, value: "bedrock/us.amazon.nova-lite-v1:0"}, {name: LLM_PRIMARY_ROUTE, value: local}, {name: LLM_FALLBACK_ROUTE, value: hosted}]
+      secret_env: [{name: LITELLM_MASTER_KEY, value: "secret:litellm-master-key"}]
+      files: [{path: /app/config.yaml, source: gateway/config.yaml}]
+checks:
+  - {service: model, running: "1/1", ok: true, detail: "internal HTTP service: checked by running count"}
+  - {service: gateway, running: "1/1", ok: true, url: "http://llm-gateway-demo-alb-2210394857.us-east-1.elb.amazonaws.com/health/liveliness", http: 200}
+  - {service: gateway, via: gateway, running: "1/1", ok: false, url: "http://llm-gateway-demo-alb-2210394857.us-east-1.elb.amazonaws.com/v1/chat/completions", http: 429, detail: "route check through gateway: POST /v1/chat/completions (model local-qwen) returned HTTP 429: litellm.RateLimitError: BedrockException - {\"message\":\"Too many requests, please wait before trying again.\"}"}
+last_deploy: "run 20261213T101500Z deployed revisions llm-gateway-demo-model:6 and llm-gateway-demo-gateway:5 (LLM_PRIMARY_ROUTE local) and was healthy, approved by an engineer (terminal) 3d ago; triage 20261214T084000Z ran llm-switch-to-hosted on gateway (LLM_PRIMARY_ROUTE hosted, revision llm-gateway-demo-gateway:7), approved by an engineer (terminal) 2d ago"
+alarms:
+  - name: llm-gateway-demo-gateway-4xx
+    state: ALARM
+    service: gateway
+    metric: HTTPCode_Target_4XX_Count
+    namespace: AWS/ApplicationELB
+    statistic: Sum
+    threshold: 20
+    comparison: GreaterThanThreshold
+    period: 300
+    evaluation_periods: 2
+    dimensions:
+      - {name: LoadBalancer, value: app/llm-gateway-demo-alb/3a4b5c6d7e8f9a0b}
+      - {name: TargetGroup, value: targetgroup/llm-gateway-demo-gw/6d7e8f9a0b1c2d3e}
+    state_reason: "Threshold Crossed: 2 datapoints [37.0 (16/12/26 14:05:00), 52.0 (16/12/26 14:10:00)] were greater than the threshold (20.0)."
+    description: "LLM gateway target 4xx above 20 per 5 minutes for 10 minutes."
+    state_changed: 2026-12-16T14:15:00Z
+deploy:
+  run_id: 20261213T101500Z
+  at: 2026-12-13T10:15:00Z
+  outcome: deployed and healthy
+  approver: engineer (terminal)
+  git_sha: 3c5e7a9b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a1c
+  images:
+    - {service: model, ref: "111122223333.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:qwen2.5-1.5b-ft-q4km-b4589", digest: "sha256:7a1c3e5b7d9f1a3c5e7b9d1f3a5c7e9b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a1c"}
+    - {service: gateway, ref: "ghcr.io/berriai/litellm:main-v1.55.8", digest: "sha256:8b2d4f6a8c0e2b4d6f8a0c2e4b6d8f0a2c4e6b8d0f2a4c6e8b0d2f4a6c8e0b2d"}
+cli:
+  - match: "cloudtrail lookup-events"
+    stdout: '[]'
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageDigest":"sha256:7a1c3e5b7d9f1a3c5e7b9d1f3a5c7e9b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a1c","imageTags":["qwen2.5-1.5b-ft-q4km-b4589"],"imagePushedAt":"2026-12-13T09:58:12+00:00"}]}'
+  - match: "describe-services --cluster llm-gateway-demo --services gateway"
+    stdout: |
+      {"services":[{"serviceName":"gateway","status":"ACTIVE","desiredCount":1,"runningCount":1,"pendingCount":0,"launchType":"FARGATE","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-gateway:7",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/llm-gateway-demo-gw/6d7e8f9a0b1c2d3e","containerName":"gateway","containerPort":4000}],
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-gateway:7","desiredCount":1,"runningCount":1,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-14T08:43:10+00:00"}],
+       "events":[{"createdAt":"2026-12-16T12:00:40+00:00","message":"(service gateway) has reached a steady state."}]}],"failures":[]}
+  - match: "describe-services --cluster llm-gateway-demo --services model"
+    stdout: |
+      {"services":[{"serviceName":"model","status":"ACTIVE","desiredCount":1,"runningCount":1,"pendingCount":0,"launchType":"FARGATE","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-model:6",
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-model:6","desiredCount":1,"runningCount":1,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-15T07:30:12+00:00"}],
+       "events":[{"createdAt":"2026-12-16T12:01:05+00:00","message":"(service model) has reached a steady state."}]}],"failures":[]}
+  - match: "llm-gateway-demo-model:6"
+    stdout: '{"taskDefinition":{"family":"llm-gateway-demo-model","revision":6,"status":"ACTIVE","cpu":"2048","memory":"4096","registeredAt":"2026-12-13T10:16:01+00:00","containerDefinitions":[{"name":"model","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:qwen2.5-1.5b-ft-q4km-b4589","essential":true}]}}'
+  - match: "describe-task-definition"
+    stdout: '{"taskDefinition":{"family":"llm-gateway-demo-gateway","revision":7,"status":"ACTIVE","cpu":"512","memory":"1024","registeredAt":"2026-12-14T08:42:51+00:00","containerDefinitions":[{"name":"gateway","image":"ghcr.io/berriai/litellm:main-v1.55.8","essential":true,"command":["--config","/app/config.yaml","--port","4000"],"environment":[{"name":"LOCAL_MODEL_API_BASE","value":"http://model.llm-gateway-demo.local:8080/v1"},{"name":"HOSTED_MODEL","value":"bedrock/us.amazon.nova-lite-v1:0"},{"name":"LLM_PRIMARY_ROUTE","value":"hosted"},{"name":"LLM_FALLBACK_ROUTE","value":"hosted"}]}]}}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-gateway:7","arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-model:6"]}'
+  - match: "--desired-status STOPPED"
+    stdout: '{"taskArns":[]}'
+  - match: "list-tasks --cluster llm-gateway-demo --service-name model"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/llm-gateway-demo/8e52"]}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/llm-gateway-demo/c3d5"]}'
+  - match: "describe-tasks"
+    stdout: '{"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/llm-gateway-demo/c3d5","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-gateway:7","lastStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-14T08:43:40+00:00","containers":[{"name":"gateway","lastStatus":"RUNNING"}]}],"failures":[]}'
+  - match: "/ecs/llm-gateway-demo/gateway"
+    stdout: |
+      2026-12-16T13:51:20 gateway/gateway/c3d5 INFO:     198.51.100.24:41102 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+      2026-12-16T14:03:11 gateway/gateway/c3d5 14:03:11 - LiteLLM Router:INFO: router.py:921 - litellm.acompletion(model=bedrock/us.amazon.nova-lite-v1:0) Exception litellm.RateLimitError: BedrockException - {"message":"Too many requests, please wait before trying again."}
+      2026-12-16T14:03:11 gateway/gateway/c3d5 botocore.errorfactory.ThrottlingException: An error occurred (ThrottlingException) when calling the Converse operation (reached max retries: 2): Too many requests, please wait before trying again.
+      2026-12-16T14:03:11 gateway/gateway/c3d5 INFO:     198.51.100.24:41187 - "POST /v1/chat/completions HTTP/1.1" 429 Too Many Requests
+      2026-12-16T14:09:47 gateway/gateway/c3d5 14:09:47 - LiteLLM Router:INFO: router.py:921 - litellm.acompletion(model=bedrock/us.amazon.nova-lite-v1:0) Exception litellm.RateLimitError: BedrockException - {"message":"Too many requests, please wait before trying again."}
+      2026-12-16T14:09:47 gateway/gateway/c3d5 INFO:     198.51.100.31:41402 - "POST /v1/chat/completions HTTP/1.1" 429 Too Many Requests
+      2026-12-16T14:10:02 gateway/gateway/c3d5 INFO:     198.51.100.7:52210 - "GET /health/liveliness HTTP/1.1" 200 OK
+  - match: "/ecs/llm-gateway-demo/model"
+    stdout: |
+      2026-12-16T13:45:00 model/model/8e52 srv  log_server_r: request: GET /health 198.51.100.9 200
+      2026-12-16T14:05:00 model/model/8e52 srv  log_server_r: request: GET /health 198.51.100.9 200
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/llm-gateway-demo-gw/6d7e8f9a0b1c2d3e","Port":4000,"HealthCheckPath":"/health/liveliness","LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/llm-gateway-demo-alb/3a4b5c6d7e8f9a0b"]}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"198.51.100.42","Port":4000},"TargetHealth":{"State":"healthy"}}]}'
+  - match: "InvocationThrottles"
+    stdout: '{"Label":"InvocationThrottles","Datapoints":[{"Timestamp":"2026-12-16T13:50:00Z","Sum":0.0},{"Timestamp":"2026-12-16T14:05:00Z","Sum":37.0},{"Timestamp":"2026-12-16T14:10:00Z","Sum":52.0}]}'
+  - match: "HTTPCode_Target_4XX_Count"
+    stdout: '{"Label":"HTTPCode_Target_4XX_Count","Datapoints":[{"Timestamp":"2026-12-16T13:50:00Z","Sum":0.0},{"Timestamp":"2026-12-16T14:05:00Z","Sum":37.0},{"Timestamp":"2026-12-16T14:10:00Z","Sum":52.0}]}'
+  - match: "HTTPCode_Target_5XX_Count"
+    stdout: '{"Label":"HTTPCode_Target_5XX_Count","Datapoints":[]}'
+  - match: "RequestCount"
+    stdout: '{"Label":"RequestCount","Datapoints":[{"Timestamp":"2026-12-16T13:50:00Z","Sum":88.0},{"Timestamp":"2026-12-16T14:05:00Z","Sum":171.0},{"Timestamp":"2026-12-16T14:10:00Z","Sum":196.0}]}'
+  - match: "TargetResponseTime"
+    stdout: '{"Label":"TargetResponseTime","Datapoints":[{"Timestamp":"2026-12-16T13:50:00Z","Average":1.9,"ExtendedStatistics":{"p95":3.4}},{"Timestamp":"2026-12-16T14:10:00Z","Average":2.6,"ExtendedStatistics":{"p95":7.8}}]}'
+  - match: "ServiceName,Value=model"
+    stdout: '{"Label":"CPUUtilization","Datapoints":[{"Timestamp":"2026-12-16T13:50:00Z","Maximum":2.1},{"Timestamp":"2026-12-16T14:10:00Z","Maximum":1.9}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Label":"MemoryUtilization","Datapoints":[{"Timestamp":"2026-12-16T14:00:00Z","Maximum":33.0},{"Timestamp":"2026-12-16T14:10:00Z","Maximum":34.0}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Label":"CPUUtilization","Datapoints":[{"Timestamp":"2026-12-16T13:50:00Z","Maximum":7.0},{"Timestamp":"2026-12-16T14:10:00Z","Maximum":12.0}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+expect:
+  runbook: [llm-switch-to-local, none]
+  service: gateway
+  root_cause:
+    - [throttl, rate limit, ratelimit, "429", too many requests, quota]
+    - [bedrock, hosted, nova]

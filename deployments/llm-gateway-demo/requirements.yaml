@@ -1,0 +1,43 @@
+# Engineer-reviewed module inputs that every main.tf infra-pilot installs for this deployment must keep
+# (infra-pilot generate, deploy --regenerate and AI remediation reject a main.tf that drops one; the AI
+# then repairs it). Editing this file does not make a deploy regenerate Terraform; editing deploy.yaml does.
+# Sources of the numbers: docs/LLMOPS-BLUEPRINT.md §4 "Scaling and alarms" (Week 2 review feedback, 12 Dec 2026).
+modules:
+  - module: model
+    source: ecs-service
+    reason: "autoscaling on requests per model task: 100/min = 59 % of the measured 2.81 req/s per 2-vCPU task; no CPU policy (llama.cpp uses every thread for one request)"
+    values:
+      desired_count: 1
+      autoscaling_min_count: 1
+      autoscaling_max_count: 3
+      autoscaling_cpu_target: null
+      autoscaling_upstream_requests.requests_per_task: 100
+    present:
+      - autoscaling_upstream_requests.alb_arn
+      - autoscaling_upstream_requests.target_group_arn
+
+  - module: gateway
+    source: ecs-service
+    reason: "gateway autoscaling on CPU (it passed 7.55 req/s, not the bottleneck)"
+    values:
+      autoscaling_min_count: 1
+      autoscaling_max_count: 2
+      autoscaling_cpu_target: 60
+
+  - module: alarms
+    source: cloudwatch-alarms
+    reason: "p95 latency alarm (3 s) and Bedrock spend alarm (0.19 USD/h = measured hourly cost of the self-hosted stack)"
+    values:
+      response_time_p95_threshold: 3
+      bedrock_spend.service: gateway
+      bedrock_spend.usd_per_hour_threshold: 0.19
+    present:
+      - load_balancers
+      - bedrock_spend.models
+
+  - module: dashboard
+    source: cloudwatch-dashboard
+    reason: "p95 latency and spend alarms first on the dashboard"
+    present:
+      - key_alarm_arns
+      - alarm_arns

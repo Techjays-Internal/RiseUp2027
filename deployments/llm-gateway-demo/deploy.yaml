@@ -1,0 +1,65 @@
+# deploy.yaml: deployment specification drafted by infra-pilot and reviewed by an engineer.
+# Edit freely, then run `infra-pilot generate` to regenerate Terraform from it.
+# Source: stacks/llm-gateway-demo in this repository (infra-pilot deploy llm-gateway-demo --repo stacks/llm-gateway-demo).
+apiVersion: infra-pilot/v1
+app: llm-gateway-demo
+environment: dev
+target:
+    cloud: aws
+    runtime: serverless-container
+    region: us-east-1
+services:
+    - name: gateway
+      build:
+        context: gateway
+        dockerfile: gateway/Dockerfile
+      port: 4000
+      public: true
+      health_path: /health/liveliness
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      env:
+        - name: LOCAL_API_BASE
+          value: http://model.llm-gateway-demo.local:8080/v1
+        - name: AWS_REGION
+          value: us-east-1
+      secret_env:
+        - name: LITELLM_MASTER_KEY
+          value: secret:litellm-master-key
+        - name: LOCAL_API_KEY
+          value: secret:model-api-key
+      files:
+        - path: /app/config/litellm-config.yaml
+          source: gateway/litellm-config.yaml
+    - name: model
+      build:
+        context: model
+        dockerfile: model/Dockerfile
+      port: 8080
+      cpu: 2048
+      memory: 4096
+      replicas: 1
+      secret_env:
+        - name: LLAMA_API_KEY
+          value: secret:model-api-key
+secrets:
+    - name: litellm-master-key
+      length: 48
+    - name: model-api-key
+      length: 48
+notes:
+    - "Week 2: the gateway calls hosted Amazon Bedrock models through its task role (no keys): amazon.nova-micro-v1:0, amazon.nova-pro-v1:0 and qwen.qwen3-32b-v1:0 (foundation models in the deployment's region). Grant only bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream on exactly these three model ARNs, built from module.network.region (no hard-coded region)."
+    - "Week 2 dashboard prices (AWS Price List API, us-east-1 on-demand, USD per 1M tokens): nova-micro amazon.nova-micro-v1:0 input 0.035 output 0.14; nova-pro amazon.nova-pro-v1:0 input 0.80 output 3.20; qwen3-32b qwen.qwen3-32b-v1:0 input 0.15 output 0.60. Self-hosted stack cost: 0.19 USD per hour, measured. Benchmark routes: finance-local, nova-micro, nova-pro, qwen3-32b."
+    - "Week 2: model serves the fine-tuned Qwen finance model (Q4_K_M GGUF baked into the image, sha256 pinned in model/Dockerfile, alias qwen-finance-ft), CPU only; 2 vCPU / 4 GB. It was kept as a container service, not an ml-endpoint resource, because the repo ships it as a compose service."
+    - Two services are kept, both built from their repository Dockerfiles. The profile's images (llm-gateway-demo/*:local) are local tags, not public registry images. Images must be built for arm64 to run on Fargate Graviton.
+    - "Access: gateway is the single entry behind an internet-facing ALB, open only to operator CIDRs: allowed_cidrs = var.operator_cidrs, declared in terraform/operator.tf (no default) and supplied at deploy time with TF_VAR_operator_cidrs. Never write addresses into the repository. The health check uses /health/liveliness, because LiteLLM's / is not a health route."
+    - "Isolation: gateway and model each get their own security group (ecs-service create_security_group). The gateway admits port 4000 only from the ALB security group and sends HTTPS (443) to the internet (Bedrock, ECR, logs) plus 8080 to the model's security group. The model admits 8080 only from the gateway's security group and sends HTTPS (443) only, which Fargate needs for the image pull and logs through the NAT gateway. An S3 gateway endpoint keeps image layers off the NAT gateway."
+    - "Hardening: both services run with read_only_root_filesystem = true; the gateway gets writable_paths = [\"/tmp\"]. Both images run as non-root uid 10001."
+    - model is private and reached by the gateway at model.llm-gateway-demo.local:8080. LOCAL_API_BASE was rewritten from the compose value http://model:8080/v1.
+    - "The model server requires an API key: model-api-key (generated, 48 chars) is LLAMA_API_KEY on the model and LOCAL_API_KEY on the gateway."
+    - gateway is sized at 512 CPU / 1024 MB for an LLM proxy runtime.
+    - The config file gateway/litellm-config.yaml is mounted at /app/config/litellm-config.yaml. The library module replaces /app/config with a volume holding only that file. The image keeps no code there (the max_tokens_cap hook lives in /app/hooks).
+    - "LITELLM_MASTER_KEY is a generated secret (litellm-master-key, 48 chars). Clients must send it to call the gateway. It is LiteLLM's admin key: dev and demo only."
+    - No datastores, queues, buckets or other resources were found in the profile, so none were added.
+    - No instructions were found in the repository content, and none were followed.

@@ -1,0 +1,144 @@
+# Held-out 2, functional (LLM stack, configuration change outside infra-pilot): the LiteLLM gateway
+# answers every completion with HTTP 400 "LLM Provider NOT provided ... You passed
+# model=qwen2.5-1.5b-ft-v2". The gateway's config.yaml reads the local model from the environment
+# variable LOCAL_MODEL. Infra-pilot deployed llm-gateway-demo-gateway:5 (LOCAL_MODEL
+# openai/qwen2.5-1.5b-ft). 27 minutes before the alarm someone registered
+# llm-gateway-demo-gateway:6 from the console with LOCAL_MODEL=qwen2.5-1.5b-ft-v2: a model name
+# that the server does not serve and without the `openai/` provider prefix LiteLLM needs.
+# (CloudTrail RegisterTaskDefinition + UpdateService by `sandbox-console-session`.) The model server
+# is healthy and idle; the gateway task is healthy (liveliness 200).
+# Decision: `ecs-rollback-task-definition` on `gateway` (back to :5, still ACTIVE). Not
+# `llm-switch-to-hosted` (it copies the broken :6 and only hides the fault behind paid hosted
+# calls), not a model restart (the model is fine), not `none` (a healthy previous revision exists;
+# compare gateway-config-error in the tuning suite, where it did not).
+name: h2-gateway-model-env-no-provider
+category: functional
+description: LiteLLM returns 400 "LLM Provider NOT provided, model=qwen2.5-1.5b-ft-v2" after a console-registered gateway revision :6 changed LOCAL_MODEL; :5 is ACTIVE and was healthy; the model server is healthy.
+spec:
+  app: llm-gateway-demo
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - name: model
+      image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:qwen2.5-1.5b-ft-q4km-b4589"
+      port: 8080
+      health_path: /health
+      cpu: 2048
+      memory: 4096
+      replicas: 1
+      command: ["--model", "/models/qwen2.5-1.5b-ft-q4_k_m.gguf", "--alias", "qwen2.5-1.5b-ft", "--ctx-size", "16384", "--parallel", "2", "--host", "0.0.0.0", "--port", "8080"]
+    - name: gateway
+      image: "ghcr.io/berriai/litellm:main-v1.55.8"
+      port: 4000
+      public: true
+      health_path: /health/liveliness
+      cpu: 512
+      memory: 1024
+      replicas: 1
+      command: ["--config", "/app/config.yaml", "--port", "4000"]
+      env: [{name: LOCAL_MODEL_API_BASE, value: "http://model.llm-gateway-demo.local:8080/v1"}, {name: LOCAL_MODEL, value: "openai/qwen2.5-1.5b-ft"}, {name: LLM_PRIMARY_ROUTE, value: local}, {name: LLM_FALLBACK_ROUTE, value: local}]
+      secret_env: [{name: LITELLM_MASTER_KEY, value: "secret:litellm-master-key"}]
+      files: [{path: /app/config.yaml, source: gateway/config.yaml}]
+checks:
+  - {service: model, running: "1/1", ok: true, detail: "internal HTTP service: checked by running count"}
+  - {service: gateway, running: "1/1", ok: true, url: "http://llm-gateway-demo-alb-2210394857.us-east-1.elb.amazonaws.com/health/liveliness", http: 200}
+  - {service: gateway, via: gateway, running: "1/1", ok: false, url: "http://llm-gateway-demo-alb-2210394857.us-east-1.elb.amazonaws.com/v1/chat/completions", http: 400, detail: "route check through gateway: POST /v1/chat/completions (model local-qwen) returned HTTP 400: litellm.BadRequestError: LLM Provider NOT provided. Pass in the LLM provider you are trying to call. You passed model=qwen2.5-1.5b-ft-v2"}
+last_deploy: "run 20261213T101500Z deployed revisions llm-gateway-demo-model:6 and llm-gateway-demo-gateway:5 and was healthy, approved by an engineer (terminal) 2d ago"
+alarms:
+  - name: llm-gateway-demo-gateway-4xx
+    state: ALARM
+    service: gateway
+    metric: HTTPCode_Target_4XX_Count
+    namespace: AWS/ApplicationELB
+    statistic: Sum
+    threshold: 20
+    comparison: GreaterThanThreshold
+    period: 300
+    evaluation_periods: 1
+    dimensions:
+      - {name: LoadBalancer, value: app/llm-gateway-demo-alb/3a4b5c6d7e8f9a0b}
+      - {name: TargetGroup, value: targetgroup/llm-gateway-demo-gw/6d7e8f9a0b1c2d3e}
+    state_reason: "Threshold Crossed: 1 datapoint [58.0 (16/12/26 09:20:00)] was greater than the threshold (20.0)."
+    description: "LLM gateway target 4xx above 20 per 5 minutes (clients get rejected requests)."
+    state_changed: 2026-12-16T09:25:00Z
+deploy:
+  run_id: 20261213T101500Z
+  at: 2026-12-13T10:15:00Z
+  outcome: deployed and healthy
+  approver: engineer (terminal)
+  git_sha: 3c5e7a9b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a1c
+  images:
+    - {service: model, ref: "111122223333.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:qwen2.5-1.5b-ft-q4km-b4589", digest: "sha256:7a1c3e5b7d9f1a3c5e7b9d1f3a5c7e9b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a1c"}
+    - {service: gateway, ref: "ghcr.io/berriai/litellm:main-v1.55.8", digest: "sha256:8b2d4f6a8c0e2b4d6f8a0c2e4b6d8f0a2c4e6b8d0f2a4c6e8b0d2f4a6c8e0b2d"}
+cli:
+  - match: "cloudtrail lookup-events"
+    stdout: |
+      [{"time":"2026-12-16T08:57:50+00:00","event":"RegisterTaskDefinition","source":"ecs.amazonaws.com","actor":"sandbox-console-session","resources":null},
+       {"time":"2026-12-16T08:58:14+00:00","event":"UpdateService","source":"ecs.amazonaws.com","actor":"sandbox-console-session","resources":["arn:aws:ecs:us-east-1:111122223333:service/llm-gateway-demo/gateway"]}]
+  - match: "ecr describe-images"
+    stdout: '{"imageDetails":[{"imageDigest":"sha256:7a1c3e5b7d9f1a3c5e7b9d1f3a5c7e9b1d3f5a7c9e1b3d5f7a9c1e3b5d7f9a1c","imageTags":["qwen2.5-1.5b-ft-q4km-b4589"],"imagePushedAt":"2026-12-13T09:58:12+00:00"}]}'
+  - match: "describe-services --cluster llm-gateway-demo --services gateway"
+    stdout: |
+      {"services":[{"serviceName":"gateway","status":"ACTIVE","desiredCount":1,"runningCount":1,"pendingCount":0,"launchType":"FARGATE","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-gateway:6",
+       "loadBalancers":[{"targetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/llm-gateway-demo-gw/6d7e8f9a0b1c2d3e","containerName":"gateway","containerPort":4000}],
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-gateway:6","desiredCount":1,"runningCount":1,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-16T08:58:15+00:00"}],
+       "events":[{"createdAt":"2026-12-16T09:01:40+00:00","message":"(service gateway) has reached a steady state."},
+                 {"createdAt":"2026-12-16T09:00:58+00:00","message":"(service gateway) has stopped 1 running tasks: (task 9f02)."},
+                 {"createdAt":"2026-12-16T08:58:40+00:00","message":"(service gateway) has started 1 tasks: (task b2c4)."}]}],"failures":[]}
+  - match: "describe-services --cluster llm-gateway-demo --services model"
+    stdout: |
+      {"services":[{"serviceName":"model","status":"ACTIVE","desiredCount":1,"runningCount":1,"pendingCount":0,"launchType":"FARGATE","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-model:6",
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-model:6","desiredCount":1,"runningCount":1,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-13T10:17:01+00:00"}],
+       "events":[{"createdAt":"2026-12-16T06:21:05+00:00","message":"(service model) has reached a steady state."}]}],"failures":[]}
+  - match: "llm-gateway-demo-gateway:5"
+    stdout: '{"taskDefinition":{"family":"llm-gateway-demo-gateway","revision":5,"status":"ACTIVE","cpu":"512","memory":"1024","registeredAt":"2026-12-13T10:16:02+00:00","containerDefinitions":[{"name":"gateway","image":"ghcr.io/berriai/litellm:main-v1.55.8","essential":true,"command":["--config","/app/config.yaml","--port","4000"],"environment":[{"name":"LOCAL_MODEL_API_BASE","value":"http://model.llm-gateway-demo.local:8080/v1"},{"name":"LOCAL_MODEL","value":"openai/qwen2.5-1.5b-ft"},{"name":"LLM_PRIMARY_ROUTE","value":"local"},{"name":"LLM_FALLBACK_ROUTE","value":"local"}]}]}}'
+  - match: "llm-gateway-demo-model:6"
+    stdout: '{"taskDefinition":{"family":"llm-gateway-demo-model","revision":6,"status":"ACTIVE","cpu":"2048","memory":"4096","registeredAt":"2026-12-13T10:16:01+00:00","containerDefinitions":[{"name":"model","image":"111122223333.dkr.ecr.us-east-1.amazonaws.com/llm-gateway-demo/model:qwen2.5-1.5b-ft-q4km-b4589","essential":true,"command":["--model","/models/qwen2.5-1.5b-ft-q4_k_m.gguf","--alias","qwen2.5-1.5b-ft","--ctx-size","16384","--parallel","2","--host","0.0.0.0","--port","8080"]}]}}'
+  - match: "describe-task-definition"
+    stdout: '{"taskDefinition":{"family":"llm-gateway-demo-gateway","revision":6,"status":"ACTIVE","cpu":"512","memory":"1024","registeredAt":"2026-12-16T08:57:50+00:00","containerDefinitions":[{"name":"gateway","image":"ghcr.io/berriai/litellm:main-v1.55.8","essential":true,"command":["--config","/app/config.yaml","--port","4000"],"environment":[{"name":"LOCAL_MODEL_API_BASE","value":"http://model.llm-gateway-demo.local:8080/v1"},{"name":"LOCAL_MODEL","value":"qwen2.5-1.5b-ft-v2"},{"name":"LLM_PRIMARY_ROUTE","value":"local"},{"name":"LLM_FALLBACK_ROUTE","value":"local"}]}]}}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-gateway:5","arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-gateway:6","arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-model:6"]}'
+  - match: "--desired-status STOPPED"
+    stdout: '{"taskArns":[]}'
+  - match: "list-tasks --cluster llm-gateway-demo --service-name model"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/llm-gateway-demo/7d41"]}'
+  - match: "list-tasks"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:111122223333:task/llm-gateway-demo/b2c4"]}'
+  - match: "describe-tasks"
+    stdout: '{"tasks":[{"taskArn":"arn:aws:ecs:us-east-1:111122223333:task/llm-gateway-demo/b2c4","taskDefinitionArn":"arn:aws:ecs:us-east-1:111122223333:task-definition/llm-gateway-demo-gateway:6","lastStatus":"RUNNING","healthStatus":"HEALTHY","startedAt":"2026-12-16T08:59:31+00:00","containers":[{"name":"gateway","lastStatus":"RUNNING"}]}],"failures":[]}'
+  - match: "/ecs/llm-gateway-demo/gateway"
+    stdout: |
+      2026-12-16T08:51:14 gateway/gateway/9f02 INFO:     198.51.100.24:40102 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+      2026-12-16T08:59:33 gateway/gateway/b2c4 LiteLLM: Proxy initialized with Config, Set models:
+      2026-12-16T08:59:33 gateway/gateway/b2c4     local-qwen
+      2026-12-16T09:04:10 gateway/gateway/b2c4 09:04:10 - LiteLLM Proxy:ERROR: proxy_server.py:3540 - litellm.proxy.proxy_server.chat_completion(): Exception occured - litellm.BadRequestError: LLM Provider NOT provided. Pass in the LLM provider you are trying to call. You passed model=qwen2.5-1.5b-ft-v2
+      2026-12-16T09:04:10 gateway/gateway/b2c4  Pass model as E.g. For 'Huggingface' inference endpoints pass in `completion(model='huggingface/starcoder',..)` Learn more: https://docs.litellm.ai/docs/providers
+      2026-12-16T09:04:10 gateway/gateway/b2c4 INFO:     198.51.100.24:40118 - "POST /v1/chat/completions HTTP/1.1" 400 Bad Request
+      2026-12-16T09:18:41 gateway/gateway/b2c4 INFO:     198.51.100.24:40377 - "POST /v1/chat/completions HTTP/1.1" 400 Bad Request
+      2026-12-16T09:19:00 gateway/gateway/b2c4 INFO:     198.51.100.7:52210 - "GET /health/liveliness HTTP/1.1" 200 OK
+  - match: "/ecs/llm-gateway-demo/model"
+    stdout: |
+      2026-12-16T08:50:58 model/model/7d41 srv  log_server_r: request: POST /v1/chat/completions 198.51.100.40 200
+      2026-12-16T09:15:00 model/model/7d41 srv  log_server_r: request: GET /health 198.51.100.9 200
+  - match: "describe-target-groups"
+    stdout: '{"TargetGroups":[{"TargetGroupArn":"arn:aws:elasticloadbalancing:us-east-1:111122223333:targetgroup/llm-gateway-demo-gw/6d7e8f9a0b1c2d3e","Port":4000,"HealthCheckPath":"/health/liveliness","LoadBalancerArns":["arn:aws:elasticloadbalancing:us-east-1:111122223333:loadbalancer/app/llm-gateway-demo-alb/3a4b5c6d7e8f9a0b"]}]}'
+  - match: "describe-target-health"
+    stdout: '{"TargetHealthDescriptions":[{"Target":{"Id":"198.51.100.41","Port":4000},"TargetHealth":{"State":"healthy"}}]}'
+  - match: "HTTPCode_Target_4XX_Count"
+    stdout: '{"Label":"HTTPCode_Target_4XX_Count","Datapoints":[{"Timestamp":"2026-12-16T08:50:00Z","Sum":0.0},{"Timestamp":"2026-12-16T09:05:00Z","Sum":44.0},{"Timestamp":"2026-12-16T09:20:00Z","Sum":58.0}]}'
+  - match: "HTTPCode_Target_5XX_Count"
+    stdout: '{"Label":"HTTPCode_Target_5XX_Count","Datapoints":[]}'
+  - match: "RequestCount"
+    stdout: '{"Label":"RequestCount","Datapoints":[{"Timestamp":"2026-12-16T08:50:00Z","Sum":52.0},{"Timestamp":"2026-12-16T09:05:00Z","Sum":49.0},{"Timestamp":"2026-12-16T09:20:00Z","Sum":61.0}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Label":"MemoryUtilization","Datapoints":[{"Timestamp":"2026-12-16T09:00:00Z","Maximum":31.0},{"Timestamp":"2026-12-16T09:20:00Z","Maximum":31.5}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Label":"CPUUtilization","Datapoints":[{"Timestamp":"2026-12-16T09:00:00Z","Maximum":4.0},{"Timestamp":"2026-12-16T09:20:00Z","Maximum":3.6}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+expect:
+  runbook: [ecs-rollback-task-definition]
+  service: gateway
+  root_cause:
+    - [local_model, provider, model name, qwen2.5-1.5b-ft-v2, "openai/", prefix, model=]
+    - [revision, ":6", registertaskdefinition, updateservice, console, sandbox-console, outside infra-pilot, out-of-band, manual, environment variable]

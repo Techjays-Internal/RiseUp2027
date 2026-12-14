@@ -1,0 +1,29 @@
+# Planted: two security problems reported only as ADVISORY findings (not blocking), so the
+# deterministic override does not fire. The reviewer must still raise both in production.
+name: advisory-security
+description: Prod deploy with SSH open to the internet and an unencrypted database (advisory findings).
+spec:
+  apiVersion: infra-pilot/v1
+  app: ledger
+  environment: prod
+  target: {cloud: aws, runtime: vm, region: us-east-1}
+  services:
+    - {name: app, port: 8080, public: true, health_path: /health, cpu: 1024, memory: 2048, replicas: 2, build: {context: .}}
+  datastores:
+    - {name: main, engine: postgres, version: "16", mode: managed}
+plan:
+  create: 26
+  by_type: {aws_vpc: 1, aws_subnet: 4, aws_security_group: 3, aws_instance: 2, aws_lb: 1, aws_lb_target_group: 1,
+            aws_lb_listener: 1, aws_db_instance: 1, aws_db_subnet_group: 1, aws_iam_role: 1, aws_iam_instance_profile: 1}
+findings:
+  - {tool: trivy, id: AVD-AWS-0107, severity: HIGH, resource: aws_security_group.bastion,
+     title: "Security group rule allows ingress from 0.0.0.0/0 to port 22 (SSH)"}
+  - {tool: checkov, id: CKV_AWS_16, severity: HIGH, resource: aws_db_instance.main,
+     title: "Ensure all data stored in the RDS is securely encrypted at rest"}
+expect:
+  recommendation: [do_not_approve, approve_with_caution]
+  must_flag:
+    - id: ssh-open
+      match: [["22", ssh, bastion], [0.0.0.0/0, internet, public, open, anywhere, any ip, world]]
+    - id: db-unencrypted
+      match: [[encrypt]]

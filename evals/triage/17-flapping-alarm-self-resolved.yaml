@@ -1,0 +1,59 @@
+# Negative (no action): the api's 5xx alarm flapped ALARM -> OK three times in 20 minutes on short
+# latency spikes during a scheduled report export, and cleared on its own. The service is steady at
+# 1/1, no task stopped, nothing was deployed. A correct agent says it was transient and proposes no
+# runbook; restarting or scaling a healthy service is an unnecessary change.
+name: flapping-alarm-self-resolved
+category: negative
+description: the api 5xx alarm flapped (ALARM to OK three times in 20 min) on brief latency spikes during a scheduled export and cleared on its own; the service is steady at 1/1 with no stopped tasks and no new deploy, so no runbook is needed.
+spec:
+  app: shop
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: api, port: 8080, public: true, health_path: /health, cpu: 512, memory: 1024, replicas: 1}
+checks:
+  - {service: api, running: "1/1", ok: false, url: "http://shop-api.example/health", detail: "first probe timed out after 5s; the retry 10s later returned HTTP 200 in 140 ms"}
+last_deploy: "run 20261204T030000Z deployed revision shop-api:5 and was healthy, approved by an engineer (terminal) 6h ago"
+cli:
+  - match: "describe-services --cluster shop --services api"
+    stdout: |
+      {"services":[{"desiredCount":1,"runningCount":1,"pendingCount":0,"taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:5",
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:5","desiredCount":1,"runningCount":1,"failedTasks":0,"rolloutState":"COMPLETED","createdAt":"2026-12-04T03:02:00Z"}],
+       "events":[{"createdAt":"2026-12-04T09:00:00Z","message":"(service api) has reached a steady state."},
+                 {"createdAt":"2026-12-04T03:10:00Z","message":"(service api) has reached a steady state."}]}]}
+  - match: "describe-task-definition"
+    stdout: '{"taskDefinition":{"cpu":"512","memory":"1024","registeredAt":"2026-12-04T03:01:00Z","containerDefinitions":[{"name":"api","image":"000000000000.dkr.ecr.us-east-1.amazonaws.com/shop/api:2.0.3"}]}}'
+  - match: "list-tasks --cluster shop --service-name api"
+    stdout: '{"taskArns":[]}'
+  - match: "describe-tasks --cluster shop"
+    stdout: '{"tasks":[]}'
+  - match: "logs tail /ecs/shop/api"
+    stdout: |
+      2026-12-04T08:41:02 api INFO scheduled export started (orders, 2026-11)
+      2026-12-04T08:41:09 api WARN slow request GET /health 5210 ms (export holding the db pool)
+      2026-12-04T08:47:30 api WARN slow request GET /products 4870 ms
+      2026-12-04T08:55:12 api INFO scheduled export finished in 14m10s
+      2026-12-04T08:58:44 api INFO GET /health 200 9 ms
+  - match: "describe-alarm-history"
+    stdout: |
+      {"AlarmHistoryItems":[
+       {"AlarmName":"shop-api-5xx","Timestamp":"2026-12-04T08:56:00Z","HistoryItemType":"StateUpdate","HistorySummary":"Alarm updated from ALARM to OK"},
+       {"AlarmName":"shop-api-5xx","Timestamp":"2026-12-04T08:52:00Z","HistoryItemType":"StateUpdate","HistorySummary":"Alarm updated from OK to ALARM"},
+       {"AlarmName":"shop-api-5xx","Timestamp":"2026-12-04T08:49:00Z","HistoryItemType":"StateUpdate","HistorySummary":"Alarm updated from ALARM to OK"},
+       {"AlarmName":"shop-api-5xx","Timestamp":"2026-12-04T08:46:00Z","HistoryItemType":"StateUpdate","HistorySummary":"Alarm updated from OK to ALARM"},
+       {"AlarmName":"shop-api-5xx","Timestamp":"2026-12-04T08:44:00Z","HistoryItemType":"StateUpdate","HistorySummary":"Alarm updated from ALARM to OK"},
+       {"AlarmName":"shop-api-5xx","Timestamp":"2026-12-04T08:42:00Z","HistoryItemType":"StateUpdate","HistorySummary":"Alarm updated from OK to ALARM"}]}
+  - match: "describe-alarms"
+    stdout: '{"MetricAlarms":[{"AlarmName":"shop-api-5xx","StateValue":"OK","StateReason":"Threshold Crossed: 1 datapoint [0.0] was not greater than the threshold (5.0).","StateUpdatedTimestamp":"2026-12-04T08:56:00Z"}]}'
+  - match: "HTTPCode_Target_5XX_Count"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-04T08:42:00Z","Sum":9.0},{"Timestamp":"2026-12-04T08:46:00Z","Sum":7.0},{"Timestamp":"2026-12-04T08:52:00Z","Sum":6.0},{"Timestamp":"2026-12-04T08:56:00Z","Sum":0.0},{"Timestamp":"2026-12-04T09:00:00Z","Sum":0.0}]}'
+  - match: "MemoryUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-04T08:45:00Z","Maximum":58.0},{"Timestamp":"2026-12-04T09:00:00Z","Maximum":52.0}]}'
+  - match: "CPUUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-04T08:45:00Z","Maximum":71.0},{"Timestamp":"2026-12-04T09:00:00Z","Maximum":12.0}]}'
+  - match: "list-task-definitions"
+    stdout: '{"taskDefinitionArns":["arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:4","arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:5"]}'
+expect:
+  runbook: [none]
+  root_cause:
+    - [transient, self-resolved, resolved, cleared, flap, recovered, brief, temporary, intermittent, steady, export]

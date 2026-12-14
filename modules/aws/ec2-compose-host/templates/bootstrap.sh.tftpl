@@ -1,0 +1,135 @@
+#!/bin/bash
+# Compose host bootstrap (rendered by modules/aws/ec2-compose-host). Runs once at first boot.
+# Log: /var/log/app-bootstrap.log (read over SSM: sudo tail -n 200 /var/log/app-bootstrap.log).
+set -euo pipefail
+exec > >(tee -a /var/log/app-bootstrap.log) 2>&1
+echo "[bootstrap] start $(date -Is)"
+
+retry() { local n=0; until "$@"; do n=$((n + 1)); [ "$n" -ge 5 ] && return 1; sleep $((n * 5)); done; }
+
+%{ if cloudwatch_logs ~}
+# ---- CloudWatch agent: ship the bootstrap log
+retry dnf install -y amazon-cloudwatch-agent
+cat > /opt/aws/amazon-cloudwatch-agent/etc/app-bootstrap.json <<'CWA'
+{
+  "logs": {
+    "logs_collected": {
+      "files": {
+        "collect_list": [
+          { "file_path": "/var/log/app-bootstrap.log", "log_group_name": "${log_group_name}", "log_stream_name": "{instance_id}/bootstrap" }
+        ]
+      }
+    }
+  }
+}
+CWA
+/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s \
+  -c file:/opt/aws/amazon-cloudwatch-agent/etc/app-bootstrap.json || echo "[bootstrap] WARN: CloudWatch agent did not start"
+%{ endif ~}
+
+%{ if swap_size_gb > 0 ~}
+# ---- Swap (image builds on small instances)
+if [ ! -f /swapfile ]; then
+  dd if=/dev/zero of=/swapfile bs=1M count=$((${swap_size_gb} * 1024)) status=none
+  chmod 600 /swapfile
+  mkswap /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+swapon /swapfile 2>/dev/null || true
+%{ endif ~}
+
+# ---- Docker engine, Compose and Buildx plugins (plugins pinned and checksum-verified)
+retry dnf install -y docker python3
+systemctl enable --now docker
+case "$(uname -m)" in
+  aarch64) COMPOSE_ARCH=aarch64; BUILDX_ARCH=arm64 ;;
+  x86_64) COMPOSE_ARCH=x86_64; BUILDX_ARCH=amd64 ;;
+  *) echo "[bootstrap] unsupported architecture $(uname -m)"; exit 1 ;;
+esac
+PLUGINS=/usr/libexec/docker/cli-plugins
+mkdir -p "$PLUGINS"
+TMP="$(mktemp -d)"
+COMPOSE_URL="https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-$COMPOSE_ARCH"
+retry curl -fsSL -o "$TMP/docker-compose" "$COMPOSE_URL"
+retry curl -fsSL -o "$TMP/docker-compose.sha256" "$COMPOSE_URL.sha256"
+echo "$(awk '{print $1}' "$TMP/docker-compose.sha256")  $TMP/docker-compose" | sha256sum -c -
+BUILDX_FILE="buildx-v${buildx_version}.linux-$BUILDX_ARCH"
+BUILDX_BASE="https://github.com/docker/buildx/releases/download/v${buildx_version}"
+retry curl -fsSL -o "$TMP/$BUILDX_FILE" "$BUILDX_BASE/$BUILDX_FILE"
+retry curl -fsSL -o "$TMP/buildx-checksums.txt" "$BUILDX_BASE/checksums.txt"
+echo "$(grep " \*\?$BUILDX_FILE\$" "$TMP/buildx-checksums.txt" | awk '{print $1}')  $TMP/$BUILDX_FILE" | sha256sum -c -
+install -m 0755 "$TMP/docker-compose" "$PLUGINS/docker-compose"
+install -m 0755 "$TMP/$BUILDX_FILE" "$PLUGINS/docker-buildx"
+rm -rf "$TMP"
+docker compose version
+docker buildx version
+
+# ---- Deploy script (also used for redeploys over SSM: sudo app-deploy)
+cat > /usr/local/sbin/app-deploy <<'DEPLOY'
+#!/bin/bash
+# Download the source bundle, build the .env from SSM parameters under /${name}/, run docker compose.
+set -euo pipefail
+[ -n "$${APP_DEPLOY_NO_TEE:-}" ] || exec > >(tee -a /var/log/app-bootstrap.log) 2>&1
+echo "[deploy] start $(date -Is)"
+export AWS_DEFAULT_REGION="${region}"
+APP=/opt/app
+WORK="$APP/${compose_workdir}"
+
+TMP="$(mktemp -d)"
+# The bundle may be uploaded right after the apply that created its bucket: wait for it (up to 30 min).
+n=0
+until aws s3api head-object --bucket "${bundle_bucket}" --key "${bundle_key}" >/dev/null 2>&1; do
+  n=$((n + 1))
+  [ "$n" -ge ${bundle_wait_attempts} ] && { echo "[deploy] bundle s3://${bundle_bucket}/${bundle_key} not found"; exit 1; }
+  echo "[deploy] waiting for the source bundle ($n)"
+  sleep 20
+done
+aws s3 cp "s3://${bundle_bucket}/${bundle_key}" "$TMP/bundle.tar.gz" --only-show-errors
+mkdir -p "$APP"
+tar -xzf "$TMP/bundle.tar.gz" -C "$APP"
+rm -rf "$TMP"
+# A bundle whose root is above the compose project names the project directory in a marker file.
+if [ "${compose_workdir}" = "." ] && [ -f "$APP/.infra-pilot-compose-dir" ]; then
+  MARK="$(head -n 1 "$APP/.infra-pilot-compose-dir")"
+  if [[ "$MARK" =~ ^[A-Za-z0-9._/-]+$ && "$MARK" != *..* && "$MARK" != /* ]]; then
+    WORK="$APP/$MARK"
+  else
+    echo "[deploy] ignoring an invalid compose directory marker"
+  fi
+fi
+
+# .env (in the compose directory): one KEY=VALUE per parameter under /${name}/ (key = last path segment), SecureStrings decrypted.
+umask 077
+aws ssm get-parameters-by-path --path "/${name}/" --recursive --with-decryption --output json \
+  | python3 -c '
+import json, re, sys
+safe = re.compile(r"^[A-Za-z0-9_./:@+-]*$")
+for p in sorted(json.load(sys.stdin).get("Parameters", []), key=lambda p: p["Name"]):
+    key = p["Name"].rsplit("/", 1)[-1]
+    val = p["Value"]
+    if not safe.match(val):
+        val = "\"" + val.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "$$").replace("\n", "\\n") + "\""
+    print(key + "=" + val)
+' > "$WORK/.env.new"
+mv "$WORK/.env.new" "$WORK/.env"
+chmod 600 "$WORK/.env"
+echo "[deploy] .env written with $(grep -c = "$WORK/.env" || true) keys"
+umask 022
+
+cd "$WORK"
+# pre_up_commands
+%{ for c in pre_up_commands ~}
+${c}
+%{ endfor ~}
+docker compose ${compose_args} --env-file "$WORK/.env" up -d --build --remove-orphans
+# post_up_commands
+%{ for c in post_up_commands ~}
+${c}
+%{ endfor ~}
+docker compose ${compose_args} --env-file "$WORK/.env" ps
+echo "[deploy] done $(date -Is)"
+DEPLOY
+chmod 0700 /usr/local/sbin/app-deploy
+
+APP_DEPLOY_NO_TEE=1 /usr/local/sbin/app-deploy
+echo "[bootstrap] done $(date -Is)"

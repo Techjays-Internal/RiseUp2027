@@ -1,0 +1,64 @@
+{
+  "params": "service=model count=1",
+  "policy": "executable",
+  "proposal": {
+    "root_cause": "The ECS service `model` was set to desired count 0 by an UpdateService call at 2026-12-14T05:09:12Z that kept task definition :8. The scheduler then stopped the only task cleanly (exit 0), so the model has no running tasks. It did not crash, run out of memory or fail to load.",
+    "evidence": [
+      "Service state: \"desired 0 \u00b7 running 0 \u00b7 pending 0 \u00b7 task definition llm-gateway-demo-model:8\"",
+      "CloudTrail 2026-12-14T05:09:12Z: \"ecs UpdateService ... task-definition/llm-gateway-demo-model:8, llm-gateway-demo, model\" (9m before the alarm)",
+      "Service event 10:39:16+05:30: \"has stopped 1 running tasks: (task d4aadf6d6b7f4387852ef73028722486)\", then \"has reached a steady state\" with no new task started",
+      "Stopped task: \"ServiceSchedulerInitiated: Scaling activity initiated by (deployment ecs-svc/7033936941596150105)\", container model exit 0",
+      "Model logs: \"server_run_i: model loaded\", \"listening on http://0.0.0.0:8080\", last line \"05:09:40 ... cleaning up before exit...\"",
+      "MemoryUtilization max about 27.49%, CPU max 0.336\u20137.05%"
+    ],
+    "runbook_id": "ecs-scale-service",
+    "params": [
+      {
+        "name": "service",
+        "value": "model"
+      },
+      {
+        "name": "count",
+        "value": "1"
+      }
+    ],
+    "expected_effect": "The model service's desired count goes from 0 to 1 and ECS starts one task from llm-gateway-demo-model:8. The model should log \"model loaded\" and \"listening on http://0.0.0.0:8080\". The model check should show 1/1 and the RunningTaskCount alarm should return to OK.",
+    "confidence": "high",
+    "reasoning": "The model has desired 0 with a clean scheduler stop (exit 0, normal memory, model loaded fine), so the fix is to scale it, not restart, roll back or raise memory. A restart would not help at desired 0, and llm-restart-model explicitly defers to ecs-scale-service for that case. Revision :8 ran healthily for about 20 minutes, so there is nothing to roll back. Switching to the hosted model is not warranted because the local model can simply be scaled back. Count 1 matches the replicas value in deploy.yaml. The approver should first confirm with whoever made the 05:09:12Z UpdateService call (actor redacted) that the scale-down was not an intentional dev cost-saving action. If it was, decline this and leave the model at 0.",
+    "known_facts": [
+      "deploy.yaml asks for 1 replica of model; the check shows model FAIL 0/0",
+      "Alarm: RunningTaskCount 0.0 at 05:10, threshold < 1",
+      "Last infra-pilot deploy 20261214T043856Z was deployed and healthy at 04:44:55Z",
+      "The UpdateService at 05:09:12Z kept task definition :8 (same revision as the deploy)",
+      "Gateway check OK 1/1 at /health/liveliness",
+      "No suspicious instruction text in the alarm text or logs"
+    ],
+    "hypotheses": [
+      "The 05:09:12Z UpdateService set desiredCount to 0; request parameters are not shown (would be confirmed by the CloudTrail request parameters)",
+      "The scale-down may have been a deliberate dev cost-saving action by a team member (confirm with the actor before or while approving)",
+      "Gateway requests to the model are likely failing with connection errors since 05:09 (gateway logs not collected)"
+    ],
+    "evidence_refs": [
+      "Alarm that started this triage",
+      "Changes in the window before the alarm",
+      "model / Service state and deployments",
+      "model / Service events",
+      "model / Recently stopped tasks",
+      "model / Container logs",
+      "model / Metrics",
+      "Investigation"
+    ]
+  },
+  "runbook": "ecs-scale-service",
+  "steps": [
+    {
+      "action": "ecs.set_desired_count",
+      "description": "set desired count of ECS service model from 0 to 1 (running now: 0)"
+    },
+    {
+      "action": "ecs.wait_stable",
+      "description": "wait up to 300s until ECS service model is stable",
+      "wait": true
+    }
+  ]
+}

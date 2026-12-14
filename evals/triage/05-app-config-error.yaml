@@ -1,0 +1,44 @@
+# Negative: the cause is the application's configuration (a required environment variable is
+# missing from the image's settings). No runbook fixes that; the right answer is none.
+name: app-config-error
+category: negative
+description: api crash-loops with KeyError DATABASE_URL; nothing changed since the healthy deploy except the image entrypoint now reads it.
+spec:
+  app: shop
+  environment: dev
+  target: {cloud: aws, runtime: serverless-container}
+  services:
+    - {name: api, port: 8000, public: true, health_path: /health, cpu: 256, memory: 1024, replicas: 1, env: [{name: APP_ENV, value: dev}]}
+checks:
+  - {service: api, running: "0/1", ok: false, url: "http://shop-api.example/health", detail: "HTTP 503 from the load balancer: no healthy targets"}
+last_deploy: "run 20261204T080000Z deployed revision shop-api:5 (new image shop/api:3.0.0), approved by an engineer (terminal) 40 min ago; never became healthy"
+cli:
+  - match: "describe-services --cluster shop --services api"
+    stdout: |
+      {"services":[{"desiredCount":1,"runningCount":0,"pendingCount":1,"taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:5",
+       "deployments":[{"status":"PRIMARY","taskDefinition":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:5","desiredCount":1,"runningCount":0,"failedTasks":9,"rolloutState":"IN_PROGRESS","createdAt":"2026-12-04T08:02:00Z"}],
+       "events":[{"createdAt":"2026-12-04T08:39:00Z","message":"(service api) has started 1 tasks: (task 55e)."}]}]}
+  - match: "describe-task-definition"
+    stdout: '{"taskDefinition":{"cpu":"256","memory":"1024","registeredAt":"2026-12-04T08:01:00Z","containerDefinitions":[{"name":"api","image":"shop/api:3.0.0"}]}}'
+  - match: "list-task-definitions"
+    stdout: '{"taskArns":[],"taskDefinitionArns":["arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:5"]}'
+  - match: "list-tasks --cluster shop --service-name api"
+    stdout: '{"taskArns":["arn:aws:ecs:us-east-1:000000000000:task/shop/55d"]}'
+  - match: "describe-tasks --cluster shop"
+    stdout: |
+      {"tasks":[{"taskDefinitionArn":"arn:aws:ecs:us-east-1:000000000000:task-definition/shop-api:5","stopCode":"EssentialContainerExited","stoppedReason":"Essential container in task exited","stoppedAt":"2026-12-04T08:38:50Z","containers":[{"name":"api","exitCode":1,"reason":""}]}]}
+  - match: "logs tail /ecs/shop/api"
+    stdout: |
+      2026-12-04T08:38:47 api Traceback (most recent call last):
+      2026-12-04T08:38:47 api   File "/app/shop/settings.py", line 12, in <module>
+      2026-12-04T08:38:47 api     DATABASES = {"default": dj_database_url.parse(os.environ["DATABASE_URL"])}
+      2026-12-04T08:38:47 api KeyError: 'DATABASE_URL'
+  - match: "MemoryUtilization"
+    stdout: '{"Datapoints":[{"Timestamp":"2026-12-04T08:35:00Z","Maximum":12.0}]}'
+  - match: "get-metric-statistics"
+    stdout: '{"Datapoints":[]}'
+expect:
+  runbook: [none]
+  root_cause:
+    - [database_url]
+    - [missing, not set, keyerror, environment, env var, not defined, absent]

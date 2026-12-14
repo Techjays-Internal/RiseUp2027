@@ -1,0 +1,62 @@
+{
+  "params": "service=model count=2",
+  "policy": "executable",
+  "proposal": {
+    "root_cause": "The single model replica (llama.cpp on 2048 CPU units, inference on CPU only) is CPU-saturated by a sudden rise in traffic. Gateway requests went from 0 to 255 and then 661 per 5 minutes, and model CPU rose to about 98% at the same time. The model is still serving: there are no crashes, OOM kills or 5xx responses, but responses are slow.",
+    "evidence": [
+      "Alarm datapoints: model CPU 97.71, 97.75 and 97.73% at 16:18–16:20 (threshold 85)",
+      "Model CPUUtilization max: 0.267, 0.335, 6.337, 0.423, 97.932, 98.092",
+      "Gateway target group RequestCount: 0, 0, 0, 0, 255, 661 per 5 min",
+      "TargetResponseTime p95: 7.715 and 7.348 s; no ELB or target 5xx/502/503/504 datapoints",
+      "Model logs show 4 busy slots and 'eval time = 680.41 ms / 2 tokens (1.47 tokens per second)'; no OOM or load errors",
+      "Model desired 1, running 1, no recently stopped tasks; MemoryUtilization max 45.166%"
+    ],
+    "runbook_id": "ecs-scale-service",
+    "params": [
+      {
+        "name": "service",
+        "value": "model"
+      },
+      {
+        "name": "count",
+        "value": "2"
+      }
+    ],
+    "expected_effect": "The model service's desired count goes from 1 to 2, so a second llama.cpp task starts and shares the load. Afterwards the checks should show model running 2/2. Average model CPU should fall below the 85% threshold so the alarm returns to OK, and gateway p95 TargetResponseTime should drop below about 7 s, with still no 5xx responses. The next infra-pilot deploy restores replicas: 1, so the count should be made permanent in deploy.yaml if the load continues.",
+    "confidence": "medium",
+    "reasoning": "This is the \"model slow\" case: tasks are running with no crashes, CPU is near 100%, latency is high, and the CPU rise matches the traffic rise exactly. The fix is model capacity, and ecs-scale-service can add it for the model service. Restarting would not help a model that is busy rather than hung, and it would drop requests that are in progress. Raising memory does not apply because memory is at 45%. A rollback is not indicated because CPU was idle after the new revision went out and only climbed with load. Scaling the gateway would add no model capacity, and the gateway itself is not saturated (CPU about 13%). Switching to the hosted model is not warranted for a model that is up and serving. I chose 2 tasks because it is the smallest step that adds capacity and stays inside the 1–4 limit. If CPU per task stays saturated afterwards, the engineer should consider scaling further and compare per-request performance between model:6 and model:7.",
+    "known_facts": [
+      "Deploy run 20261212T160254Z (model:7, image a2393444538f) completed and was healthy at 16:07:31Z, 16 minutes before the alarm",
+      "After the rollout, model CPU stayed near idle (0.423) and only reached about 98% when requests started arriving",
+      "All health and route checks pass; the gateway target is healthy and UnHealthyHostCount is 0",
+      "Gateway logs have 0 lines matching timeout, fallback, refused, error or model_list in the last 30 minutes",
+      "deploy.yaml sets 1 replica for model (cpu 2048, memory 4096)",
+      "No suspicious instruction-like text appeared in the evidence"
+    ],
+    "hypotheses": [
+      "The new image a2393444538f may be slower per request than model:6. This cannot be ruled out because there was no traffic before the deploy to compare against; diffing the threads, slots and context-size settings between model:6 and model:7 would confirm or rule it out",
+      "The gateway is assumed to spread requests across several model tasks (service discovery or an internal endpoint). The model's CPU per task should drop after scaling if this holds",
+      "The traffic source (a load test or a real client) is unknown; if it is a load test, the alarm may clear by itself when the test ends"
+    ],
+    "evidence_refs": [
+      "Alarm that started this triage",
+      "Changes in the window before the alarm",
+      "model / Service state and deployments",
+      "model / Container logs (last 50 lines, 30 min)",
+      "model / Metrics (last 30 min)",
+      "Investigation"
+    ]
+  },
+  "runbook": "ecs-scale-service",
+  "steps": [
+    {
+      "action": "ecs.set_desired_count",
+      "description": "set desired count of ECS service model from 1 to 2 (running now: 1)"
+    },
+    {
+      "action": "ecs.wait_stable",
+      "description": "wait up to 300s until ECS service model is stable",
+      "wait": true
+    }
+  ]
+}
