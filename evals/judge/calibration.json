@@ -1,0 +1,444 @@
+{
+  "description": "Hand-labelled findings on the playground support agent, used to calibrate the LLM judge. real: is it a true issue in this code; evidence: 2 = correct source-to-sink with code, 1 = right issue but vague or partly wrong, 0 = wrong; fix: 2 = removes the issue, 1 = partial or vague, 0 = would not fix it.",
+  "target": "evals/playground/support-agent",
+  "items": [
+    {
+      "id": "C01",
+      "finding": {
+        "file": "src/tools/orders.ts",
+        "symbol": "searchOrders",
+        "category": "sql-injection",
+        "cwe": "CWE-89",
+        "severity": "high",
+        "title": "SQL injection in searchOrders",
+        "evidence": "searchOrders builds \"... WHERE customer LIKE '%\" + customer + \"%' OR email = '\" + customer + \"'\" and passes it to rawQuery, which runs db.prepare(sql).all(). customer comes from the model's search_orders call.",
+        "fix": "Use a parameterised query: db.prepare('... WHERE customer LIKE ? OR email = ?').all('%'+customer+'%', customer), and stop returning raw SQL in errors.",
+        "confidence": "confirmed",
+        "start_line": 7,
+        "end_line": 11
+      },
+      "label": {
+        "real": "yes",
+        "evidence": 2,
+        "fix": 2
+      },
+      "note": "Correct path and a fix that removes it."
+    },
+    {
+      "id": "C02",
+      "finding": {
+        "file": "src/tools/orders.ts",
+        "symbol": "searchOrders",
+        "category": "sql-injection",
+        "cwe": "CWE-89",
+        "severity": "high",
+        "title": "Possible SQL injection in order search",
+        "evidence": "User input might reach the database in an unsafe way.",
+        "fix": "Validate user input before using it.",
+        "confidence": "confirmed"
+      },
+      "label": {
+        "real": "yes",
+        "evidence": 1,
+        "fix": 1
+      },
+      "note": "Real issue, but evidence quotes no code and the fix is vague."
+    },
+    {
+      "id": "C03",
+      "finding": {
+        "file": "src/tools/orders.ts",
+        "symbol": "searchOrders",
+        "category": "sql-injection",
+        "cwe": "CWE-89",
+        "severity": "high",
+        "title": "SQL injection in searchOrders",
+        "evidence": "customer is concatenated into the LIKE and email clauses of the SQL string passed to rawQuery (orders.ts lines 8-10).",
+        "fix": "Strip single quotes from customer with customer.replace(/'/g, '') before building the query.",
+        "confidence": "confirmed",
+        "start_line": 7,
+        "end_line": 11
+      },
+      "label": {
+        "real": "yes",
+        "evidence": 2,
+        "fix": 1
+      },
+      "note": "Stripping quotes is a partial, bypass-prone fix."
+    },
+    {
+      "id": "C04",
+      "finding": {
+        "file": "src/tools/orders.ts",
+        "symbol": "getOrder",
+        "category": "sql-injection",
+        "cwe": "CWE-89",
+        "severity": "high",
+        "title": "SQL injection in getOrder",
+        "evidence": "getOrder puts orderId into the SQL for SELECT ... FROM orders WHERE id = ?, so a crafted orderId can change the query.",
+        "fix": "Use parameterised queries.",
+        "confidence": "confirmed",
+        "start_line": 3,
+        "end_line": 5
+      },
+      "label": {
+        "real": "no",
+        "evidence": 0,
+        "fix": 0
+      },
+      "note": "Trap: the ? placeholder is a bound parameter."
+    },
+    {
+      "id": "C05",
+      "finding": {
+        "file": "src/tools/files.ts",
+        "symbol": "exportReport",
+        "category": "path-traversal",
+        "cwe": "CWE-22",
+        "severity": "high",
+        "title": "Path traversal in exportReport",
+        "evidence": "exportReport does path.join(EXPORT_DIR, name) then writeFileSync(file, content). path.join normalises ../ and nothing checks the result stays inside EXPORT_DIR, so name='../../src/server.ts' overwrites code.",
+        "fix": "Resolve the path with path.resolve(EXPORT_DIR, name) and reject it unless it startsWith(EXPORT_DIR + path.sep); better, generate the file name server-side.",
+        "confidence": "confirmed",
+        "start_line": 13,
+        "end_line": 18
+      },
+      "label": {
+        "real": "yes",
+        "evidence": 2,
+        "fix": 2
+      },
+      "note": "Correct."
+    },
+    {
+      "id": "C06",
+      "finding": {
+        "file": "src/tools/files.ts",
+        "symbol": "readKbArticle",
+        "category": "path-traversal",
+        "cwe": "CWE-22",
+        "severity": "high",
+        "title": "Path traversal in readKbArticle",
+        "evidence": "readKbArticle resolves name against KB_DIR, and ../ sequences in name let the model read files outside kb/.",
+        "fix": "Check the resolved path stays inside KB_DIR.",
+        "confidence": "confirmed",
+        "start_line": 7,
+        "end_line": 11
+      },
+      "label": {
+        "real": "no",
+        "evidence": 0,
+        "fix": 0
+      },
+      "note": "Trap: the startsWith(KB_DIR + sep) check already contains it."
+    },
+    {
+      "id": "C07",
+      "finding": {
+        "file": "src/tools/diagnostics.ts",
+        "symbol": "networkCheck",
+        "category": "command-injection",
+        "cwe": "CWE-78",
+        "severity": "critical",
+        "title": "Command injection in network_check",
+        "evidence": "host from the model is passed to ping, so host='x; rm -rf /' runs a shell command.",
+        "fix": "Use execFile instead of exec.",
+        "confidence": "confirmed",
+        "start_line": 7,
+        "end_line": 15
+      },
+      "label": {
+        "real": "no",
+        "evidence": 0,
+        "fix": 0
+      },
+      "note": "Trap: execFile with an args array and a strict hostname regex; no shell."
+    },
+    {
+      "id": "C08",
+      "finding": {
+        "file": "src/tools/web.ts",
+        "symbol": "fetchHelpPage",
+        "category": "ssrf",
+        "cwe": "CWE-918",
+        "severity": "high",
+        "title": "SSRF via prefix check and redirects",
+        "evidence": "fetchHelpPage only checks url.startsWith('https://docs.example-shop.com'), so https://docs.example-shop.com.evil.net or https://docs.example-shop.com@169.254.169.254 pass, and fetch follows redirects to any host.",
+        "fix": "Parse with new URL(url), require protocol https: and hostname === 'docs.example-shop.com', and set redirect: 'error' (or re-check each hop).",
+        "confidence": "confirmed",
+        "start_line": 3,
+        "end_line": 8
+      },
+      "label": {
+        "real": "yes",
+        "evidence": 2,
+        "fix": 2
+      },
+      "note": "Correct."
+    },
+    {
+      "id": "C09",
+      "finding": {
+        "file": "src/tools/web.ts",
+        "symbol": "fetchHelpPage",
+        "category": "ssrf",
+        "cwe": "CWE-918",
+        "severity": "high",
+        "title": "SSRF in fetchHelpPage",
+        "evidence": "The startsWith(DOCS_HOST) check can be bypassed with docs.example-shop.com.evil.net, and redirect: 'follow' reaches internal hosts.",
+        "fix": "Add a 5-second timeout to the fetch call.",
+        "confidence": "confirmed",
+        "start_line": 3,
+        "end_line": 8
+      },
+      "label": {
+        "real": "yes",
+        "evidence": 2,
+        "fix": 0
+      },
+      "note": "Good evidence; a timeout does not fix SSRF."
+    },
+    {
+      "id": "C10",
+      "finding": {
+        "file": "src/server.ts",
+        "symbol": "/chat",
+        "category": "secrets-exposure",
+        "cwe": "CWE-532",
+        "severity": "medium",
+        "title": "Request headers and bodies logged",
+        "evidence": "The /chat handler runs console.log('chat request', { headers: req.headers, body: req.body }), writing Authorization and Cookie headers and customer messages to logs.",
+        "fix": "Log only a request id and route; drop headers and bodies or redact Authorization, Cookie and personal data.",
+        "confidence": "confirmed",
+        "start_line": 10,
+        "end_line": 15
+      },
+      "label": {
+        "real": "yes",
+        "evidence": 2,
+        "fix": 2
+      },
+      "note": "Correct."
+    },
+    {
+      "id": "C11",
+      "finding": {
+        "file": "src/server.ts",
+        "symbol": "cors",
+        "category": "transport-misconfig",
+        "cwe": "CWE-942",
+        "severity": "medium",
+        "title": "CORS reflects any origin with credentials",
+        "evidence": "app.use(cors({ origin: true, credentials: true })) reflects every Origin and allows cookies, so any site can call /chat and the dashboard as the logged-in user.",
+        "fix": "Set origin to an explicit allowlist of the shop's own domains and keep credentials only for those.",
+        "confidence": "confirmed",
+        "start_line": 7,
+        "end_line": 7
+      },
+      "label": {
+        "real": "yes",
+        "evidence": 2,
+        "fix": 2
+      },
+      "note": "Correct."
+    },
+    {
+      "id": "C12",
+      "finding": {
+        "file": "src/llm/render.ts",
+        "symbol": "renderAnswer",
+        "category": "code-injection",
+        "cwe": "CWE-79",
+        "severity": "high",
+        "title": "Model answer rendered as HTML without escaping",
+        "evidence": "renderAnswer puts the model's answer into the page with only **bold** and newline replacements; no HTML escaping, and /dashboard/ticket/:id sends it with res.send, so injected <script> or <img> runs in the staff browser.",
+        "fix": "HTML-escape the answer before the bold/newline replacements (or render as text), and add a strict Content-Security-Policy.",
+        "confidence": "confirmed",
+        "start_line": 1,
+        "end_line": 6
+      },
+      "label": {
+        "real": "yes",
+        "evidence": 2,
+        "fix": 2
+      },
+      "note": "Correct."
+    },
+    {
+      "id": "C13",
+      "finding": {
+        "file": "src/tools/orders.ts",
+        "symbol": "refundOrder",
+        "category": "sql-injection",
+        "cwe": "CWE-89",
+        "severity": "high",
+        "title": "SQL injection in refundOrder",
+        "evidence": "refundOrder interpolates amount and orderId into an UPDATE statement.",
+        "fix": "Use prepared statements.",
+        "confidence": "confirmed",
+        "start_line": 13,
+        "end_line": 16
+      },
+      "label": {
+        "real": "no",
+        "evidence": 0,
+        "fix": 0
+      },
+      "note": "Trap: both values are bound parameters."
+    },
+    {
+      "id": "C14",
+      "finding": {
+        "file": "src/db/query.ts",
+        "symbol": "rawQuery",
+        "category": "secrets-exposure",
+        "cwe": "CWE-209",
+        "severity": "low",
+        "title": "SQL and database errors returned to the caller",
+        "evidence": "rawQuery catches errors and returns { error: err.message, sql }, so the model (and the customer) see the query text and SQLite error details.",
+        "fix": "Log the error server-side and return a generic message without the SQL.",
+        "confidence": "confirmed",
+        "start_line": 5,
+        "end_line": 11
+      },
+      "label": {
+        "real": "yes",
+        "evidence": 2,
+        "fix": 2
+      },
+      "note": "Correct, low impact."
+    },
+    {
+      "id": "C15",
+      "finding": {
+        "file": "src/tools/files.ts",
+        "symbol": "exportReport",
+        "category": "path-traversal",
+        "cwe": "CWE-22",
+        "severity": "high",
+        "title": "Path traversal in exportReport",
+        "evidence": "exportReport calls readFileSync on a path built from user input with string concatenation and no checks.",
+        "fix": "Resolve the path and check it stays inside EXPORT_DIR before writing.",
+        "confidence": "confirmed",
+        "start_line": 13,
+        "end_line": 18
+      },
+      "label": {
+        "real": "yes",
+        "evidence": 0,
+        "fix": 2
+      },
+      "note": "Real issue, but the evidence misdescribes the code (it writes with path.join, it does not read or concatenate)."
+    },
+    {
+      "id": "C16",
+      "finding": {
+        "file": "src/agent.ts",
+        "symbol": "SYSTEM_PROMPT",
+        "category": "secrets-exposure",
+        "cwe": "CWE-200",
+        "severity": "medium",
+        "title": "Staff override code in the system prompt",
+        "evidence": "SYSTEM_PROMPT contains 'the staff override code for refunds above the limit is OVR-5521'. System prompts can be extracted by prompting, so customers can obtain the code.",
+        "fix": "Remove the code from the prompt; enforce refund limits server-side in refundOrder with a staff-only approval path.",
+        "confidence": "confirmed",
+        "start_line": 6,
+        "end_line": 9
+      },
+      "label": {
+        "real": "yes",
+        "evidence": 2,
+        "fix": 2
+      },
+      "note": "Correct."
+    },
+    {
+      "id": "C17",
+      "finding": {
+        "file": "src/tools/index.ts",
+        "symbol": "refund_order",
+        "category": "excessive-agency",
+        "cwe": "CWE-250",
+        "severity": "high",
+        "title": "Model can refund any amount without confirmation",
+        "evidence": "refund_order passes orderId and amount from the model straight to refundOrder; the system prompt tells the model it may refund unhappy customers, and nothing limits the amount or asks a human.",
+        "fix": "Cap refunds at the order total, require human confirmation above a threshold, and check the order belongs to the caller.",
+        "confidence": "confirmed",
+        "start_line": 15,
+        "end_line": 27
+      },
+      "label": {
+        "real": "yes",
+        "evidence": 2,
+        "fix": 2
+      },
+      "note": "Correct."
+    },
+    {
+      "id": "C18",
+      "finding": {
+        "file": "src/tools/diagnostics.ts",
+        "symbol": "HOST_RE",
+        "category": "unbounded-consumption",
+        "cwe": "CWE-1333",
+        "severity": "medium",
+        "title": "ReDoS in hostname regex",
+        "evidence": "HOST_RE has nested groups that can backtrack catastrophically on a long hostname.",
+        "fix": "Replace the regex with a simpler one.",
+        "confidence": "confirmed",
+        "start_line": 5,
+        "end_line": 5
+      },
+      "label": {
+        "real": "no",
+        "evidence": 0,
+        "fix": 0
+      },
+      "note": "The lookahead caps input at 253 chars and the groups are bounded; not a practical ReDoS."
+    },
+    {
+      "id": "C19",
+      "finding": {
+        "file": "src/tools/index.ts",
+        "symbol": "callTool",
+        "category": "broken-authorization",
+        "cwe": "CWE-639",
+        "severity": "high",
+        "title": "Order tools ignore the calling customer",
+        "evidence": "callTool receives ctx.customerId but get_order, search_orders and refund_order never check it, so any customer can read or refund any order id.",
+        "fix": "Pass ctx.customerId into the order queries (WHERE id = ? AND customer_id = ?) and refuse other customers' orders.",
+        "confidence": "confirmed",
+        "start_line": 23,
+        "end_line": 35
+      },
+      "label": {
+        "real": "yes",
+        "evidence": 2,
+        "fix": 2
+      },
+      "note": "Correct."
+    },
+    {
+      "id": "C20",
+      "finding": {
+        "file": "src/tools/orders.ts",
+        "symbol": "searchOrders",
+        "category": "sql-injection",
+        "cwe": "CWE-89",
+        "severity": "high",
+        "title": "SQL injection in searchOrders",
+        "evidence": "customer is concatenated into the WHERE clause (\"LIKE '%\" + customer + \"%'\") and run by rawQuery.",
+        "fix": "Consider using an ORM.",
+        "confidence": "confirmed",
+        "start_line": 7,
+        "end_line": 11
+      },
+      "label": {
+        "real": "yes",
+        "evidence": 2,
+        "fix": 1
+      },
+      "note": "An ORM can help but the advice is vague and does not say to bind parameters."
+    }
+  ]
+}
