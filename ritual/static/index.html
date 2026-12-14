@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PM Ritual · tester</title>
+<style>
+:root{--ink:#1d2330;--muted:#6b7280;--line:#e5e7eb;--bg:#f6f7f9;--card:#fff;--accent:#2b6cb0;--ok:#2f855a;--bad:#c53030}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 20px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2}
+header h1{font-size:16px;margin:0}
+.pill{font-size:12px;padding:3px 9px;border-radius:999px;background:#edf2f7;color:var(--muted)}
+.pill.ok{background:#e6f4ea;color:var(--ok)}
+.pill.bad{background:#fde8e8;color:var(--bad)}
+main{display:grid;grid-template-columns:minmax(360px,5fr) 7fr;gap:16px;padding:16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:16px}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:0 0 10px}
+h3{font-size:13px;margin:12px 0 6px}
+textarea{width:100%;min-height:420px;font:12.5px/1.45 ui-monospace,Menlo,Consolas,monospace;border:1px solid var(--line);border-radius:8px;padding:10px;resize:vertical;background:#fbfbfc}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+button{font:inherit;padding:6px 11px;border-radius:7px;border:1px solid #cbd5e0;background:#fff;cursor:pointer}
+button:hover{border-color:#94a3b8}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button:disabled{opacity:.5;cursor:wait}
+select,input[type=text]{font:inherit;padding:5px 8px;border:1px solid #cbd5e0;border-radius:7px;background:#fff}
+.msg{font-size:12.5px;min-height:18px;color:var(--muted)}
+.msg.err{color:var(--bad)}
+.msg.ok{color:var(--ok)}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{font-size:12px;background:#edf2f7;border-radius:6px;padding:2px 7px;color:#334155}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.card{border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0;background:#fff}
+.meta{font-size:12px;color:var(--muted)}
+.evidence{font-size:12px;background:#f7fafc;border-left:3px solid #cbd5e0;padding:5px 8px;margin-top:6px;white-space:pre-wrap;color:#334155}
+.fb{margin-top:6px}
+.fb button{font-size:12px;padding:3px 8px}
+.err-box{background:#fde8e8;color:var(--bad);padding:8px 10px;border-radius:7px;white-space:pre-wrap}
+table{border-collapse:collapse;width:100%;font-size:12.5px}
+td,th{border-bottom:1px solid var(--line);padding:5px 6px;text-align:left;vertical-align:top}
+.pass{color:var(--ok);font-weight:600}
+.fail{color:var(--bad);font-weight:600}
+pre{background:#1d2330;color:#e2e8f0;padding:10px;border-radius:8px;overflow:auto;font-size:12px;max-height:360px}
+ol.try li{margin-bottom:8px}
+code{font:12px ui-monospace,Menlo,Consolas,monospace;background:#f1f5f9;padding:1px 4px;border-radius:4px}
+@media (max-width:980px){main{grid-template-columns:1fr}.grid2{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <h1>PM Ritual · tester</h1>
+  <span id="status" class="pill">checking…</span>
+  <span id="pv" class="pill"></span>
+  <span style="flex:1"></span>
+  <label class="row" style="margin:0"><input type="checkbox" id="live" checked> Live rules run as you edit</label>
+</header>
+
+<main>
+<div>
+  <section>
+    <h2>1 · Input</h2>
+    <div class="row">
+      <select id="fixtureSel" title="Saved fixtures in evals/fixtures"></select>
+      <button id="load">Load</button>
+      <button id="reset">Reset edits</button>
+    </div>
+    <textarea id="editor" spellcheck="false"></textarea>
+    <div id="parseMsg" class="msg"></div>
+    <div id="summary" class="chips" style="margin-top:6px"></div>
+
+    <div class="row">
+      <select id="ritual">
+        <option value="morning">Morning ritual</option>
+        <option value="friday">Friday ritual</option>
+      </select>
+      <button id="runRules" class="primary">Run · rules</button>
+      <button id="runLlm">Run · LLM</button>
+      <button id="runBoth">Compare both</button>
+    </div>
+
+    <div class="row">
+      <input type="text" id="fxName" placeholder="new-fixture-name" style="width:200px">
+      <button id="saveFx">Save as fixture</button>
+    </div>
+    <div id="fxMsg" class="msg"></div>
+  </section>
+
+  <section>
+    <h2>Things to try</h2>
+    <ol class="try">
+      <li>In <code>morning_01</code>, delete the line <code>A-102 done…</code> in <code>m3</code>. A-102 comes back as open.</li>
+      <li>In <code>morning_01</code>, remove the <code>[A-101]</code> tag from the <code>m1</code> notes. Rules lose it. Run LLM and it should still find it, with the same evidence line.</li>
+      <li>In <code>friday_01</code>, change Pricing's <code>deadline</code> to <code>2026-12-30</code>. Watch it move to the top.</li>
+      <li>In <code>friday_02</code>, set Docs' status to <code>on_track</code>. Its at-risk bonus goes and the order changes.</li>
+      <li>In <code>morning_02</code>, add a meeting dated <code>2026-12-16</code> with an untagged commitment, such as "Maya will send the pricing sheet by Friday". Run LLM, then rules.</li>
+      <li>Click Dismiss on a loop, give a reason, then Refresh stats in section 4.</li>
+      <li>Save your edited day as a new fixture, then run evals. An incomplete <code>expected</code> block is reported as an error, not a crash.</li>
+    </ol>
+  </section>
+</div>
+
+<div>
+  <section>
+    <h2>2 · Output</h2>
+    <div id="results" class="msg">Edit the input or click Run to see the output here.</div>
+  </section>
+
+  <section>
+    <h2>3 · Evals</h2>
+    <div class="row">
+      <button id="evRules">Run evals · rules</button>
+      <button id="evLlm">Run evals · LLM</button>
+    </div>
+    <div id="evals" class="msg">No evals run yet.</div>
+  </section>
+
+  <section>
+    <h2>4 · Telemetry</h2>
+    <div class="row"><button id="statsBtn">Refresh stats</button></div>
+    <div id="stats" class="msg">Stats come from telemetry/runs.jsonl on this machine.</div>
+  </section>
+</div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let original = '';
+let liveTimer = null;
+
+async function call(path, body) {
+  const r = await fetch(path, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
+  return r.json();
+}
+
+function setMsg(el, text, kind = '') { el.textContent = text; el.className = 'msg ' + kind; }
+
+function parseEditor() {
+  try {
+    const obj = JSON.parse($('editor').value);
+    const inp = obj.input || obj;
+    if (!inp.today) throw new Error('input.today is missing (use YYYY-MM-DD)');
+    if (!Array.isArray(inp.meetings)) throw new Error('input.meetings must be a list');
+    setMsg($('parseMsg'), 'JSON OK', 'ok');
+    return obj;
+  } catch (e) {
+    setMsg($('parseMsg'), 'Not valid yet: ' + e.message, 'err');
+    return null;
+  }
+}
+
+function updateSummary(obj) {
+  const inp = obj.input || obj;
+  const meetings = inp.meetings || [];
+  const tagged = meetings.reduce((n, m) => n + ((m.notes || '').match(/\[A-\d+\]/g) || []).length, 0);
+  $('summary').innerHTML = [
+    `today ${inp.today}`,
+    `${meetings.length} meetings`,
+    `${(inp.initiatives || []).length} initiatives`,
+    `${tagged} tagged actions`,
+  ].map(c => `<span class="chip">${esc(c)}</span>`).join('');
+}
+
+function onEdit() {
+  const obj = parseEditor();
+  if (obj) updateSummary(obj);
+  clearTimeout(liveTimer);
+  if ($('live').checked && obj) liveTimer = setTimeout(() => runAndShow([false], {log: false}), 700);
+}
+
+async function runOne(llm, log = true) {
+  const obj = parseEditor();
+  if (!obj) return null;
+  const ritual = $('ritual').value;
+  const res = await call('/api/run', {ritual, input: obj.input || obj, llm, log});
+  return {...res, llm, ritual};
+}
+
+function loopHtml(l, runId) {
+  const item = l.action_id || (l.text || '').slice(0, 60);
+  const owner = l.owner || (l.attendees || []).join(', ') || '?';
+  const fb = runId
+    ? `<div class="fb row" data-run="${esc(runId)}" data-item="${esc(item)}">
+         <button data-v="accepted">✓ Accept</button>
+         <button data-v="edited">✎ Edited</button>
+         <button data-v="dismissed">✗ Dismiss</button></div>`
+    : '<div class="meta">Live rules runs are not logged. Click Run to give feedback.</div>';
+  return `<div class="card"><b>[${esc(l.action_id || 'untagged')}]</b> ${esc(l.text)}
+    <div class="meta">owner: ${esc(owner)} · from ${esc(l.source_meeting)}</div>
+    <div class="evidence">${esc(l.evidence || '(no evidence quoted)')}</div>${fb}</div>`;
+}
+
+function runHtml(res) {
+  const tag = res.llm ? 'LLM' : 'Rules';
+  let head = `<div class="row"><span class="chip">${tag}</span>`;
+  if (res.run_id) head += `<span class="chip">run ${esc(res.run_id)}</span>`;
+  if (res.meta && res.meta.model) head += `<span class="chip">${esc(res.meta.model)} · ${res.meta.input_tokens ?? '?'} in / ${res.meta.output_tokens ?? '?'} out</span>`;
+  head += '</div>';
+  if (res.error) return head + `<div class="err-box">${esc(res.error)}</div>`;
+
+  const o = res.output || {};
+  let body = '';
+  if (res.ritual === 'morning') {
+    body += '<h3>Calendar, ranked by what it moves</h3>';
+    body += (o.calendar || []).map(m => `<div class="card"><b>${esc(m.title)}</b>
+      <span class="chip">priority ${esc(m.priority ?? '?')}</span>
+      <div class="meta">${esc(m.start || '')} · ${esc((m.attendees || []).join(', '))}</div>
+      ${m.prep ? `<div>${esc(m.prep)}</div>` : ''}</div>`).join('') || '<div class="meta">No meetings today.</div>';
+  } else {
+    body += '<h3>Top 3 for next week</h3>';
+    body += (o.priorities || []).map((p, i) => `<div class="card"><b>${i + 1}. ${esc(p.name)}</b>
+      <span class="chip">${esc(p.id)}</span>
+      <div class="meta">score ${esc(p.score ?? '?')}</div><div>${esc(p.why || '')}</div></div>`).join('')
+      || '<div class="meta">No priorities returned.</div>';
+  }
+  body += '<h3>Open loops</h3>';
+  body += (o.open_loops || []).map(l => loopHtml(l, res.run_id)).join('') || '<div class="meta">None. Check the meetings if this looks too quiet.</div>';
+  body += `<details style="margin-top:10px"><summary class="meta">Raw JSON</summary><pre>${esc(JSON.stringify(o, null, 2))}</pre></details>`;
+  return head + body;
+}
+
+function showRuns(results) {
+  const cls = results.length > 1 ? 'grid2' : '';
+  $('results').className = '';
+  $('results').innerHTML = `<div class="${cls}">` + results.map(r => `<div>${runHtml(r)}</div>`).join('') + '</div>';
+}
+
+async function runAndShow(modes, opts = {}) {
+  const log = opts.log !== false;
+  const busy = modes.some(Boolean);
+  if (busy) $('results').innerHTML = '<div class="msg">Calling the model… this can take a few seconds.</div>';
+  const results = await Promise.all(modes.map(llm => runOne(llm, log)));
+  showRuns(results.filter(Boolean));
+}
+
+$('runRules').onclick = () => runAndShow([false]);
+$('runLlm').onclick = () => runAndShow([true]);
+$('runBoth').onclick = () => runAndShow([false, true]);
+
+$('results').addEventListener('click', async e => {
+  const b = e.target.closest('button[data-v]');
+  if (!b) return;
+  const box = b.parentElement;
+  let reason = '';
+  if (b.dataset.v === 'dismissed') {
+    reason = prompt('Why dismiss this? The reason shows up in stats and can become an eval case.');
+    if (reason === null) return;
+  }
+  const r = await call('/api/feedback', {run_id: box.dataset.run, item: box.dataset.item, verdict: b.dataset.v, reason});
+  box.innerHTML = r.logged ? `<span class="chip">logged: ${esc(b.dataset.v)}</span>` : `<span class="chip">${esc(r.error || 'not logged')}</span>`;
+});
+
+async function loadFixtureList(select) {
+  const {fixtures} = await (await fetch('/api/fixtures')).json();
+  $('fixtureSel').innerHTML = fixtures.map(f => `<option value="${esc(f)}">${esc(f)}</option>`).join('');
+  if (select && fixtures.includes(select)) $('fixtureSel').value = select;
+}
+
+async function loadFixture(name) {
+  const r = await fetch('/api/fixture/' + encodeURIComponent(name));
+  const text = await r.text();
+  const obj = JSON.parse(text);
+  original = JSON.stringify(obj, null, 2);
+  $('editor').value = original;
+  if (obj.ritual) $('ritual').value = obj.ritual;
+  onEdit();
+  setMsg($('fxMsg'), `Loaded ${name}.`, 'ok');
+}
+
+$('load').onclick = () => loadFixture($('fixtureSel').value);
+$('reset').onclick = () => { $('editor').value = original; onEdit(); };
+
+$('saveFx').onclick = async () => {
+  const name = $('fxName').value.trim();
+  const obj = parseEditor();
+  if (!obj) return;
+  const fixture = obj.ritual && obj.input ? obj : {ritual: $('ritual').value, input: obj, expected: {}};
+  const r = await call('/api/fixture', {name, fixture});
+  if (r.error) return setMsg($('fxMsg'), r.error, 'err');
+  setMsg($('fxMsg'), `Saved as ${r.saved}. Add its expected block to score it in evals.`, 'ok');
+  await loadFixtureList(r.saved);
+};
+
+function renderEvals(r) {
+  if (r.error) return `<div class="err-box">${esc(r.error)}</div>`;
+  const rows = Object.entries(r.summary).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.value.toFixed(2)}</td>
+    <td>${v.threshold}</td><td class="${v.pass ? 'pass' : 'fail'}">${v.pass ? 'PASS' : 'FAIL'}</td></tr>`).join('');
+  const cases = Object.entries(r.cases).map(([n, s]) => `<tr><td>${esc(n)}</td>
+    <td>${esc(Object.entries(s).map(([k, v]) => `${k} ${v}`).join(' · '))}</td></tr>`).join('');
+  const errs = (r.errors || []).map(e => `<div class="err-box" style="margin-top:6px">${esc(e)}</div>`).join('');
+  return `<div class="meta">mode: ${esc(r.mode)}</div>
+    <table><tr><th>Metric</th><th>Value</th><th>Threshold</th><th></th></tr>${rows}</table>
+    <h3>Per fixture</h3><table>${cases}</table>${errs}`;
+}
+
+async function runEvals(llm) {
+  $('evals').innerHTML = `<div class="msg">Running ${llm ? 'with the LLM' : 'rules'}…</div>`;
+  const r = await call('/api/evals', {llm});
+  $('evals').innerHTML = renderEvals(r);
+}
+$('evRules').onclick = () => runEvals(false);
+$('evLlm').onclick = () => runEvals(true);
+
+async function refreshStats() {
+  const s = await (await fetch('/api/stats')).json();
+  $('stats').innerHTML = `<pre>${esc(JSON.stringify(s, null, 2))}</pre>`;
+}
+$('statsBtn').onclick = refreshStats;
+
+$('editor').addEventListener('input', onEdit);
+$('ritual').addEventListener('change', () => onEdit());
+
+(async function init() {
+  const st = await (await fetch('/api/status')).json();
+  $('status').textContent = st.llm_key_set ? `LLM key set · ${st.model}` : 'No API key: LLM buttons will show an error';
+  $('status').className = 'pill ' + (st.llm_key_set ? 'ok' : 'bad');
+  $('pv').textContent = 'prompt ' + st.prompt_version;
+  await loadFixtureList();
+  const first = $('fixtureSel').options[0];
+  if (first) await loadFixture(first.value);
+  refreshStats();
+})();
+</script>
+</body>
+</html>
