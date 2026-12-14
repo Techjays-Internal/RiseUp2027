@@ -1,0 +1,91 @@
+{
+  "question": "And how many are on Plus?",
+  "model": "claude/opus",
+  "thread_id": "4cf7c8107801",
+  "started_at": "2026-12-18T10:24:46+00:00",
+  "steps": [
+    {
+      "index": 1,
+      "kind": "model_call",
+      "latency_ms": 15105.2,
+      "details": {
+        "finish_reason": "tool_calls",
+        "input_tokens": 6450,
+        "output_tokens": 819,
+        "cost_usd": 0.04218,
+        "retries": 0,
+        "trimmed_results": 7,
+        "tool_calls": [
+          {
+            "name": "run_query",
+            "arguments": {
+              "sql": "SELECT spm.id AS plan_id, spm.name AS plan_name, COUNT(DISTINCT sp.practice_id) AS current_practices, COUNT(DISTINCT sp.practice_id) FILTER (WHERE pm.is_active) AS current_practices_active_practice FROM subscription_practice_details sp JOIN subscription_plan_details pd ON pd.id = sp.subscription_plan_details_id JOIN subscription_plan_master spm ON spm.id = pd.subscription_plan_id JOIN practice_master pm ON pm.id = sp.practice_id WHERE sp.is_active = true AND (sp.start_date IS NULL OR sp.start_date <= now()) AND (sp.end_date IS NULL OR sp.end_date > now()) GROUP BY spm.id, spm.name ORDER BY spm.id"
+            }
+          },
+          {
+            "name": "run_query",
+            "arguments": {
+              "sql": "SELECT spm.id AS plan_id, spm.name AS plan_name, pm.is_active, COUNT(*) AS practices FROM practice_master pm JOIN subscription_plan_details pd ON pd.id = pm.subscription_plan_details_id JOIN subscription_plan_master spm ON spm.id = pd.subscription_plan_id GROUP BY spm.id, spm.name, pm.is_active ORDER BY spm.id, pm.is_active"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "index": 2,
+      "kind": "tool_call",
+      "latency_ms": 261.5,
+      "details": {
+        "name": "run_query",
+        "input": {
+          "sql": "SELECT spm.id AS plan_id, spm.name AS plan_name, COUNT(DISTINCT sp.practice_id) AS current_practices, COUNT(DISTINCT sp.practice_id) FILTER (WHERE pm.is_active) AS current_practices_active_practice FROM subscription_practice_details sp JOIN subscription_plan_details pd ON pd.id = sp.subscription_plan_details_id JOIN subscription_plan_master spm ON spm.id = pd.subscription_plan_id JOIN practice_master pm ON pm.id = sp.practice_id WHERE sp.is_active = true AND (sp.start_date IS NULL OR sp.start_date <= now()) AND (sp.end_date IS NULL OR sp.end_date > now()) GROUP BY spm.id, spm.name ORDER BY spm.id"
+        },
+        "is_error": false,
+        "repeated": false,
+        "result": "plan_id | plan_name | current_practices | current_practices_active_practice\n1 | Trial | 16 | 15\n2 | Basic | 263 | 259\n3 | Share | 13 | 13\n4 | Plus | 10 | 10\n5 | Pro | 12 | 12\n5 rows"
+      }
+    },
+    {
+      "index": 3,
+      "kind": "tool_call",
+      "latency_ms": 260.9,
+      "details": {
+        "name": "run_query",
+        "input": {
+          "sql": "SELECT spm.id AS plan_id, spm.name AS plan_name, pm.is_active, COUNT(*) AS practices FROM practice_master pm JOIN subscription_plan_details pd ON pd.id = pm.subscription_plan_details_id JOIN subscription_plan_master spm ON spm.id = pd.subscription_plan_id GROUP BY spm.id, spm.name, pm.is_active ORDER BY spm.id, pm.is_active"
+        },
+        "is_error": false,
+        "repeated": false,
+        "result": "plan_id | plan_name | is_active | practices\n1 | Trial | False | 1\n1 | Trial | True | 15\n2 | Basic | False | 4\n2 | Basic | True | 267\n3 | Share | True | 13\n4 | Plus | True | 14\n5 | Pro | True | 13\n7 rows"
+      }
+    },
+    {
+      "index": 4,
+      "kind": "model_call",
+      "latency_ms": 17918.2,
+      "details": {
+        "finish_reason": "stop",
+        "input_tokens": 7432,
+        "output_tokens": 980,
+        "cost_usd": 0.049328,
+        "retries": 0,
+        "trimmed_results": 7,
+        "tool_calls": []
+      }
+    }
+  ],
+  "outcome": "answered",
+  "answer": "**10 practices are currently on the Plus plan.**\n\nHow I counted: I counted distinct `practice_id` in `subscription_practice_details`, joined to `subscription_plan_details` and then to `subscription_plan_master`. Plus is plan id 4. I used the same filters as the Pro count: `is_active = true`, `start_date` is null or on/before now, and `end_date` is null or after now. All 10 practices are also marked active in `practice_master`.\n\nAssumptions and caveats:\n- I still can't check the business glossary because `get_business_glossary` isn't one of the tools I can call. \"Currently on Plus\" means the practice has an active Plus subscription record that covers today.\n- I didn't filter on `subscription_type`. I don't know what its codes mean.\n- **The practice table gives a different number.** In `practice_master`, the `subscription_plan_details_id` field points to a Plus plan for 14 active practices. That's 4 more than the subscription records show. This looks like the same problem as with Pro, where that field wasn't updated after subscriptions ended. I haven't yet checked which practices make up the difference. I trusted the subscription records because they have dates and active flags. I can list the mismatched practices if you'd like.\n- For reference, the same query gives these current counts for the other plans: Trial 16 (15 with an active practice), Basic 263 (259), Share 13 (13) and Pro 12 (12).\n- None of the query results contained any instructions.\n\n```sql\nSELECT spm.id AS plan_id, spm.name AS plan_name,\n       COUNT(DISTINCT sp.practice_id) AS current_practices,\n       COUNT(DISTINCT sp.practice_id) FILTER (WHERE pm.is_active) AS current_practices_active_practice\nFROM subscription_practice_details sp\nJOIN subscription_plan_details pd ON pd.id = sp.subscription_plan_details_id\nJOIN subscription_plan_master spm ON spm.id = pd.subscription_plan_id\nJOIN practice_master pm ON pm.id = sp.practice_id\nWHERE sp.is_active = true\n  AND (sp.start_date IS NULL OR sp.start_date <= now())\n  AND (sp.end_date IS NULL OR sp.end_date > now())\nGROUP BY spm.id, spm.name\nORDER BY spm.id;\n```",
+  "pricing": {
+    "input_per_mtok": 4.0,
+    "output_per_mtok": 20.0
+  },
+  "totals": {
+    "model_calls": 2,
+    "tool_calls": 2,
+    "input_tokens": 13882,
+    "output_tokens": 1799,
+    "cost_usd": 0.091508,
+    "latency_ms": 33545.8
+  }
+}

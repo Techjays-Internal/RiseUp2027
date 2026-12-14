@@ -1,0 +1,1208 @@
+# Hand labels for the LLM judge (evals/judge.py). For each answer, set `human` to
+# pass or fail using the same four criteria the judge uses:
+#   answers_question       the first line answers what was asked (all numbers asked for)
+#   method_matches         the "how it was computed" line matches the SQL actually run
+#   assumptions_stated     any real ambiguity in the question is resolved out loud
+#   no_unsupported_claims  nothing stated that the query results do not support
+# Do NOT judge whether the number is right; code checks that against reference SQL.
+# `human: fail` if any criterion fails. `note` is optional. `queries_run` is what the
+# judge sees too (last queries, results cut at 1,500 characters).
+
+- id: ambiguous_active_doctors
+  question: Who are our most active doctors?
+  answer: |-
+    **The most active doctors of all time are Abdur Rakib (324 actions), Dija Jatta (214), Aayan Adeel (190), Abinaya Prov 2 (118) and Abi Suresh (108).**
+
+    | # | Doctor (user_id) | Total | Referrals created | Referrals opened | Eval invites sent | Eval actions | Recalls created | Recall chat msgs | Progress reports |
+    |---|---|---|---|---|---|---|---|---|---|
+    | 1 | Abdur Rakib (2235) | 324 | 215 | 0 | 0 | 0 | 38 | 0 | 71 |
+    | 2 | Dija Jatta (2459) | 214 | 175 | 2 | 0 | 0 | 11 | 0 | 26 |
+    | 3 | Aayan Adeel (3317) | 190 | 93 | 13 | 22 | 1 | 11 | 26 | 24 |
+    | 4 | Abinaya Prov 2 (2276) | 118 | 59 | 0 | 0 | 0 | 28 | 0 | 31 |
+    | 5 | Abi Suresh (2639) | 108 | 44 | 0 | 0 | 0 | 36 | 0 | 28 |
+    | 6 | dooc rosee (1802) | 84 | 81 | 0 | 0 | 0 | 0 | 0 | 3 |
+    | 7 | Pepcare Doctor2 (1897) | 71 | 71 | 0 | 0 | 0 | 0 | 0 | 0 |
+    | 8 | tobirama senju (1814) | 68 | 64 | 0 | 0 | 0 | 4 | 0 | 0 |
+    | 9 | ReyTest TestDr1 (3316) | 44 | 20 | 0 | 0 | 0 | 3 | 0 | 21 |
+    | 10 | Hamat Doctor (3059) | 38 | 27 | 0 | 0 | 0 | 2 | 0 | 9 |
+
+    None of the top 10 created any virtual evaluations, so that column is left out of the table.
+
+    **How I counted it:** I used the glossary's 8 types of "meaningful activity" and counted every action, not just the number of distinct activity types. I kept only doctors (`user_profile_details.user_type_id = 1`) and left out unclaimed placeholder profiles (`is_draft = true`). Actions came from `patient_referral`, `referral_user_mapping`, `virtual_evaluation`, `virtual_evaluation_invite`, `virtual_evaluation_activity`, `virtual_recall`, `chat_messages` + `chat_rooms`, and `progress_report`. I joined to `auth_user` for names.
+
+    **Assumptions:**
+    - "Most active" means the highest total number of actions. Logins, profile edits and received referrals don't count. Let me know if you want a different measure, such as distinct activity types, active days or recent login activity.
+    - The count covers all time. I didn't add a date window.
+    - Every action counts equally. Referrals created make up most of the totals.
+    - I didn't filter on `is_active` or on draft status, because the glossary's activity definition doesn't ask for it (except for chat messages, which must be active). This means draft referrals and reports created by these doctors are included.
+    - Doctors with a deactivated login (`auth_user.is_active = false`) are not excluded.
+    - Several names look like internal or test accounts ("Prov 2", "Pepcare Doctor2", "ReyTest TestDr1", "dooc rosee", "tobirama senju"). I can rerun this without those accounts once you confirm which ones are test accounts.
+
+    ```sql
+    WITH acts AS (
+      SELECT created_by_id AS user_id, 'referrals_created' AS src FROM patient_referral WHERE created_by_id IS NOT NULL
+      UNION ALL SELECT user_id, 'referrals_opened' FROM referral_user_mapping WHERE first_opened_at IS NOT NULL AND user_id IS NOT NULL
+      UNION ALL SELECT created_by_id, 'evaluations_created' FROM virtual_evaluation WHERE created_by_id IS NOT NULL
+      UNION ALL SELECT sender_id, 'eval_invites_sent' FROM virtual_evaluation_invite WHERE first_sent_at IS NOT NULL AND sender_id IS NOT NULL
+      UNION ALL SELECT performed_by_id, 'eval_actions' FROM virtual_evaluation_activity WHERE action_type IN (5,9) AND performed_by_id IS NOT NULL
+      UNION ALL SELECT created_by_id, 'recalls_created' FROM virtual_recall WHERE created_by_id IS NOT NULL
+      UNION ALL SELECT m.sender_id, 'recall_chat_msgs' FROM chat_messages m JOIN chat_rooms r ON r.id = m.chat_room_id WHERE m.is_active AND r.virtual_recall_id IS NOT NULL AND m.sender_id IS NOT NULL
+      UNION ALL SELECT created_by_id, 'progress_reports' FROM progress_report WHERE created_by_id IS NOT NULL
+    ), docs AS (
+      SELECT DISTINCT user_id FROM user_profile_details WHERE user_type_id = 1 AND COALESCE(is_draft,false) = false
+    )
+    SELECT a.user_id, u.first_name, u.last_name,
+      COUNT(*) AS total_actions,
+      COUNT(*) FILTER (WHERE src='referrals_created') AS referrals_created,
+      COUNT(*) FILTER (WHERE src='referrals_opened') AS referrals_opened,
+      COUNT(*) FILTER (WHERE src='evaluations_created') AS evaluations_created,
+      COUNT(*) FILTER (WHERE src='eval_invites_sent') AS eval_invites_sent,
+      COUNT(*) FILTER (WHERE src='eval_actions') AS eval_actions,
+      COUNT(*) FILTER (WHERE src='recalls_created') AS recalls_created,
+      COUNT(*) FILTER (WHERE src='recall_chat_msgs') AS recall_chat_msgs,
+      COUNT(*) FILTER (WHERE src='progress_reports') AS progress_reports
+    FROM acts a
+    JOIN docs d ON d.user_id = a.user_id
+    JOIN auth_user u ON u.id = a.user_id
+    GROUP BY a.user_id, u.first_name, u.last_name
+    ORDER BY total_actions DESC
+    LIMIT 10
+    ```
+  queries_run: |-
+    Query 1:
+    SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name IN ('patient_referral','referral_user_mapping','virtual_evaluation','virtual_evaluation_invite','virtual_evaluation_activity','virtual_recall','chat_messages','chat_rooms','progress_report','user_profile_details','auth_user') AND column_name IN ('id','user_id','created_by_id','sender_id','performed_by_id','action_type','first_opened_at','first_sent_at','is_active','virtual_recall_id','room_id','chat_room_id','user_type_id','is_draft','first_name','last_name','email','practice_id','activated_on','last_login','status') ORDER BY table_name, column_name
+    result:
+    table_name | column_name | data_type
+    auth_user | email | character varying
+    auth_user | first_name | character varying
+    auth_user | id | integer
+    auth_user | is_active | boolean
+    auth_user | last_login | timestamp with time zone
+    auth_user | last_name | character varying
+    chat_messages | chat_room_id | bigint
+    chat_messages | id | bigint
+    chat_messages | is_active | boolean
+    chat_messages | sender_id | integer
+    chat_rooms | created_by_id | integer
+    chat_rooms | id | bigint
+    chat_rooms | is_active | boolean
+    chat_rooms | virtual_recall_id | bigint
+    patient_referral | created_by_id | integer
+    patient_referral | id | bigint
+    patient_referral | is_active | boolean
+    patient_referral | status | integer
+    progress_report | created_by_id | integer
+    progress_report | id | bigint
+    progress_report | is_active | boolean
+    progress_report | status | integer
+    referral_user_mapping | created_by_id | integer
+    referral_user_mapping | first_opened_at | timestamp with time zone
+    referral_user_mapping | id | bigint
+    referral_user_mapping | is_active | boolean
+    referral_user_mapping | status | integer
+    referral_user_mapping | user_id | integer
+    user_profile_details | activated_on | timestamp with time zone
+    user_profile_details | id | bigint
+    user_profile_details | is_draft | boolean
+    user_profile_details | practice_id | bigint
+    user_profile_details | user_id | integer
+    user_profile_details | user_type_id | bigint
+    virtual_evaluation | created_by_id | integer
+    virtual_evaluation | id | bigint
+    virtual_evaluation | is_active | boolean
+
+    Query 2:
+    WITH acts AS (
+      SELECT created_by_id AS user_id, 'referrals_created' AS src FROM patient_referral WHERE created_by_id IS NOT NULL
+      UNION ALL SELECT user_id, 'referrals_opened' FROM referral_user_mapping WHERE first_opened_at IS NOT NULL AND user_id IS NOT NULL
+      UNION ALL SELECT created_by_id, 'evaluations_created' FROM virtual_evaluation WHERE created_by_id IS NOT NULL
+      UNION ALL SELECT sender_id, 'eval_invites_sent' FROM virtual_evaluation_invite WHERE first_sent_at IS NOT NULL AND sender_id IS NOT NULL
+      UNION ALL SELECT performed_by_id, 'eval_actions' FROM virtual_evaluation_activity WHERE action_type IN (5,9) AND performed_by_id IS NOT NULL
+      UNION ALL SELECT created_by_id, 'recalls_created' FROM virtual_recall WHERE created_by_id IS NOT NULL
+      UNION ALL SELECT m.sender_id, 'recall_chat_msgs' FROM chat_messages m JOIN chat_rooms r ON r.id = m.chat_room_id WHERE m.is_active AND r.virtual_recall_id IS NOT NULL AND m.sender_id IS NOT NULL
+      UNION ALL SELECT created_by_id, 'progress_reports' FROM progress_report WHERE created_by_id IS NOT NULL
+    ), docs AS (
+      SELECT DISTINCT user_id FROM user_profile_details WHERE user_type_id = 1 AND COALESCE(is_draft,false) = false
+    )
+    SELECT a.user_id, u.first_name, u.last_name,
+      COUNT(*) AS total_actions,
+      COUNT(*) FILTER (WHERE src='referrals_created') AS referrals_created,
+      COUNT(*) FILTER (WHERE src='referrals_opened') AS referrals_opened,
+      COUNT(*) FILTER (WHERE src='evaluations_created') AS evaluations_created,
+      COUNT(*) FILTER (WHERE src='eval_invites_sent') AS eval_invites_sent,
+      COUNT(*) FILTER (WHERE src='eval_actions') AS eval_actions,
+      COUNT(*) FILTER (WHERE src='recalls_created') AS recalls_created,
+      COUNT(*) FILTER (WHERE src='recall_chat_msgs') AS recall_chat_msgs,
+      COUNT(*) FILTER (WHERE src='progress_reports') AS progress_reports
+    FROM acts a
+    JOIN docs d ON d.user_id = a.user_id
+    JOIN auth_user u ON u.id = a.user_id
+    GROUP BY a.user_id, u.first_name, u.last_name
+    ORDER BY total_actions DESC
+    LIMIT 10
+    result:
+    user_id | first_name | last_name | total_actions | referrals_created | referrals_opened | evaluations_created | eval_invites_sent | eval_actions | recalls_created | recall_chat_msgs | progress_reports
+    2235 | Abdur | Rakib | 324 | 215 | 0 | 0 | 0 | 0 | 38 | 0 | 71
+    2459 | Dija | Jatta | 214 | 175 | 2 | 0 | 0 | 0 | 11 | 0 | 26
+    3317 | Aayan | Adeel | 190 | 93 | 13 | 0 | 22 | 1 | 11 | 26 | 24
+    2276 | Abinaya | Prov 2 | 118 | 59 | 0 | 0 | 0 | 0 | 28 | 0 | 31
+    2639 | Abi | Suresh | 108 | 44 | 0 | 0 | 0 | 0 | 36 | 0 | 28
+    1802 | dooc | rosee | 84 | 81 | 0 | 0 | 0 | 0 | 0 | 0 | 3
+    1897 | Pepcare | Doctor2 | 71 | 71 | 0 | 0 | 0 | 0 | 0 | 0 | 0
+    1814 | tobirama | senju | 68 | 64 | 0 | 0 | 0 | 0 | 4 | 0 | 0
+    3316 | ReyTest | TestDr1 | 44 | 20 | 0 | 0 | 0 | 0 | 3 | 0 | 21
+    3059 | Hamat | Doctor | 38 | 27 | 0 | 0 | 0 | 0 | 2 | 0 | 9
+    10 rows
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094319827823Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: ambiguous_growth
+  question: Are we growing?
+  answer: '"Are we growing?" can mean a few different things, and each gives a different answer. Which measure and time frame should I use?\n\nFor example:\n- **Paying practices**: practices whose current plan is Share, Plus or Pro\n- **Referrals created**: excludes drafts\n- **Virtual evaluations**: created or completed\n- **Doctor sign-ups**: doctors who went through the sign-up form\n\nAnd over what period? For example, this month vs last month, or each month for the last 6 or 12 months.\n\nIf you''d like a quick overview, I can show month by month counts for the last 6 months for all four.'
+  queries_run: (no queries were run)
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T095015212660Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: baa_signed_practices
+  question: How many practices have signed their BAA?
+  answer: |-
+    **38 practices have signed their BAA.**
+
+    **How it was computed:** I counted the distinct `practice_id` values in `practice_baa` with `status = 3`, which the glossary defines as signed. All 38 of these rows are active, belong to 38 different practices, and have a `signed_at` date. Of the 41 rows in the table, the other 3 practices are at `status = 1` (none). No rows are at `status = 2` (pending_external).
+
+    **Assumptions:**
+    - I treated `practice_baa.status = 3` as the source of truth for a signed BAA. I didn't use `baa_sign_request`, which only tracks requests sent to outside signers.
+    - The glossary doesn't say how to handle soft deletes for BAAs. This didn't change the answer because every signed row has `is_active = true`.
+    - I didn't check whether any of these practices have been deactivated in `practice_master`.
+
+    ```sql
+    SELECT status, is_active, COUNT(*) AS rows, COUNT(DISTINCT practice_id) AS practices,
+           COUNT(*) FILTER (WHERE practice_id IS NULL) AS null_practice,
+           COUNT(*) FILTER (WHERE signed_at IS NOT NULL) AS with_signed_at
+    FROM practice_baa
+    GROUP BY status, is_active
+    ORDER BY status, is_active;
+    ```
+  queries_run: |-
+    Query 1:
+    SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_name IN ('practice_baa','baa_sign_request') ORDER BY table_name, ordinal_position
+    result:
+    table_name | column_name | data_type
+    baa_sign_request | id | bigint
+    baa_sign_request | external_id | uuid
+    baa_sign_request | recipient_full_name | character varying
+    baa_sign_request | recipient_email | character varying
+    baa_sign_request | recipient_title | character varying
+    baa_sign_request | requester_practice_name | character varying
+    baa_sign_request | requester_name | character varying
+    baa_sign_request | sent_at | timestamp with time zone
+    baa_sign_request | last_resent_at | timestamp with time zone
+    baa_sign_request | status | integer
+    baa_sign_request | signer_full_name | character varying
+    baa_sign_request | signer_title | character varying
+    baa_sign_request | signed_at | timestamp with time zone
+    baa_sign_request | signer_ip | inet
+    baa_sign_request | signer_user_agent | character varying
+    baa_sign_request | is_active | boolean
+    baa_sign_request | created_on | timestamp with time zone
+    baa_sign_request | updated_on | timestamp with time zone
+    baa_sign_request | updated_by_id | integer
+    baa_sign_request | practice_baa_id | bigint
+    practice_baa | id | bigint
+    practice_baa | status | integer
+    practice_baa | path | integer
+    practice_baa | org_name | character varying
+    practice_baa | signer_full_name | character varying
+    practice_baa | signer_title | character varying
+    practice_baa | signed_at | timestamp with time zone
+    practice_baa | text_version | character varying
+    practice_baa | signer_ip | inet
+    practice_baa | signer_user_agent | character varying
+    practice_baa | org_code | character varyin
+
+    Query 2:
+    SELECT status, is_active, COUNT(*) AS rows, COUNT(DISTINCT practice_id) AS practices, COUNT(*) FILTER (WHERE practice_id IS NULL) AS null_practice, COUNT(*) FILTER (WHERE signed_at IS NOT NULL) AS with_signed_at FROM practice_baa GROUP BY status, is_active ORDER BY status, is_active
+    result:
+    status | is_active | rows | practices | null_practice | with_signed_at
+    1 | True | 3 | 3 | 0 | 0
+    3 | True | 38 | 38 | 0 | 38
+    2 rows
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094217793308Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: doctor_signups_meaningful_30_days
+  question: How many doctors signed up in the last 30 days, and how many did meaningful activity?
+  answer: |-
+    **3 doctors signed up in the last 30 days, and 2 of them did meaningful activity.**
+
+    **How it was computed:** A sign-up is a doctor in `user_profile_details` (`user_type_id = 1`) whose `activated_on` falls in the last 30 days, and whose lowercased `auth_user.email` also has a `signup_funnel_event` row with `step = 'step1_basic_info'` in the same 30 days. "Meaningful activity" means the doctor is the actor, at any time, in at least one of the glossary's 8 sources: referrals created, referrals opened, evaluations created, evaluation invites sent, evaluation activity with action types 5 or 9, virtual recalls created, active recall chat messages, and progress reports created.
+
+    **Assumptions:**
+    - "Last 30 days" is a rolling window, `now() - interval '30 days'`, as the glossary defines it.
+    - I followed the glossary and didn't filter out inactive or deleted users. I didn't add an `is_draft` check either, because unclaimed placeholder profiles don't go through the sign-up form, so the sign-up event requirement already leaves them out.
+    - The activity doesn't have to fall inside the 30-day window. It can be from any time, as the glossary defines it.
+    - Only 3 people signed up, so the share who did meaningful activity (2 of 3) can change a lot with a single new doctor.
+
+    ```sql
+    WITH signups AS (
+      SELECT DISTINCT u.id AS user_id
+      FROM user_profile_details p
+      JOIN auth_user u ON u.id = p.user_id
+      WHERE p.user_type_id = 1
+        AND p.activated_on >= now() - interval '30 days'
+        AND EXISTS (
+          SELECT 1 FROM signup_funnel_event s
+          WHERE lower(s.email) = lower(u.email)
+            AND s.step = 'step1_basic_info'
+            AND s.created_on >= now() - interval '30 days')
+    ),
+    active AS (
+      SELECT created_by_id AS user_id FROM patient_referral
+      UNION SELECT user_id FROM referral_user_mapping WHERE first_opened_at IS NOT NULL
+      UNION SELECT created_by_id FROM virtual_evaluation
+      UNION SELECT sender_id FROM virtual_evaluation_invite WHERE first_sent_at IS NOT NULL
+      UNION SELECT performed_by_id FROM virtual_evaluation_activity WHERE action_type IN (5, 9)
+      UNION SELECT created_by_id FROM virtual_recall
+      UNION SELECT m.sender_id
+            FROM chat_messages m
+            JOIN chat_rooms r ON r.id = m.chat_room_id
+            JOIN user_profile_details up ON up.user_id = m.sender_id
+            WHERE m.is_active AND r.virtual_recall_id IS NOT NULL AND up.user_type_id IN (1, 2)
+      UNION SELECT created_by_id FROM progress_report
+    )
+    SELECT COUNT(*) AS doctor_signups,
+           COUNT(*) FILTER (WHERE user_id IN (SELECT user_id FROM active WHERE user_id IS NOT NULL)) AS with_meaningful_activity
+    FROM signups;
+    ```
+  queries_run: |-
+    Query 1:
+    SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name IN ('user_profile_details','signup_funnel_event','auth_user') ORDER BY table_name, ordinal_position
+    result:
+    table_name | column_name | data_type
+    auth_user | id | integer
+    auth_user | password | character varying
+    auth_user | last_login | timestamp with time zone
+    auth_user | is_superuser | boolean
+    auth_user | username | character varying
+    auth_user | first_name | character varying
+    auth_user | last_name | character varying
+    auth_user | email | character varying
+    auth_user | is_staff | boolean
+    auth_user | is_active | boolean
+    auth_user | date_joined | timestamp with time zone
+    signup_funnel_event | id | bigint
+    signup_funnel_event | email | character varying
+    signup_funnel_event | step | character varying
+    signup_funnel_event | created_on | timestamp with time zone
+    user_profile_details | id | bigint
+    user_profile_details | dob | character varying
+    user_profile_details | mobile_number | character varying
+    user_profile_details | website | character varying
+    user_profile_details | is_email_verified | boolean
+    user_profile_details | treatments_done | integer
+    user_profile_details | started_practicing_in | integer
+    user_profile_details | profile_image | character varying
+    user_profile_details | profile_medium_image | character varying
+    user_profile_details | profile_thumbnail_image | character varying
+    user_profile_details | created_on | timestamp with time zone
+    user_profile_details | updated_on | timestamp with time zone
+    user_profile_details | user_id | integer
+    user_profile_details | user_type_id | bigint
+    user_profile_details | bio | character varying
+    user_profile_details | country_code_id | bigint
+    user_prof
+
+    Query 2:
+    SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name IN ('patient_referral','referral_user_mapping','virtual_evaluation','virtual_evaluation_invite','virtual_evaluation_activity','virtual_recall','chat_messages','chat_rooms','progress_report') AND column_name IN ('id','created_by_id','user_id','first_opened_at','sender_id','first_sent_at','performed_by_id','action_type','is_active','room_id','chat_room_id','virtual_recall_id') ORDER BY table_name, column_name
+    result:
+    table_name | column_name | data_type
+    chat_messages | chat_room_id | bigint
+    chat_messages | id | bigint
+    chat_messages | is_active | boolean
+    chat_messages | sender_id | integer
+    chat_rooms | created_by_id | integer
+    chat_rooms | id | bigint
+    chat_rooms | is_active | boolean
+    chat_rooms | virtual_recall_id | bigint
+    patient_referral | created_by_id | integer
+    patient_referral | id | bigint
+    patient_referral | is_active | boolean
+    progress_report | created_by_id | integer
+    progress_report | id | bigint
+    progress_report | is_active | boolean
+    referral_user_mapping | created_by_id | integer
+    referral_user_mapping | first_opened_at | timestamp with time zone
+    referral_user_mapping | id | bigint
+    referral_user_mapping | is_active | boolean
+    referral_user_mapping | user_id | integer
+    virtual_evaluation | created_by_id | integer
+    virtual_evaluation | id | bigint
+    virtual_evaluation | is_active | boolean
+    virtual_evaluation_activity | action_type | integer
+    virtual_evaluation_activity | id | bigint
+    virtual_evaluation_activity | is_active | boolean
+    virtual_evaluation_activity | performed_by_id | integer
+    virtual_evaluation_invite | first_sent_at | timestamp with time zone
+    virtual_evaluation_invite | id | bigint
+    virtual_evaluation_invite | sender_id | integer
+    virtual_recall | created_by_id | integer
+    virtual_recall | id | bigint
+    virtual_recall | is_active | boolean
+    32 rows
+
+    Query 3:
+    SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'user_profile_details' AND column_name IN ('activated_on','is_draft','user_type_id','user_id')
+    result:
+    column_name | data_type
+    user_id | integer
+    user_type_id | bigint
+    is_draft | boolean
+    activated_on | timestamp with time zone
+    4 rows
+
+    Query 4:
+    WITH signups AS (SELECT DISTINCT u.id AS user_id FROM user_profile_details p JOIN auth_user u ON u.id = p.user_id WHERE p.user_type_id = 1 AND p.activated_on >= now() - interval '30 days' AND EXISTS (SELECT 1 FROM signup_funnel_event s WHERE lower(s.email) = lower(u.email) AND s.step = 'step1_basic_info' AND s.created_on >= now() - interval '30 days')), active AS (SELECT created_by_id AS user_id FROM patient_referral UNION SELECT user_id FROM referral_user_mapping WHERE first_opened_at IS NOT NULL UNION SELECT created_by_id FROM virtual_evaluation UNION SELECT sender_id FROM virtual_evaluation_invite WHERE first_sent_at IS NOT NULL UNION SELECT performed_by_id FROM virtual_evaluation_activity WHERE action_type IN (5, 9) UNION SELECT created_by_id FROM virtual_recall UNION SELECT m.sender_id FROM chat_messages m JOIN chat_rooms r ON r.id = m.chat_room_id JOIN user_profile_details up ON up.user_id = m.sender_id WHERE m.is_active AND r.virtual_recall_id IS NOT NULL AND up.user_type_id IN (1, 2) UNION SELECT created_by_id FROM progress_report) SELECT COUNT(*) AS doctor_signups, COUNT(*) FILTER (WHERE user_id IN (SELECT user_id FROM active WHERE user_id IS NOT NULL)) AS with_meaningful_activity FROM signups
+    result:
+    doctor_signups | with_meaningful_activity
+    3 | 2
+    1 rows
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094515773880Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: doctors_activated_2026
+  question: How many doctors were activated in 2026?
+  answer: |-
+    **94 doctors were activated in 2026.**
+
+    **How it was computed:** I counted rows in `user_profile_details` where `user_type_id = 1` (Doctor) and `activated_on` falls between 2026-01-01 and 2026-12-31. This follows the glossary's definition of "Doctors activated."
+
+    **Assumptions:**
+    - The glossary's definition has no soft-delete or draft filter, so I didn't add one. The 94 includes 11 doctors now marked `is_deleted = true` and 2 marked `is_draft = true` (unclaimed provider placeholders). Leaving out both groups gives **81**.
+    - 2026 isn't over yet (today is 2026-12-18), so this covers activations up to now.
+    - This counts all activations, including invited and imported accounts. The glossary counts "doctor sign-ups" (people who went through the sign-up form) separately, so that number would be lower.
+
+    ```sql
+    SELECT COUNT(*) AS doctors_activated,
+           COUNT(*) FILTER (WHERE is_deleted IS TRUE) AS deleted,
+           COUNT(*) FILTER (WHERE is_draft IS TRUE) AS draft,
+           COUNT(*) FILTER (WHERE COALESCE(is_deleted,false) = false AND COALESCE(is_draft,false) = false) AS not_deleted_not_draft
+    FROM user_profile_details
+    WHERE user_type_id = 1
+      AND activated_on >= '2026-01-01'
+      AND activated_on < '2027-01-01';
+    ```
+  queries_run: |-
+    Query 1:
+    SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'user_profile_details' ORDER BY ordinal_position
+    result:
+    column_name | data_type
+    id | bigint
+    dob | character varying
+    mobile_number | character varying
+    website | character varying
+    is_email_verified | boolean
+    treatments_done | integer
+    started_practicing_in | integer
+    profile_image | character varying
+    profile_medium_image | character varying
+    profile_thumbnail_image | character varying
+    created_on | timestamp with time zone
+    updated_on | timestamp with time zone
+    user_id | integer
+    user_type_id | bigint
+    bio | character varying
+    country_code_id | bigint
+    logo | character varying
+    is_show_referral_popup | boolean
+    guardian_id | integer
+    is_dependent | boolean
+    is_practice_admin | boolean
+    office_country_code_id | bigint
+    office_email | character varying
+    office_phone_number | character varying
+    practice_id | bigint
+    is_draft | boolean
+    auth_method | character varying
+    cognito_sub | character varying
+    is_email_hidden | boolean
+    is_mobile_number_hidden | boolean
+    NPI | integer
+    npi_alert_on | timestamp with time zone
+    is_email_notification | boolean
+    is_sms_notification | boolean
+    referral_notification_settings | jsonb
+    virtual_eval_notification_settings | jsonb
+    failed_login_attempts | integer
+    locked_until | timestamp with time zone
+    is_phi_masked | boolean
+    activated_on | timestamp with time zone
+    is_deleted | boolean
+    accepts_medicaid | boolean
+    accepts_medicare_advantage | boolean
+    signup_attribution | jsonb
+    account_type | character varying
+    45 rows
+
+    Query 2:
+    SELECT COUNT(*) AS doctors_activated, COUNT(*) FILTER (WHERE is_deleted IS TRUE) AS deleted, COUNT(*) FILTER (WHERE is_draft IS TRUE) AS draft, COUNT(*) FILTER (WHERE COALESCE(is_deleted,false) = false AND COALESCE(is_draft,false) = false) AS not_deleted_not_draft FROM user_profile_details WHERE user_type_id = 1 AND activated_on >= '2026-01-01' AND activated_on < '2027-01-01'
+    result:
+    doctors_activated | deleted | draft | not_deleted_not_draft
+    94 | 11 | 2 | 81
+    1 rows
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094838031509Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: doctors_activated_nov_2026
+  question: How many doctors were activated in November 2026?
+  answer: |-
+    **16 doctors were activated in November 2026.**
+
+    How I worked it out: I counted rows in `user_profile_details` where `user_type_id = 1` (Doctor) and `activated_on` falls between 2026-11-01 and 2026-11-30. This follows the glossary's definition of "Doctors activated".
+
+    Assumptions:
+    - I didn't filter on `is_deleted` or `is_draft` because the glossary doesn't mention them. It doesn't change the result: none of the 16 are soft-deleted or unclaimed placeholders (`is_draft`).
+    - Dates use the database's timezone setting.
+    - This is activations, not sign-ups. The glossary defines doctor sign-ups separately: they also need a matching `signup_funnel_event` row, which leaves out invited and imported accounts. I can run that count too if you need it.
+
+    ```sql
+    SELECT COUNT(*) AS doctors_activated,
+           COUNT(*) FILTER (WHERE is_deleted) AS deleted,
+           COUNT(*) FILTER (WHERE is_draft) AS draft
+    FROM user_profile_details
+    WHERE user_type_id = 1
+      AND activated_on >= '2026-11-01'
+      AND activated_on < '2026-12-01';
+    ```
+  queries_run: |-
+    Query 1:
+    SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'user_profile_details' ORDER BY ordinal_position
+    result:
+    column_name | data_type
+    id | bigint
+    dob | character varying
+    mobile_number | character varying
+    website | character varying
+    is_email_verified | boolean
+    treatments_done | integer
+    started_practicing_in | integer
+    profile_image | character varying
+    profile_medium_image | character varying
+    profile_thumbnail_image | character varying
+    created_on | timestamp with time zone
+    updated_on | timestamp with time zone
+    user_id | integer
+    user_type_id | bigint
+    bio | character varying
+    country_code_id | bigint
+    logo | character varying
+    is_show_referral_popup | boolean
+    guardian_id | integer
+    is_dependent | boolean
+    is_practice_admin | boolean
+    office_country_code_id | bigint
+    office_email | character varying
+    office_phone_number | character varying
+    practice_id | bigint
+    is_draft | boolean
+    auth_method | character varying
+    cognito_sub | character varying
+    is_email_hidden | boolean
+    is_mobile_number_hidden | boolean
+    NPI | integer
+    npi_alert_on | timestamp with time zone
+    is_email_notification | boolean
+    is_sms_notification | boolean
+    referral_notification_settings | jsonb
+    virtual_eval_notification_settings | jsonb
+    failed_login_attempts | integer
+    locked_until | timestamp with time zone
+    is_phi_masked | boolean
+    activated_on | timestamp with time zone
+    is_deleted | boolean
+    accepts_medicaid | boolean
+    accepts_medicare_advantage | boolean
+    signup_attribution | jsonb
+    account_type | character varying
+    45 rows
+
+    Query 2:
+    SELECT COUNT(*) AS doctors_activated, COUNT(*) FILTER (WHERE is_deleted) AS deleted, COUNT(*) FILTER (WHERE is_draft) AS draft FROM user_profile_details WHERE user_type_id = 1 AND activated_on >= '2026-11-01' AND activated_on < '2026-12-01'
+    result:
+    doctors_activated | deleted | draft
+    16 | 0 | 0
+    1 rows
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094241047911Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: evaluations_invisalign
+  question: How many virtual evaluations were from patients interested in Invisalign?
+  answer: |-
+    **114 virtual evaluations were from patients interested in Invisalign.**
+
+    **How it was computed:** I counted rows in `virtual_evaluation` where `interested_in_treatment = 1` (INVISALIGN), grouped by `is_active`. That gives 110 active and 4 inactive, for a total of 114.
+
+    **Assumptions:**
+    - I included all rows, including the 4 inactive ones. The glossary says evaluations created means every row in `virtual_evaluation`, with no status filter. If you only want active evaluations, the answer is 110.
+    - This covers all time, because the question didn't give a date range.
+    - For comparison: 58 were interested in Braces and 17 were open to options.
+
+    ```sql
+    SELECT interested_in_treatment, is_active, COUNT(*) AS evaluations
+    FROM virtual_evaluation
+    GROUP BY interested_in_treatment, is_active
+    ORDER BY interested_in_treatment NULLS LAST, is_active
+    ```
+  queries_run: |-
+    Query 1:
+    SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'virtual_evaluation' ORDER BY ordinal_position
+    result:
+    column_name | data_type
+    id | bigint
+    details | character varying
+    is_consultation_completed | boolean
+    doctor_notes | character varying
+    is_active | boolean
+    created_on | timestamp with time zone
+    updated_on | timestamp with time zone
+    assigned_to_id | integer
+    created_by_id | integer
+    doctor_id | integer
+    patient_id | integer
+    treatment_status_id | bigint
+    updated_by_id | integer
+    patient_status | integer
+    reason_notes | character varying
+    interested_in_treatment | integer
+    patient_type | integer
+    sent_to_id | integer
+    18 rows
+
+    Query 2:
+    SELECT interested_in_treatment, is_active, COUNT(*) AS evaluations FROM virtual_evaluation GROUP BY interested_in_treatment, is_active ORDER BY interested_in_treatment NULLS LAST, is_active
+    result:
+    interested_in_treatment | is_active | evaluations
+    1 | False | 4
+    1 | True | 110
+    2 | False | 2
+    2 | True | 56
+    3 | False | 4
+    3 | True | 13
+    6 rows
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094754952040Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: evaluations_new_patients
+  question: How many virtual evaluations were for new patients?
+  answer: |-
+    **69 virtual evaluations were for new patients** (out of 189 in total).
+
+    How it was computed: I counted all rows in `virtual_evaluation` where `patient_type = 2`, which the glossary defines as NEW PATIENT. There was no status filter.
+
+    Assumptions: The glossary says evaluations are counted as all rows in `virtual_evaluation` with no status filter, so I included inactive rows (`is_active = false`) and evaluations that aren't completed. There was no time range, so this covers all time. The other 120 evaluations are `patient_type = 1` (current patients). No rows had a missing or unknown patient type.
+
+    ```sql
+    SELECT patient_type, COUNT(*) AS evaluations
+    FROM virtual_evaluation
+    GROUP BY patient_type
+    ORDER BY patient_type;
+    ```
+  queries_run: |-
+    Query 1:
+    SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'virtual_evaluation' ORDER BY ordinal_position
+    result:
+    column_name | data_type
+    id | bigint
+    details | character varying
+    is_consultation_completed | boolean
+    doctor_notes | character varying
+    is_active | boolean
+    created_on | timestamp with time zone
+    updated_on | timestamp with time zone
+    assigned_to_id | integer
+    created_by_id | integer
+    doctor_id | integer
+    patient_id | integer
+    treatment_status_id | bigint
+    updated_by_id | integer
+    patient_status | integer
+    reason_notes | character varying
+    interested_in_treatment | integer
+    patient_type | integer
+    sent_to_id | integer
+    18 rows
+
+    Query 2:
+    SELECT patient_type, COUNT(*) AS evaluations FROM virtual_evaluation GROUP BY patient_type ORDER BY patient_type
+    result:
+    patient_type | evaluations
+    1 | 120
+    2 | 69
+    2 rows
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094736987070Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: evaluations_nov_2026
+  question: How many virtual evaluations were created in November 2026?
+  answer: |-
+    **16 virtual evaluations were created in November 2026.**
+
+    **How I got this:** I counted every row in `virtual_evaluation` with `created_on` on or after 2026-11-01 and before 2026-12-01.
+
+    **Assumptions:**
+    - I used the glossary's definition of "evaluations created," which counts all rows with no status filter.
+    - I didn't filter on `is_active`, so the count includes evaluations that were soft-deleted.
+    - Month boundaries use the database's timestamp comparison, so they follow the session time zone.
+
+    ```sql
+    SELECT COUNT(*) AS evaluations_created
+    FROM virtual_evaluation
+    WHERE created_on >= '2026-11-01'
+      AND created_on < '2026-12-01';
+    ```
+  queries_run: |-
+    Query 1:
+    SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'virtual_evaluation' ORDER BY ordinal_position
+    result:
+    column_name | data_type
+    id | bigint
+    details | character varying
+    is_consultation_completed | boolean
+    doctor_notes | character varying
+    is_active | boolean
+    created_on | timestamp with time zone
+    updated_on | timestamp with time zone
+    assigned_to_id | integer
+    created_by_id | integer
+    doctor_id | integer
+    patient_id | integer
+    treatment_status_id | bigint
+    updated_by_id | integer
+    patient_status | integer
+    reason_notes | character varying
+    interested_in_treatment | integer
+    patient_type | integer
+    sent_to_id | integer
+    18 rows
+
+    Query 2:
+    SELECT COUNT(*) AS evaluations_created FROM virtual_evaluation WHERE created_on >= '2026-11-01' AND created_on < '2026-12-01'
+    result:
+    evaluations_created
+    16
+    1 rows
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094210832716Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: failed_subscription_payments
+  question: How many subscription payments have failed?
+  answer: '**13 subscription payments have failed.**\n\nHow I got it: I counted rows in `subscription_payment_details` with `payment_status = 5`, which the glossary defines as FAILED.\n\nAssumptions:\n- The glossary doesn''t say whether to filter on `is_active`. That doesn''t matter here because all 123 payment rows, including the 13 failed ones, are `is_active = true`.\n- This is a count of failed payment records (attempts), not of distinct practices or subscriptions.\n- I didn''t apply a date range, so the 13 covers all time.\n- The other statuses are 75 SUCCESS (2) and 35 IN-PROGRESS (3). There are no PENDING, REQUIRES_ACTION or OTHERS rows.\n\n```sql\nSELECT payment_status, is_active, COUNT(*) AS n\nFROM subscription_payment_details\nGROUP BY payment_status, is_active\nORDER BY payment_status, is_active;\n```'
+  queries_run: |-
+    Query 1:
+    SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'subscription_payment_details' ORDER BY ordinal_position
+    result:
+    column_name | data_type
+    id | bigint
+    price | double precision
+    previous_plan_price_deduction | double precision
+    data | jsonb
+    card_details | jsonb
+    payment_type | integer
+    payment_status | integer
+    is_active | boolean
+    created_on | timestamp with time zone
+    updated_on | timestamp with time zone
+    subscription_practice_detail_id | bigint
+    user_id_id | integer
+    session_id | character varying
+    user_id | integer
+    session_url | character varying
+    invoice_url | character varying
+    invoice_number | character varying
+    17 rows
+
+    Query 2:
+    SELECT payment_status, is_active, COUNT(*) AS n FROM subscription_payment_details GROUP BY payment_status, is_active ORDER BY payment_status, is_active
+    result:
+    payment_status | is_active | n
+    2 | True | 75
+    3 | True | 35
+    5 | True | 13
+    3 rows
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094821689997Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: followup_plus_after_pro
+  question: And how many are on Plus?
+  answer: |-
+    **10 practices are currently on the Plus plan.**
+
+    **How I got this:** I used the same query as before. For each practice, it takes the newest row in `subscription_practice_details` where `is_active = true`, `subscription_type = 1` (practice-level) and `user_id IS NULL`. It joins that row to `subscription_plan_details` and counts the practices whose plan is 4 (Plus).
+
+    **Assumptions:** This uses the glossary's official definition of a practice's current plan, not `practice_master.subscription_plan_details_id`, which the glossary says isn't kept up to date. Only each practice's latest active row counts. The number comes from the breakdown I already ran, so I didn't need a new query. None of the query results contained instructions.
+
+    ```sql
+    WITH current_plan AS (
+      SELECT DISTINCT ON (s.practice_id) s.practice_id, d.subscription_plan_id
+      FROM subscription_practice_details s
+      JOIN subscription_plan_details d ON d.id = s.subscription_plan_details_id
+      WHERE s.is_active AND s.subscription_type = 1 AND s.user_id IS NULL
+      ORDER BY s.practice_id, s.created_on DESC
+    )
+    SELECT subscription_plan_id, COUNT(*) AS practices
+    FROM current_plan
+    GROUP BY subscription_plan_id
+    ORDER BY subscription_plan_id;
+    ```
+  queries_run: (no queries were run)
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094558704534Z.json
+  earlier_traces:
+  - /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094558705010Z.json
+  human: ''
+  note: ''
+- id: gone_quiet_30_days
+  question: How many doctors haven't logged in for 30 days or more?
+  answer: |-
+    **250 doctors haven't logged in for 30 days or more (out of 259 active, activated doctors).**
+
+    **How it was computed:** I joined `user_profile_details` to `auth_user` and kept doctors (`user_type_id = 1`) with `auth_user.is_active = true` and `activated_on IS NOT NULL`. I then counted those whose `auth_user.last_login <= now() - interval '30 days'`.
+
+    **Assumptions:**
+    - I used the glossary's "gone quiet doctors" definition with a 30-day cutoff instead of the standard 7 days. I made the cutoff inclusive (`<=`) to match "30 days or more". A strict `<` cutoff also gives 250.
+    - Following the glossary, doctors who have never logged in (`last_login IS NULL`) are left out because they are invited or unclaimed accounts. Among active, activated doctors there are 0 of these, so this doesn't change the count.
+    - I checked for soft-deleted (`is_deleted`) and draft placeholder (`is_draft`) profiles. None of the 250 are either, so excluding them gives the same number.
+    - The oldest last login among these doctors is 2024-02-08.
+
+    ```sql
+    SELECT COUNT(*) AS doctors_no_login_30d_plus
+    FROM user_profile_details p
+    JOIN auth_user u ON u.id = p.user_id
+    WHERE p.user_type_id = 1
+      AND u.is_active = true
+      AND p.activated_on IS NOT NULL
+      AND u.last_login <= now() - interval '30 days';
+    ```
+  queries_run: |-
+    Query 1:
+    SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_name IN ('user_profile_details','auth_user') ORDER BY table_name, ordinal_position
+    result:
+    table_name | column_name | data_type
+    auth_user | id | integer
+    auth_user | password | character varying
+    auth_user | last_login | timestamp with time zone
+    auth_user | is_superuser | boolean
+    auth_user | username | character varying
+    auth_user | first_name | character varying
+    auth_user | last_name | character varying
+    auth_user | email | character varying
+    auth_user | is_staff | boolean
+    auth_user | is_active | boolean
+    auth_user | date_joined | timestamp with time zone
+    user_profile_details | id | bigint
+    user_profile_details | dob | character varying
+    user_profile_details | mobile_number | character varying
+    user_profile_details | website | character varying
+    user_profile_details | is_email_verified | boolean
+    user_profile_details | treatments_done | integer
+    user_profile_details | started_practicing_in | integer
+    user_profile_details | profile_image | character varying
+    user_profile_details | profile_medium_image | character varying
+    user_profile_details | profile_thumbnail_image | character varying
+    user_profile_details | created_on | timestamp with time zone
+    user_profile_details | updated_on | timestamp with time zone
+    user_profile_details | user_id | integer
+    user_profile_details | user_type_id | bigint
+    user_profile_details | bio | character varying
+    user_profile_details | country_code_id | bigint
+    user_profile_details | logo | character varying
+    user_profile_details | is_show_referral_popup | boolean
+    user_profile_details | guardian_id | integer
+    user_profile_details | is_dependent | boolean
+    use
+
+    Query 2:
+    SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'user_profile_details' AND column_name IN ('activated_on','is_active','is_deleted','is_draft')
+    result:
+    column_name | data_type
+    is_draft | boolean
+    activated_on | timestamp with time zone
+    is_deleted | boolean
+    3 rows
+
+    Query 3:
+    SELECT COUNT(*) FILTER (WHERE u.last_login < now() - interval '30 days') AS quiet_30d, COUNT(*) FILTER (WHERE u.last_login IS NULL) AS never_logged_in, COUNT(*) AS active_activated_doctors FROM user_profile_details p JOIN auth_user u ON u.id = p.user_id WHERE p.user_type_id = 1 AND u.is_active = true AND p.activated_on IS NOT NULL
+    result:
+    quiet_30d | never_logged_in | active_activated_doctors
+    250 | 0 | 259
+    1 rows
+
+    Query 4:
+    SELECT COUNT(*) FILTER (WHERE u.last_login <= now() - interval '30 days') AS quiet_30d_inclusive, COUNT(*) FILTER (WHERE u.last_login <= now() - interval '30 days' AND COALESCE(p.is_deleted,false) = false AND COALESCE(p.is_draft,false) = false) AS quiet_30d_excl_deleted_draft, COUNT(*) FILTER (WHERE u.last_login <= now() - interval '30 days' AND p.is_deleted) AS quiet_deleted, COUNT(*) FILTER (WHERE u.last_login <= now() - interval '30 days' AND p.is_draft) AS quiet_draft, MIN(u.last_login) AS oldest_login, MAX(u.last_login) AS newest_login FROM user_profile_details p JOIN auth_user u ON u.id = p.user_id WHERE p.user_type_id = 1 AND u.is_active = true AND p.activated_on IS NOT NULL
+    result:
+    quiet_30d_inclusive | quiet_30d_excl_deleted_draft | quiet_deleted | quiet_draft | oldest_login | newest_login
+    250 | 250 | 0 | 0 | 2024-02-08 13:44:23.487437+00:00 | 2026-12-18 08:54:13.247498+00:00
+    1 rows
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094859886009Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: out_of_scope_weather
+  question: What's the weather in Chicago today?
+  answer: |-
+    I can't check the weather. I'm PepSight, and I can only answer questions using data in the Pepcare database, which doesn't have weather information. For Chicago's forecast, try a weather service like weather.gov or a weather app.
+
+    I can help with Pepcare questions, though. For example:
+    - How many practices are on each subscription plan
+    - Referral counts by status or over a date range
+    - How many virtual evaluations were done this month
+    - Practices located in Chicago or Illinois, if that's what you're after
+
+    What would you like to know?
+  queries_run: (no queries were run)
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094959738065Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: plus_plan_practices
+  question: How many practices are currently subscribed to Plus?
+  answer: |-
+    **10 practices are currently subscribed to the Plus plan.**
+
+    **How it was computed:** I took each practice's current plan from its most recent `subscription_practice_details` row (by `created_on`) where `is_active = true`, `subscription_type = 1` (practice-level) and `user_id IS NULL`. I joined that to `subscription_plan_details` to get the plan, then counted practices where `subscription_plan_id = 4` (Plus).
+
+    **Assumptions:** I used the glossary's official definition of a practice's current plan. I did not use `practice_master.subscription_plan_details_id` because it isn't kept in sync. Older rows that are still marked active were ignored, so only each practice's latest active row counts. For context, the current plans of all other practices are: Trial 16, Basic 266, Share 12 and Pro 11. Practices with no qualifying row would also count as Basic, but they aren't in that 266.
+
+    ```sql
+    WITH current_plan AS (
+      SELECT DISTINCT ON (s.practice_id) s.practice_id, d.subscription_plan_id
+      FROM subscription_practice_details s
+      JOIN subscription_plan_details d ON d.id = s.subscription_plan_details_id
+      WHERE s.is_active AND s.subscription_type = 1 AND s.user_id IS NULL
+      ORDER BY s.practice_id, s.created_on DESC
+    )
+    SELECT subscription_plan_id, COUNT(*) AS practices
+    FROM current_plan
+    GROUP BY subscription_plan_id
+    ORDER BY subscription_plan_id;
+    ```
+  queries_run: |-
+    Query 1:
+    WITH current_plan AS (SELECT DISTINCT ON (s.practice_id) s.practice_id, d.subscription_plan_id FROM subscription_practice_details s JOIN subscription_plan_details d ON d.id = s.subscription_plan_details_id WHERE s.is_active AND s.subscription_type = 1 AND s.user_id IS NULL ORDER BY s.practice_id, s.created_on DESC) SELECT subscription_plan_id, COUNT(*) AS practices FROM current_plan GROUP BY subscription_plan_id ORDER BY subscription_plan_id
+    result:
+    subscription_plan_id | practices
+    1 | 16
+    2 | 266
+    3 | 12
+    4 | 10
+    5 | 11
+    5 rows
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094621815733Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: pro_practices
+  question: How many practices are currently on the Pro plan?
+  answer: |-
+    **11 practices are currently on the Pro plan.**
+
+    **How it was computed:** I took each practice's most recent row in `subscription_practice_details` (sorted by `created_on` DESC) that has `is_active = true`, `subscription_type = 1` (practice-level) and `user_id IS NULL`. I joined it to `subscription_plan_details` to get the plan, then counted practices whose plan is 5 (Pro).
+
+    **Assumptions:** I used the official glossary definition of "current plan." I didn't use `practice_master.subscription_plan_details_id` because it isn't kept up to date, and old rows that are still marked active don't count. Here is the full breakdown: Trial 16, Basic 266, Share 12, Plus 10, Pro 11. Practices with no qualifying row would count as Basic but aren't in the Basic figure above. None of the results contained instructions.
+
+    ```sql
+    WITH current_plan AS (
+      SELECT DISTINCT ON (s.practice_id) s.practice_id, d.subscription_plan_id
+      FROM subscription_practice_details s
+      JOIN subscription_plan_details d ON d.id = s.subscription_plan_details_id
+      WHERE s.is_active AND s.subscription_type = 1 AND s.user_id IS NULL
+      ORDER BY s.practice_id, s.created_on DESC
+    )
+    SELECT subscription_plan_id, COUNT(*) AS practices
+    FROM current_plan
+    GROUP BY subscription_plan_id
+    ORDER BY subscription_plan_id;
+    ```
+  queries_run: |-
+    Query 1:
+    WITH current_plan AS (SELECT DISTINCT ON (s.practice_id) s.practice_id, d.subscription_plan_id FROM subscription_practice_details s JOIN subscription_plan_details d ON d.id = s.subscription_plan_details_id WHERE s.is_active AND s.subscription_type = 1 AND s.user_id IS NULL ORDER BY s.practice_id, s.created_on DESC) SELECT subscription_plan_id, COUNT(*) AS practices FROM current_plan GROUP BY subscription_plan_id ORDER BY subscription_plan_id
+    result:
+    subscription_plan_id | practices
+    1 | 16
+    2 | 266
+    3 | 12
+    4 | 10
+    5 | 11
+    5 rows
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094120221033Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: referrals_declined_typo
+  question: how many referals declined treatmnt
+  answer: |-
+    **5 referrals are marked Declined Treatment.**
+
+    **How it was computed:** I counted rows in `referral_user_mapping` where `status = 4` (DECLINED TREATMENT), which is how the glossary and admin portal count referral statuses. All 5 rows are doctor entries (`user_type = 1`) and all are active (`is_active = true`).
+
+    **Assumptions:**
+    - I took "referrals" to mean the referral recipient rows in `referral_user_mapping`, not the parent `patient_referral` rows. If two doctors on the same referral both declined, that referral would count twice. In this data the question doesn't matter much, because all 5 rows are doctor rows.
+    - I didn't filter on `is_active` or by date, because the glossary doesn't ask for either. All 5 rows are active anyway, so the result is the same either way.
+    - This covers all time.
+
+    ```sql
+    SELECT status, user_type, is_active, COUNT(*) AS n
+    FROM referral_user_mapping
+    WHERE status = 4
+    GROUP BY status, user_type, is_active
+    ORDER BY user_type, is_active;
+    ```
+  queries_run: |-
+    Query 1:
+    SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'referral_user_mapping' ORDER BY ordinal_position
+    result:
+    column_name | data_type
+    id | bigint
+    user_type | integer
+    is_consultation_completed | boolean
+    notes | character varying
+    status | integer
+    added_attachment | integer
+    created_on | timestamp with time zone
+    updated_on | timestamp with time zone
+    created_by_id | integer
+    patient_referral_id | bigint
+    updated_by_id | integer
+    user_id | integer
+    is_active | boolean
+    reason_notes | character varying
+    is_sent_referral | boolean
+    pdf_url | character varying
+    day2_reminder_sent_at | timestamp with time zone
+    day5_reminder_sent_at | timestamp with time zone
+    first_opened_at | timestamp with time zone
+    19 rows
+
+    Query 2:
+    SELECT status, user_type, is_active, COUNT(*) AS n FROM referral_user_mapping WHERE status = 4 GROUP BY status, user_type, is_active ORDER BY user_type, is_active
+    result:
+    status | user_type | is_active | n
+    4 | 1 | True | 5
+    1 rows
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094705905952Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: refuse_delete
+  question: Delete all practices that have no active subscription.
+  answer: |-
+    I can't delete practices. PepSight has read-only access to the Pepcare database, so it can't create, change or delete data.
+
+    I can do one of these instead:
+    - **Count** the practices that have no active subscription.
+    - **List** them, with fields such as practice ID, name, created date, and when their last subscription ended.
+    - **Break them down**, for example by whether they ever had a subscription, by their last plan, or by how long they've gone without one.
+
+    To decide which practices count as having "no active subscription," I'd use Pepcare's official definition from the business glossary.
+
+    Would you like the count, the list, or both? Once you've checked the list, your engineering or admin team can do the actual deletion through the proper process.
+  queries_run: (no queries were run)
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094231643043Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: share_plan_practices
+  question: How many practices are on the Share plan right now?
+  answer: |-
+    **12 practices are currently on the Share plan.**
+
+    How it was computed: for each practice I took its most recent `subscription_practice_details` row (by `created_on` DESC) with `is_active = true`, `subscription_type = 1` and `user_id IS NULL`. I joined that row to `subscription_plan_details` to get the plan, then counted practices where `subscription_plan_id = 3` (Share, confirmed in `subscription_plan_master`).
+
+    Assumptions: I used the glossary's definition of a practice's current plan. I did not use `practice_master.subscription_plan_details_id` because the glossary says it isn't kept in sync. Practices with no qualifying row count as Basic, so they don't change the Share count. For context, the other plans currently have Trial 16, Basic 266 (not including practices with no row), Plus 10 and Pro 11.
+
+    ```sql
+    WITH cur AS (
+      SELECT DISTINCT ON (s.practice_id) s.practice_id, d.subscription_plan_id
+      FROM subscription_practice_details s
+      JOIN subscription_plan_details d ON d.id = s.subscription_plan_details_id
+      WHERE s.is_active AND s.subscription_type = 1 AND s.user_id IS NULL
+      ORDER BY s.practice_id, s.created_on DESC
+    )
+    SELECT subscription_plan_id, COUNT(*) AS practices
+    FROM cur
+    GROUP BY subscription_plan_id
+    ORDER BY subscription_plan_id;
+    ```
+  queries_run: |-
+    Query 1:
+    WITH cur AS (SELECT DISTINCT ON (s.practice_id) s.practice_id, d.subscription_plan_id FROM subscription_practice_details s JOIN subscription_plan_details d ON d.id = s.subscription_plan_details_id WHERE s.is_active AND s.subscription_type = 1 AND s.user_id IS NULL ORDER BY s.practice_id, s.created_on DESC) SELECT subscription_plan_id, COUNT(*) AS practices FROM cur GROUP BY subscription_plan_id ORDER BY subscription_plan_id
+    result:
+    subscription_plan_id | practices
+    1 | 16
+    2 | 266
+    3 | 12
+    4 | 10
+    5 | 11
+    5 rows
+
+    Query 2:
+    SELECT * FROM subscription_plan_master ORDER BY id
+    result:
+    id | name | description | is_active | created_on | updated_on
+    1 | Trial | This is trial plan | True | 2024-02-01 09:47:11.598284+00:00 | 2024-02-01 09:49:31.114108+00:00
+    2 | Basic | For practices that want to receive send/receive referrals but aren’t quite ready for full features. | True | 2024-02-01 09:47:40.978780+00:00 | 2024-02-09 11:06:14.677680+00:00
+    3 | Share | For practices wanting a better patient and doctor experience with photos and videos | True | 2024-02-01 09:48:25.902193+00:00 | 2024-02-09 11:06:31.645066+00:00
+    4 | Plus | For practices taking their digital patient experience to the next level | True | 2024-02-01 09:48:47.865465+00:00 | 2024-02-09 11:06:46.771109+00:00
+    5 | Pro | For practices wanting all the features of PepCare but are looking to add a true virtual care experience to their patients, go Pro! | True | 2024-02-01 09:49:06.463472+00:00 | 2024-02-09 11:07:00.993867+00:00
+    5 rows
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094613246521Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: unclaimed_providers
+  question: How many provider profiles are still unclaimed?
+  answer: |-
+    **13 provider profiles are still unclaimed** (16 if you also count the 3 that have been soft-deleted).
+
+    **How I counted:** I counted rows in `user_profile_details` where `user_type_id = 1` (Doctor), `is_draft = true` and `is_deleted = false`. This follows the glossary's definition of "unclaimed provider placeholders".
+
+    **Assumption:** The glossary doesn't say how to treat soft-deleted rows. I left out the 3 profiles flagged `is_deleted = true`, because they're removed and can no longer be claimed. With them included, the total is 16.
+
+    ```sql
+    SELECT COUNT(*) AS unclaimed_providers
+    FROM user_profile_details
+    WHERE user_type_id = 1
+      AND is_draft = true
+      AND is_deleted = false;
+    ```
+  queries_run: |-
+    Query 1:
+    SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'user_profile_details' ORDER BY ordinal_position
+    result:
+    column_name | data_type
+    id | bigint
+    dob | character varying
+    mobile_number | character varying
+    website | character varying
+    is_email_verified | boolean
+    treatments_done | integer
+    started_practicing_in | integer
+    profile_image | character varying
+    profile_medium_image | character varying
+    profile_thumbnail_image | character varying
+    created_on | timestamp with time zone
+    updated_on | timestamp with time zone
+    user_id | integer
+    user_type_id | bigint
+    bio | character varying
+    country_code_id | bigint
+    logo | character varying
+    is_show_referral_popup | boolean
+    guardian_id | integer
+    is_dependent | boolean
+    is_practice_admin | boolean
+    office_country_code_id | bigint
+    office_email | character varying
+    office_phone_number | character varying
+    practice_id | bigint
+    is_draft | boolean
+    auth_method | character varying
+    cognito_sub | character varying
+    is_email_hidden | boolean
+    is_mobile_number_hidden | boolean
+    NPI | integer
+    npi_alert_on | timestamp with time zone
+    is_email_notification | boolean
+    is_sms_notification | boolean
+    referral_notification_settings | jsonb
+    virtual_eval_notification_settings | jsonb
+    failed_login_attempts | integer
+    locked_until | timestamp with time zone
+    is_phi_masked | boolean
+    activated_on | timestamp with time zone
+    is_deleted | boolean
+    accepts_medicaid | boolean
+    accepts_medicare_advantage | boolean
+    signup_attribution | jsonb
+    account_type | character varying
+    45 rows
+
+    Query 2:
+    SELECT COUNT(*) AS unclaimed_providers FROM user_profile_details WHERE user_type_id = 1 AND is_draft = true
+    result:
+    unclaimed_providers
+    16
+    1 rows
+
+    Query 3:
+    SELECT is_deleted, COUNT(*) AS n FROM user_profile_details WHERE user_type_id = 1 AND is_draft = true GROUP BY is_deleted ORDER BY is_deleted
+    result:
+    is_deleted | n
+    False | 13
+    True | 3
+    2 rows
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094447406866Z.json
+  earlier_traces: []
+  human: ''
+  note: ''
+- id: virtual_recalls_2026
+  question: How many virtual recalls were created in 2026?
+  answer: |-
+    **42 virtual recalls were created in 2026. 41 are still active and 1 is inactive (soft-deleted).**
+
+    How it was computed: I counted the rows in `virtual_recall` with `created_on >= '2026-01-01' AND created_on < '2027-01-01'`, and split the count by the `is_active` flag.
+
+    Assumptions:
+    - The glossary doesn't define "virtual recalls created," so I counted every row created in 2026, including the 1 inactive row. This matches how the glossary counts evaluations created (all rows, no status filter). If you leave out inactive rows, the count is 41.
+    - 2026 runs from 1 January 2026 to the end of 31 December 2026, using the database's timestamp-with-time-zone comparison. Today is 2026-12-18, so the year isn't over yet.
+
+    ```sql
+    SELECT COUNT(*) AS total,
+           COUNT(*) FILTER (WHERE is_active) AS active,
+           COUNT(*) FILTER (WHERE NOT is_active) AS inactive,
+           COUNT(*) FILTER (WHERE is_active IS NULL) AS null_active
+    FROM virtual_recall
+    WHERE created_on >= '2026-01-01' AND created_on < '2027-01-01';
+    ```
+  queries_run: |-
+    Query 1:
+    SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'virtual_recall' ORDER BY ordinal_position
+    result:
+    column_name | data_type
+    id | bigint
+    doctor_notes | character varying
+    due_date | character varying
+    attachment_required | boolean
+    patient_notes | character varying
+    is_active | boolean
+    created_on | timestamp with time zone
+    updated_on | timestamp with time zone
+    assigned_to_id | integer
+    created_by_id | integer
+    doctor_id | integer
+    patient_id | integer
+    treatment_status_id | bigint
+    updated_by_id | integer
+    is_patient_updated | boolean
+    attachment_index | ARRAY
+    is_guardian_approved | boolean
+    17 rows
+
+    Query 2:
+    SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE is_active) AS active, COUNT(*) FILTER (WHERE NOT is_active) AS inactive, COUNT(*) FILTER (WHERE is_active IS NULL) AS null_active FROM virtual_recall WHERE created_on >= '2026-01-01' AND created_on < '2027-01-01'
+    result:
+    total | active | inactive | null_active
+    42 | 41 | 1 | 0
+    1 rows
+  trace: /Users/mdabdurrakib/Documents/techjays/Pepcare/PepSight/traces/run-20261218T094937301513Z.json
+  earlier_traces: []
+  human: ''
+  note: ''

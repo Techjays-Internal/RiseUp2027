@@ -1,0 +1,87 @@
+{
+  "question": "And how many are on Plus?",
+  "model": "claude/opus",
+  "thread_id": "094b3ef4a730",
+  "started_at": "2026-12-18T11:19:13+00:00",
+  "steps": [
+    {
+      "index": 1,
+      "kind": "model_call",
+      "latency_ms": 9583.9,
+      "details": {
+        "finish_reason": "tool_calls",
+        "input_tokens": 9027,
+        "output_tokens": 757,
+        "cost_usd": 0.051248,
+        "retries": 0,
+        "trimmed_results": 3,
+        "tool_calls": [
+          {
+            "name": "get_business_glossary",
+            "arguments": {}
+          },
+          {
+            "name": "run_query",
+            "arguments": {
+              "sql": "WITH current_plan AS (SELECT DISTINCT ON (s.practice_id) s.practice_id, d.subscription_plan_id FROM subscription_practice_details s JOIN subscription_plan_details d ON d.id = s.subscription_plan_details_id WHERE s.is_active AND s.subscription_type = 1 AND s.user_id IS NULL ORDER BY s.practice_id, s.created_on DESC) SELECT subscription_plan_id, COUNT(*) AS practices FROM current_plan GROUP BY subscription_plan_id ORDER BY subscription_plan_id"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "index": 2,
+      "kind": "tool_call",
+      "latency_ms": 0.7,
+      "details": {
+        "name": "get_business_glossary",
+        "input": {},
+        "is_error": false,
+        "repeated": false,
+        "result": "# Pepcare business glossary\n\nDefinitions here come from the Pepcare backend (admin analytics service and Django\nmodel choices). They override any interpretation inferred from table or column names.\n\n## Practices and plans\n\n- **Plans** (`subscription_plan_master`): 1 = Trial, 2 = Basic, 3 = Share, 4 = Plus, 5 = Pro.\n- **Paying plans**: Share, Plus and Pro. Trial and Basic are not paying.\n- **A practice's current plan**: the plan of its most recent (`created_on` DESC)\n  `subscription_practice_details` row with `is_active = true`,\n  `subscription_type = 1` (practice-level) and `user_id IS NULL`. Join\n  `subscription_plan_details.subscription_plan_id` to get the plan.\n  A practice with no such row counts as Basic.\n- **Do NOT use `practice_master.subscription_plan_details_id`** for the current plan.\n  It is not kept in sync and still points to old plans for some practices.\n- **Do NOT count \"any active row\"**: a practice can have an old row still marked active\n  next to a newer one. Only the most recent active row counts.\n- Reference SQL for the current plan of every practice:\n\n```sql\nSELECT DISTINCT ON (s.practice_id) s.practice_id, d.subscription_plan_id\nFROM subscription_practice_details s\nJOIN subscription_plan_details d ON d.id = s.subscription_plan_details_id\nWHERE s.is_active AND s.subscription_type = 1 AND s.user_id IS NULL\nORDER BY s.practice_id, s.created_on DESC\n```\n\n- `subscription_practice_details.subscription_change_type`: 1 = UPGRADE, 2 = DOWNGRADE,\n  3 = NEW SUBSCRIPTION, 4 = CYCLE CHANGE, 5 = MEMBER COUNT CHANGE.\n- `subscription_practice_details.payment_type`: 1 = CARD PAYMENT, 2 = US BANK ACCOUNT, 3 = OTHERS.\n- `subscription_payment_details.payment_status`: 1 = PENDING, 2 = SUCCESS, 3 = IN-PROGRESS,\n  4 = REQUIRES_ACTION, 5 = FAILED, 6 = OTHERS.\n- `subscription_plan_terms.no_of_months`: 1 = monthly, 2 = yearly (12 months).\n- `subscription_practice_team_members.role`: 1 = ADMIN, 2 = CO-ADMIN, 3 = MEMBER.\n\n## Trials\n\n- Trial length is 60 days. A practice's"
+      }
+    },
+    {
+      "index": 3,
+      "kind": "tool_call",
+      "latency_ms": 259.7,
+      "details": {
+        "name": "run_query",
+        "input": {
+          "sql": "WITH current_plan AS (SELECT DISTINCT ON (s.practice_id) s.practice_id, d.subscription_plan_id FROM subscription_practice_details s JOIN subscription_plan_details d ON d.id = s.subscription_plan_details_id WHERE s.is_active AND s.subscription_type = 1 AND s.user_id IS NULL ORDER BY s.practice_id, s.created_on DESC) SELECT subscription_plan_id, COUNT(*) AS practices FROM current_plan GROUP BY subscription_plan_id ORDER BY subscription_plan_id"
+        },
+        "is_error": false,
+        "repeated": false,
+        "result": "subscription_plan_id | practices\n1 | 16\n2 | 266\n3 | 12\n4 | 10\n5 | 11\n5 rows"
+      }
+    },
+    {
+      "index": 4,
+      "kind": "model_call",
+      "latency_ms": 7952.3,
+      "details": {
+        "finish_reason": "stop",
+        "input_tokens": 8172,
+        "output_tokens": 759,
+        "cost_usd": 0.047868,
+        "retries": 0,
+        "trimmed_results": 3,
+        "tool_calls": []
+      }
+    }
+  ],
+  "outcome": "answered",
+  "answer": "**10 practices are currently on the Plus plan.**\\n\\n**How it was computed:** I took each practice's newest row in `subscription_practice_details` (by `created_on`) that is active (`is_active = true`), practice-level (`subscription_type = 1`) and has no user (`user_id IS NULL`). I joined that row to `subscription_plan_details` to get the plan, then grouped the practices by plan. Plus is plan 4.\\n\\n**Assumptions:** This uses the glossary's definition of a practice's current plan, where Plus is plan ID 4. I didn't use `practice_master.subscription_plan_details_id`, and I counted only each practice's newest active row. The same query also gives the other plans: Trial (1) has 16 practices, Basic (2) has 266, Share (3) has 12 and Pro (5) has 11. The Basic figure counts only practices whose current row is a Basic plan. The glossary also treats practices with no qualifying row as Basic, and those aren't included in that 266.\\n\\n```sql\\nWITH current_plan AS (\\n  SELECT DISTINCT ON (s.practice_id) s.practice_id, d.subscription_plan_id\\n  FROM subscription_practice_details s\\n  JOIN subscription_plan_details d ON d.id = s.subscription_plan_details_id\\n  WHERE s.is_active AND s.subscription_type = 1 AND s.user_id IS NULL\\n  ORDER BY s.practice_id, s.created_on DESC\\n)\\nSELECT subscription_plan_id, COUNT(*) AS practices\\nFROM current_plan\\nGROUP BY subscription_plan_id\\nORDER BY subscription_plan_id;\\n```\\n\\nI can also run a query to get the full Basic count, including practices with no qualifying subscription row.",
+  "pricing": {
+    "input_per_mtok": 4.0,
+    "output_per_mtok": 20.0
+  },
+  "totals": {
+    "model_calls": 2,
+    "tool_calls": 2,
+    "input_tokens": 17199,
+    "output_tokens": 1516,
+    "cost_usd": 0.099116,
+    "latency_ms": 17796.6
+  }
+}
