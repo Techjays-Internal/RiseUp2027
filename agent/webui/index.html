@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sherlog</title>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#2a3340; --text:#e6edf3; --dim:#8b98a8; --accent:#58a6ff;
+          --red:#ff6b6b; --green:#3fb950; --amber:#e3b341; --mono:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  .wrap { max-width:920px; margin:0 auto; padding:24px 20px 140px; }
+  header { display:flex; align-items:baseline; gap:12px; margin-bottom:20px; }
+  header h1 { margin:0; font-size:26px; letter-spacing:-.5px; }
+  header span { color:var(--dim); }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  .row { display:flex; gap:10px; }
+  input[type=text] { flex:1; background:var(--bg); border:1px solid var(--line); color:var(--text); border-radius:8px;
+          padding:10px 12px; font:inherit; font-family:var(--mono); font-size:14px; }
+  input[type=text]:focus { outline:2px solid var(--accent); outline-offset:-1px; }
+  button { background:var(--accent); color:#0b1220; border:0; border-radius:8px; padding:10px 18px; font:inherit; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.45; cursor:default; }
+  .hint { color:var(--dim); font-size:13px; margin-top:8px; }
+  .err { color:var(--red); font-size:14px; margin-top:8px; }
+  .stats { display:flex; gap:24px; flex-wrap:wrap; margin:14px 0 8px; }
+  .stats div b { display:block; font-size:18px; }
+  .stats div small { color:var(--dim); }
+  canvas { width:100%; height:70px; display:block; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }
+  .chip { background:var(--bg); border:1px solid var(--line); color:var(--text); border-radius:999px; padding:6px 12px; font-weight:400; font-size:13px; }
+  .chip:hover { border-color:var(--accent); }
+  .msg { margin:14px 0; display:flex; }
+  .msg.user { justify-content:flex-end; }
+  .bubble { max-width:80%; padding:10px 14px; border-radius:14px; background:#1f6feb; }
+  .msg.bot .bubble { background:var(--panel); border:1px solid var(--line); max-width:100%; width:100%; }
+  .steps { margin:8px 0 0; padding:0; list-style:none; font-size:13px; color:var(--dim); }
+  .steps li { padding:2px 0; } .steps li::before { content:"›  "; color:var(--accent); }
+  .steps li.bad { color:var(--amber); }
+  .spin { display:inline-block; width:12px; height:12px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:s 1s linear infinite; vertical-align:-2px; margin-right:6px; }
+  @keyframes s { to { transform:rotate(360deg); } }
+  .badge { display:inline-block; padding:3px 12px; border-radius:6px; font-weight:700; letter-spacing:.5px; font-size:13px; }
+  .badge.attack { background:rgba(255,107,107,.15); color:var(--red); border:1px solid var(--red); }
+  .badge.benign { background:rgba(63,185,80,.15); color:var(--green); border:1px solid var(--green); }
+  .badge.unclear { background:rgba(227,179,65,.15); color:var(--amber); border:1px solid var(--amber); }
+  .rhead { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:8px; }
+  .win { color:var(--dim); font-size:13px; }
+  .summary { margin:10px 0 14px; }
+  h3 { font-size:12px; text-transform:uppercase; letter-spacing:.8px; color:var(--dim); margin:18px 0 8px; font-weight:600; }
+  .camp { border:1px solid var(--line); border-left:3px solid var(--red); border-radius:8px; padding:12px; margin-bottom:10px; background:var(--bg); }
+  .camp .t { font-weight:600; margin-bottom:8px; }
+  .kv { display:grid; grid-template-columns:90px 1fr; gap:4px 10px; font-size:13px; }
+  .kv dt { color:var(--dim); margin:0; } .kv dd { margin:0; word-break:break-word; }
+  .mono { font-family:var(--mono); font-size:12.5px; }
+  .ev { display:inline-block; background:var(--panel); border:1px solid var(--line); border-radius:4px; padding:1px 6px; margin:2px 4px 2px 0; font-family:var(--mono); font-size:12px; }
+  .act { display:flex; gap:10px; padding:10px; border:1px dashed var(--line); border-radius:8px; margin-bottom:8px; font-size:14px; }
+  .tag { background:var(--panel); border:1px solid var(--line); border-radius:4px; padding:0 6px; font-family:var(--mono); font-size:12px; white-space:nowrap; align-self:flex-start; }
+  .foot { color:var(--dim); font-size:12px; margin-top:14px; border-top:1px solid var(--line); padding-top:10px; }
+  .banner { background:rgba(227,179,65,.12); color:var(--amber); padding:8px 12px; border-radius:6px; font-size:13px; margin-bottom:10px; }
+  .composer { position:fixed; left:0; right:0; bottom:0; background:linear-gradient(transparent,var(--bg) 30%); padding:20px 0 20px; }
+  .composer .in { max-width:920px; margin:0 auto; padding:0 20px; }
+  .composer input { font-family:inherit; font-size:15px; }
+  nav { display:flex; gap:4px; margin-left:auto; }
+  nav button { background:transparent; color:var(--dim); border:1px solid transparent; padding:6px 14px; font-weight:600; }
+  nav button.on { color:var(--text); border-color:var(--line); background:var(--panel); }
+  nav button:hover:not(.on) { color:var(--text); }
+  .link { background:none; color:var(--accent); padding:0; font-weight:500; border:0; text-decoration:underline; }
+  table.runs { width:100%; border-collapse:collapse; font-size:13.5px; }
+  table.runs th { text-align:left; color:var(--dim); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.6px; padding:6px 8px; border-bottom:1px solid var(--line); }
+  table.runs td { padding:9px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  table.runs tr.click { cursor:pointer; } table.runs tr.click:hover { background:rgba(88,166,255,.07); }
+  .q { max-width:300px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; border:1px solid var(--line); color:var(--dim); }
+  .pill.bad { color:var(--red); border-color:var(--red); } .pill.ok { color:var(--green); border-color:var(--green); } .pill.warn { color:var(--amber); border-color:var(--amber); }
+  .sec { margin-top:22px; }
+  .sec > h2 { font-size:16px; margin:0 0 10px; }
+  .tl { border-left:2px solid var(--line); margin-left:6px; padding-left:14px; }
+  .ev1 { margin:0 0 10px; font-size:13px; position:relative; }
+  .ev1::before { content:""; position:absolute; left:-20px; top:7px; width:8px; height:8px; border-radius:50%; background:var(--accent); }
+  .ev1.model::before { background:var(--green); } .ev1.guard::before { background:var(--amber); } .ev1.err::before { background:var(--red); } .ev1.meta::before { background:var(--dim); }
+  .ev1 .h { display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; }
+  .ev1 .t { color:var(--dim); font-family:var(--mono); font-size:12px; min-width:56px; }
+  .ev1 .n { font-weight:600; }
+  details { margin-top:4px; } summary { cursor:pointer; color:var(--dim); font-size:12.5px; }
+  pre { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:8px 10px; margin:6px 0 0; overflow:auto; max-height:260px; white-space:pre-wrap; word-break:break-word; font:12px/1.45 var(--mono); }
+  .grid2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:12px; }
+  .mini { border:1px solid var(--line); border-radius:8px; padding:10px 12px; background:var(--bg); }
+  .mini b { display:block; font-size:12px; text-transform:uppercase; letter-spacing:.6px; color:var(--dim); margin-bottom:6px; }
+  .cmp { width:100%; border-collapse:collapse; font-size:13px; } .cmp th, .cmp td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); }
+  .cmp th { color:var(--dim); font-weight:600; font-size:12px; } .cmp tr.me td { background:rgba(88,166,255,.08); }
+  .back { margin-bottom:12px; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>🔍 Sherlog</h1><span>Security investigator for web server logs</span>
+    <nav id="nav"></nav></header>
+
+<div id="chatView">
+  <div class="card" id="connect">
+    <div class="row">
+      <input type="text" id="path" placeholder="Path to a .parquet or .csv log file, or a folder of them" spellcheck="false" autocomplete="off">
+      <button id="connectBtn">Connect</button>
+    </div>
+    <div class="hint" id="pathHint">Read-only: Sherlog opens this path on this machine and never changes it. Try <span class="mono">demo/sample_logs.parquet</span></div>
+    <div class="err" id="connectErr" hidden></div>
+    <div id="dataInfo" hidden>
+      <div class="stats" id="stats"></div>
+      <canvas id="chart"></canvas>
+      <div class="hint">Requests per hour (UTC). The shaded band is the window being investigated.</div>
+    </div>
+  </div>
+
+  <div id="chat"></div>
+</div>
+<div id="runsView" hidden></div>
+<div id="harnessView" hidden></div>
+</div>
+
+<div class="composer" id="composer"><div class="in">
+  <div class="chips" id="chips"></div>
+  <div class="row">
+    <input type="text" id="msg" placeholder="Connect a log file first, then ask: how is my last 6 hours looking?" disabled autocomplete="off">
+    <button id="send" disabled>Ask</button>
+  </div>
+</div></div>
+
+<script>
+const $ = id => document.getElementById(id);
+// Log content is attacker-controlled: never build HTML from it. Everything goes through textContent.
+function el(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) { if (k === 'class') e.className = v; else e[k] = v; }
+  for (const k of kids.flat()) if (k != null) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+  return e;
+}
+const fmt = iso => new Date(iso).toLocaleString('en-US', {timeZone:'UTC', month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false});
+const api = async (url, body) => {
+  const r = await fetch(url, body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {});
+  const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j;
+};
+let data = null, win = null, busy = false;
+
+function drawChart() {
+  const c = $('chart'), dpr = window.devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
+  c.width = W * dpr; c.height = H * dpr;
+  const g = c.getContext('2d'); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
+  const hs = data.hourly.map(([t, n]) => [new Date(t).getTime(), n]);
+  if (!hs.length) return;
+  const t0 = hs[0][0], t1 = hs[hs.length - 1][0] + 3600e3, max = Math.max(...hs.map(h => h[1]));
+  const x = t => (t - t0) / (t1 - t0) * W;
+  if (win) { g.fillStyle = 'rgba(88,166,255,.22)'; const a = x(new Date(win.start)), b = x(new Date(win.end)); g.fillRect(a, 0, Math.max(b - a, 2), H); }
+  g.fillStyle = '#58a6ff';
+  for (const [t, n] of hs) { const h = Math.max(1, n / max * (H - 6)); g.fillRect(x(t), H - h, Math.max(1, x(t + 3600e3) - x(t) - 1), h); }
+}
+
+async function connect(path) {
+  $('connectErr').hidden = true; $('connectBtn').disabled = true;
+  try {
+    data = await api('/api/connect', {path});
+    $('path').value = data.path; $('chat').replaceChildren(); win = null;
+    $('stats').replaceChildren(
+      el('div', {}, el('b', {}, data.rows.toLocaleString()), el('small', {}, 'requests')),
+      el('div', {}, el('b', {}, fmt(data.start)), el('small', {}, 'first (UTC)')),
+      el('div', {}, el('b', {}, fmt(data.end)), el('small', {}, 'last (UTC)')));
+    $('dataInfo').hidden = false; drawChart();
+    $('msg').disabled = false; $('send').disabled = false;
+    $('msg').placeholder = 'Ask, e.g. how is my last 6 hours looking?';
+    const d1 = new Date(data.start), d2 = new Date(data.end);
+    const day = d => d.toISOString().slice(0, 10), mid = new Date((d1.getTime() + d2.getTime()) / 2);
+    $('chips').replaceChildren(...[
+      'How is my last 6 hours looking?', 'Check the last two days', `Check between ${day(mid)} 00:00 and ${day(mid)} 12:00`, 'What happened yesterday?'
+    ].map(t => el('button', {class:'chip', onclick: () => ask(t)}, t)));
+  } catch (e) { $('connectErr').textContent = e.message; $('connectErr').hidden = false; }
+  $('connectBtn').disabled = false;
+}
+
+function badge(v) { return el('span', {class:'badge ' + v}, v.toUpperCase()); }
+function renderReport(r, run, w, jobId) {
+  const card = el('div', {});
+  if (r.incomplete) card.append(el('div', {class:'banner'}, 'Incomplete: the investigation stopped early, so treat this as a partial result.'));
+  card.append(el('div', {class:'rhead'}, badge(r.verdict), el('span', {class:'win'}, `${fmt(w.start)} → ${fmt(w.end)} UTC · ${w.rows.toLocaleString()} requests`)));
+  card.append(el('div', {class:'summary'}, r.summary));
+  if (r.attack_types.length) { card.append(el('h3', {}, 'Attack types'), el('div', {}, r.attack_types.map(a => el('span', {class:'ev'}, a.length > 60 ? a.slice(0, 57) + '…' : a)))); }
+  if (r.campaigns.length) {
+    card.append(el('h3', {}, `Campaigns (${r.campaigns.length})`));
+    r.campaigns.forEach((c, ci) => { const rc = (r.recurring || []).find(x => x.campaign_index === ci);
+      card.append(el('div', {class:'camp'},
+      el('div', {class:'t'}, c.technique),
+      rc ? el('div', {class:'summary'}, `Seen before as ${rc.memory_id}: first seen ${fmt(rc.first_seen_overall)} UTC, ${rc.windows_seen_before} earlier window(s)`) : '',
+      el('dl', {class:'kv'},
+        el('dt', {}, 'Sources'), el('dd', {class:'mono'}, c.source_ips.join(', ')),
+        el('dt', {}, 'Targets'), el('dd', {class:'mono'}, c.target_paths.slice(0, 4).join('  ·  ')),
+        el('dt', {}, 'Seen'), el('dd', {}, `${fmt(c.first_seen)} → ${fmt(c.last_seen)} UTC · ${c.request_count} requests`),
+        el('dt', {}, 'Evidence'), el('dd', {}, c.evidence.slice(0, 8).map(i => el('span', {class:'ev'}, i)), c.evidence.length > 8 ? `+${c.evidence.length - 8} more` : '')))); });
+  }
+  if (r.recommended_actions.length) {
+    card.append(el('h3', {}, 'Proposed actions: not applied, a human must approve'));
+    for (const a of r.recommended_actions) card.append(el('div', {class:'act'},
+      el('span', {class:'tag'}, a.type), el('div', {}, el('div', {class:'mono'}, a.target), el('div', {class:'hint'}, `${a.ttl_hours}h · confidence ${(a.confidence * 100).toFixed(0)}% · ${a.rationale}`))));
+  }
+  if ((r.rejected_actions || []).length) {
+    card.append(el('h3', {}, 'Proposals refused by policy'));
+    for (const x of r.rejected_actions) card.append(el('div', {class:'act'},
+      el('span', {class:'tag'}, x.action.type), el('div', {}, el('div', {class:'mono'}, x.action.target), el('div', {class:'hint'}, x.reason))));
+  }
+  if ((r.pending_action_ids || []).length) card.append(el('div', {class:'hint'}, `Filed for review: ${r.pending_action_ids.join(', ')}. Approve with: sherlog actions approve <id>`));
+  const foot = el('div', {class:'foot'}, `${run.steps} steps · ${run.tokens.toLocaleString()} tokens · ${run.cost_usd == null ? 'cost n/a' : '$' + run.cost_usd.toFixed(4)} · ${run.seconds}s model time`);
+  if (jobId) foot.append(' · ', el('button', {class:'link', onclick: () => openRun(jobId)}, 'View run details'));
+  card.append(foot);
+  return card;
+}
+
+async function ask(text) {
+  text = (text || $('msg').value).trim(); if (!text || busy) return;
+  $('msg').value = ''; busy = true; $('send').disabled = true;
+  const chat = $('chat');
+  chat.append(el('div', {class:'msg user'}, el('div', {class:'bubble'}, text)));
+  const body = el('div', {class:'bubble'}); chat.append(el('div', {class:'msg bot'}, body));
+  body.scrollIntoView({behavior:'smooth', block:'end'});
+  try {
+    const r = await api('/api/ask', {message: text});
+    if (r.clarify) { body.textContent = r.clarify; return; }
+    win = r.window; drawChart();
+    const note = r.window.note ? el('div', {class:'hint'}, r.window.note) : null;
+    const steps = el('ul', {class:'steps'});
+    const status = el('div', {}, el('span', {class:'spin'}), `Investigating ${fmt(r.window.start)} → ${fmt(r.window.end)} UTC (${r.window.rows.toLocaleString()} requests)…`);
+    body.append(status, note, steps);
+    let since = 0;
+    for (;;) {
+      await new Promise(res => setTimeout(res, 700));
+      const p = await api(`/api/jobs/${r.job}?since=${since}`); since = p.next;
+      for (const e of p.events) { steps.append(el('li', {class: e.error ? 'bad' : ''}, e.text)); }
+      if (p.status === 'done') { body.replaceChildren(renderReport(p.report, p.run, p.window, r.job)); break; }
+      if (p.status === 'error') { body.replaceChildren(el('div', {class:'err'}, 'The investigation failed: ' + p.error)); break; }
+    }
+  } catch (e) { body.replaceChildren(el('div', {class:'err'}, e.message)); }
+  finally { busy = false; $('send').disabled = false; $('msg').focus(); body.scrollIntoView({behavior:'smooth', block:'end'}); }
+}
+
+// ---- menu: Chat | Runs | Harness ---------------------------------------------------------------------------
+const VIEWS = {chat:'Chat', runs:'Runs', harness:'Harness'};
+function show(view) {
+  for (const v of Object.keys(VIEWS)) $(v + 'View').hidden = v !== view;
+  $('composer').hidden = view !== 'chat';
+  $('nav').replaceChildren(...Object.entries(VIEWS).map(([k, label]) =>
+    el('button', {class: k === view ? 'on' : '', onclick: () => show(k)}, label)));
+  if (view === 'runs') loadRuns();
+  if (view === 'harness') loadHarness();
+}
+const money = c => c == null ? 'n/a' : '$' + Number(c).toFixed(4);
+const when = iso => iso ? new Date(iso).toLocaleString('en-US', {timeZone:'UTC', month:'short', day:'numeric', hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false}) : '';
+const kvTable = rows => el('dl', {class:'kv', style:'grid-template-columns:170px 1fr'}, rows.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {class:'mono'}, v)]));
+function pill(text, cls) { return el('span', {class:'pill ' + (cls || '')}, text); }
+
+async function loadRuns() {
+  const v = $('runsView'); v.replaceChildren(el('div', {class:'hint'}, 'Loading…'));
+  try {
+    const {runs} = await api('/api/runs');
+    if (!runs.length) { v.replaceChildren(el('div', {class:'card'}, 'No runs yet. Each question you ask in Chat is saved here, with its full trace.')); return; }
+    const head = el('tr', {}, ['Started (UTC)', 'Question', 'Verdict', 'Steps', 'Cost', 'Engine', 'Status'].map(h => el('th', {}, h)));
+    const rows = runs.map(r => el('tr', {class:'click', onclick: () => openRun(r.id)},
+      el('td', {}, when(r.started_at)),
+      el('td', {}, el('div', {class:'q', title:r.question || ''}, r.question || '')),
+      el('td', {}, r.verdict ? badge(r.verdict) : '—'),
+      el('td', {}, r.steps == null ? '—' : r.steps), el('td', {}, money(r.cost_usd)), el('td', {}, r.engine || ''),
+      el('td', {}, r.status === 'error' ? pill('error', 'bad') : r.incomplete ? pill('incomplete', 'warn') : pill(r.status || '', 'ok'))));
+    v.replaceChildren(el('div', {class:'card'}, el('table', {class:'runs'}, el('thead', {}, head), el('tbody', {}, rows)),
+      el('div', {class:'hint'}, 'Click a run for its tool calls, agent trace, guard events, harness settings and comparison with the evals.')));
+  } catch (e) { v.replaceChildren(el('div', {class:'err'}, e.message)); }
+}
+
+function evNode(e, t0) {
+  const off = ((new Date(e.t) - t0) / 1000).toFixed(1) + 's';
+  const rest = Object.entries(e).filter(([k]) => !['t', 'run_id', 'type'].includes(k));
+  const generic = () => rest.length ? el('details', {}, el('summary', {}, 'details'), el('pre', {}, rest.map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join('\n'))) : null;
+  const row = (cls, name, text, extra) => el('div', {class:'ev1 ' + cls}, el('div', {class:'h'}, el('span', {class:'t'}, '+' + off), el('span', {class:'n'}, name), text ? el('span', {}, text) : null), extra);
+  if (e.type === 'model_call') return row('model', `Model call${e.step ? ' · step ' + e.step : ''}`,
+    `${(e.input_tokens || 0).toLocaleString()} in · ${(e.output_tokens || 0).toLocaleString()} out · ${money(e.cost_usd)} · ${Math.round(e.latency_ms || 0)} ms` + ((e.tool_calls || []).length ? ' → ' + e.tool_calls.join(', ') : ' → report'), generic());
+  if (e.type === 'tool_call') {
+    let args = e.arguments || '{}'; try { args = JSON.stringify(JSON.parse(args), null, 1); } catch (_) {}
+    return row(e.error ? 'err' : 'tool', `Tool: ${e.tool}`, `${Math.round(e.latency_ms || 0)} ms · ${(e.result_chars || 0).toLocaleString()} chars returned${e.error ? ' · ERROR' : ''}`,
+      el('details', {}, el('summary', {}, 'arguments and result preview'), el('pre', {}, 'arguments: ' + args + '\n\nresult (first part):\n' + (e.result_preview || ''))));
+  }
+  if (['budget_exceeded', 'loop_detected', 'context_compacted', 'action_rejected', 'report_rejected'].includes(e.type)) return row('guard', e.type.replace(/_/g, ' '), guardText(e), generic());
+  if (e.type === 'error' || e.type === 'retry') return row('err', e.type, (e.error || '').slice(0, 160), generic());
+  return row('meta', e.type.replace(/_/g, ' '), e.stop_reason ? 'stopped: ' + e.stop_reason : '', generic());
+}
+function guardText(e) {
+  if (e.type === 'action_rejected') return `${e.action_type} ${e.target}: ${e.reason}`;
+  if (e.type === 'loop_detected') return `third identical ${e.tool || 'tool'} call not executed`;
+  if (e.type === 'budget_exceeded') return `cap reached: ${e.reason || ''}`;
+  if (e.type === 'context_compacted') return `context shrunk (${e.before ?? '?'} → ${e.after ?? '?'})`;
+  if (e.type === 'report_rejected') return `report refused: ${e.reason || ''}`;
+  return '';
+}
+
+function section(title, ...kids) { return el('div', {class:'sec card'}, el('h2', {}, title), kids); }
+
+function compareBlock(c, d) {
+  const t = c.this_run, out = [];
+  if (c.golden) {
+    const rows = Object.entries(c.golden).map(([eng, g]) => el('tr', {class: eng === t.engine ? 'me' : ''},
+      el('td', {}, eng + (eng === t.engine ? ' (this run\u2019s engine)' : '')), el('td', {}, `${g.passed}/${g.cases}`),
+      el('td', {}, g.avg_steps), el('td', {}, money(g.avg_cost_usd)), el('td', {}, g.avg_latency_s + ' s'), el('td', {}, g.file.replace('.json', ''))));
+    out.push(el('div', {class:'hint'}, 'This run, next to the latest full 25-case golden-set run of each engine (averages per case; those cases are the dev set the prompt was tuned on).'),
+      el('table', {class:'cmp'}, el('thead', {}, el('tr', {}, ['', 'Passed', 'Avg steps', 'Avg cost', 'Avg model time', 'Results file'].map(h => el('th', {}, h)))),
+        el('tbody', {}, el('tr', {class:'me'}, el('td', {}, 'this run'), el('td', {}, d.status === 'done' ? 'finished' : d.status), el('td', {}, t.steps ?? '—'), el('td', {}, money(t.cost_usd)), el('td', {}, t.seconds == null ? '—' : t.seconds + ' s'), el('td', {}, '')), rows)));
+  } else out.push(el('div', {class:'hint'}, 'No full golden-set results found in evals/results/ to compare with. Run: python -m evals.run_evals'));
+  if (c.demo) {
+    const s = c.demo;
+    out.push(el('h3', {}, 'Against the demo answer key'),
+      kvTable([['Expected attackers', s.expected_ips.length ? s.expected_ips.join(', ') : 'none (quiet window)'],
+        ['Found by Sherlog', s.found_ips.length ? s.found_ips.join(', ') : 'none'],
+        ['Attacker recall', s.recall == null ? 'n/a (nothing to find)' : Math.round(s.recall * 100) + '%'],
+        ['IPs not in the key', s.false_ips.length ? s.false_ips.join(', ') : 'none'],
+        ['Verdict matches key', s.verdict_ok ? 'yes' : 'NO']]),
+      el('div', {class:'hint'}, s.note + '. Only available on the demo log: other logs have no answer key.'));
+  } else out.push(el('div', {class:'hint'}, 'No answer key for this log, so the run cannot be scored for correctness. Only the demo log (demo/sample_logs.parquet) has one.'));
+  return out;
+}
+
+function harnessBlock(h, compact) {
+  const b = h.budget, l = h.limits, p = h.policy;
+  const out = [kvTable([['Model', h.model], ['Engine', h.engine + (h.engine === 'pydantic_ai' ? ' (default)' : ' (hand-written loop)')],
+    ['Step cap', h.max_steps], ['Cost cap', '$' + Number(b.max_cost_usd).toFixed(2) + ' · ' + b.checked], ['Token cap', b.max_tokens.toLocaleString()],
+    ['Loop stop', `third identical tool call (limit ${l.loop_limit})`], ['Compaction', `past ${Math.round(l.compaction_fraction * 100)}% of ${l.context_tokens.toLocaleString()} tokens`],
+    ['Tool output caps', `${l.field_chars} chars per field, ${l.result_chars.toLocaleString()} per result, ${l.max_rows_per_query} rows per query`],
+    ['Query timeout', l.query_timeout_s + ' s'],
+    ['Action policy', `blocks need confidence ≥ ${p.min_confidence_blocks}; TTL 1 to ${p.max_ttl_hours} h; allowlist: ${p.allowlist.length ? p.allowlist.join(', ') : 'empty'}${p.unreadable ? ' (policy file unreadable: blocks refused)' : ''}`],
+    ['Approval', h.approval]])];
+  if (!compact) {
+    out.push(el('h3', {}, 'Guards'), el('ul', {class:'steps'}, h.guards.map(g => el('li', {}, g))));
+    out.push(el('h3', {}, 'Tools (read-only)'), ...h.tools.map(t => el('div', {class:'mini', style:'margin-bottom:8px'}, el('b', {}, t.name + '(' + t.arguments.join(', ') + ')'), t.description)));
+    out.push(el('details', {}, el('summary', {}, 'System prompt the model receives'), el('pre', {}, h.system_prompt)));
+  }
+  return out;
+}
+
+async function openRun(id) {
+  show('runs');
+  const v = $('runsView'); v.replaceChildren(el('div', {class:'hint'}, 'Loading run…'));
+  try {
+    const d = await api('/api/runs/' + encodeURIComponent(id));
+    const back = el('button', {class:'link back', onclick: loadRuns}, '← All runs');
+    const head = el('div', {class:'card'},
+      el('div', {class:'rhead'}, d.report ? badge(d.report.verdict) : pill(d.status, 'bad'), d.report && d.report.incomplete ? pill('incomplete', 'warn') : null,
+        el('span', {class:'win'}, `${when(d.started_at)} UTC · run ${d.id} · ${d.engine} · ${d.model}`)),
+      el('div', {class:'summary'}, '“' + (d.question || '') + '”'),
+      d.window ? el('div', {class:'win'}, `Window ${fmt(d.window.start)} → ${fmt(d.window.end)} UTC · ${d.window.rows.toLocaleString()} requests` + (d.stop_reason ? ` · stopped: ${d.stop_reason}` : '')) : null,
+      d.error ? el('div', {class:'err'}, d.error) : null);
+    const secs = [back, head];
+    if (d.report) secs.push(section('Report', renderReport(d.report, d.run, d.window)));
+    const t0 = d.events.length ? new Date(d.events[0].t) : null;
+    secs.push(section(`Agent trace (${d.events.length} events)`,
+      d.trace_missing ? el('div', {class:'hint'}, d.run && d.run.steps === 0 ? 'No model was called for this run (empty window), so there is no trace.' : 'The trace file for this run is no longer on disk.')
+        : el('div', {class:'tl'}, d.events.map(e => evNode(e, t0))),
+      d.events.length >= 2000 ? el('div', {class:'hint'}, 'Showing the first 2,000 events.') : null));
+    const g = d.guards, c = g.counts;
+    secs.push(section('Guards in this run',
+      el('div', {class:'hint'}, `${c.model_calls} model calls · ${c.tool_calls} tool calls · ${c.retries} retries · ${c.errors} errors · ${c.guard_events} guard events`),
+      g.events.length ? el('div', {class:'tl'}, g.events.map(e => evNode(e, t0 || new Date(e.t)))) : el('div', {class:'hint'}, 'No guard fired in this run: no budget stop, loop stop, compaction or refused action. That is the normal case; the guards are tested with synthetic runs.')));
+    secs.push(section('Compared with the evals', ...compareBlock(d.compare, d)));
+    secs.push(section('Harness for this run', ...harnessBlock(d.harness, false)));
+    v.replaceChildren(...secs);
+  } catch (e) { v.replaceChildren(el('button', {class:'link back', onclick: loadRuns}, '← All runs'), el('div', {class:'err'}, e.message)); }
+}
+
+async function loadHarness() {
+  const v = $('harnessView'); v.replaceChildren(el('div', {class:'hint'}, 'Loading…'));
+  try { const h = await api('/api/harness'); v.replaceChildren(section('Harness: how Sherlog is held in check', ...harnessBlock(h, false))); }
+  catch (e) { v.replaceChildren(el('div', {class:'err'}, e.message)); }
+}
+
+$('connectBtn').onclick = () => connect($('path').value);
+$('path').onkeydown = e => { if (e.key === 'Enter') connect($('path').value); };
+$('send').onclick = () => ask();
+$('msg').onkeydown = e => { if (e.key === 'Enter') ask(); };
+window.onresize = () => data && drawChart();
+show('chat');
+api('/api/state').then(s => { if (s.connected) connect(s.path); }).catch(() => {});
+</script>
+</body>
+</html>
