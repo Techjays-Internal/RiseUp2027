@@ -1,0 +1,39 @@
+{
+ "case": "s01_db_connection_leak__r1",
+ "scenario": "s01_db_connection_leak",
+ "rep": 1,
+ "expected": "db_connection_leak",
+ "got": "db_connection_leak",
+ "service": "checkout-api",
+ "status": "submitted",
+ "steps": 10,
+ "model_calls": 10,
+ "tool_calls": 26,
+ "prompt_tokens": 78637,
+ "completion_tokens": 10386,
+ "model_latency_ms": 70463,
+ "wall_ms": 70857,
+ "submitted": true,
+ "category_correct": true,
+ "service_correct": true,
+ "evidence_grounded": true,
+ "key_evidence_cited": true,
+ "fix_mentions_keyword": true,
+ "required_tools_used": true,
+ "pass": true,
+ "ungrounded_quotes": [],
+ "report": {
+  "root_cause_category": "db_connection_leak",
+  "affected_service": "checkout-api",
+  "summary": "checkout-api's db pool climbed steadily from 12 to the cap of 50 starting after the v2.14.0 deploy at 09:30 UTC, while rps stayed flat at about 118-125, which matches the runbook's connection-leak pattern. The orders-db active_connections rose in step, and POST /checkout started returning 503s once the pool was exhausted. The v2.14.0 change refactors order repository sessions to async, which is the likely source of the leak. The timeline is not fully consistent: some logs show pool errors at 09:17, before the deploy and before the pool metrics rose, so that detail is unresolved.",
+  "evidence": [
+   "09:25 12, 09:30 16.5, 09:35 27.6, 09:40 38.8, 09:45 48.7, 09:50 50",
+   "2026-12-01T09:30:00Z checkout-api v2.14.0 [code] Refactor order repository to async sessions (by dev-anil; change: orders/repository.py, orders/session.py)",
+   "09:40 120, 09:45 120, 09:50 118, 09:55 118",
+   "09:30 24.5, 09:35 35.6, 09:40 46.8, 09:45 56.7, 09:50 58",
+   "09:59:55 ERROR checkout-api: db pool exhausted: timed out after 30s waiting for connection (pool_size=50, in_use=50, waiting=32)"
+  ],
+  "suggested_fix": "Get incident commander approval, then roll back checkout-api v2.14.0 to v2.13.4 (deployctl rollback checkout-api --to v2.13.4) and confirm db_pool_in_use drops. Afterwards, fix the leaked sessions in orders/session.py and orders/repository.py (ensure sessions are closed or returned on all paths) before redeploying. Also reconcile the 09:17 pool-error log lines, which conflict with the metrics.",
+  "confidence": "medium"
+ }
+}

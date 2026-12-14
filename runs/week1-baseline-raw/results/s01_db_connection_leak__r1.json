@@ -1,0 +1,40 @@
+{
+ "case": "s01_db_connection_leak__r1",
+ "scenario": "s01_db_connection_leak",
+ "rep": 1,
+ "expected": "db_connection_leak",
+ "got": "db_connection_leak",
+ "service": "checkout-api",
+ "status": "submitted",
+ "steps": 6,
+ "model_calls": 6,
+ "tool_calls": 13,
+ "prompt_tokens": 40196,
+ "completion_tokens": 5476,
+ "model_latency_ms": 39557,
+ "wall_ms": 39583,
+ "submitted": true,
+ "category_correct": true,
+ "service_correct": true,
+ "evidence_grounded": true,
+ "key_evidence_cited": true,
+ "fix_mentions_keyword": true,
+ "required_tools_used": true,
+ "pass": true,
+ "ungrounded_quotes": [],
+ "report": {
+  "root_cause_category": "db_connection_leak",
+  "affected_service": "checkout-api",
+  "summary": "The 5xx alert was caused by checkout-api's DB connection pool being exhausted, starting shortly after the v2.14.0 deploy at 09:30 UTC. Pool usage climbed steadily from 12 to 50 connections while checkout-api request rate stayed flat at about 118-125 rps, which matches the leak signature in the database runbook rather than a load spike. The v2.14.0 async session refactor is the most likely source of connections not being returned to the pool. The 09:17 analytics timeout is non-blocking and is not related.",
+  "evidence": [
+   "2026-12-01T09:30:00Z checkout-api v2.14.0 [code] Refactor order repository to async sessions (by dev-anil; change: orders/repository.py, orders/session.py)",
+   "checkout-api db_pool_in_use, 5-minute averages:",
+   "09:25 12, 09:30 16.5, 09:35 27.6, 09:40 38.8, 09:45 48.7, 09:50 50, 09:55 50",
+   "rps, 5-minute averages:",
+   "09:00 120, 09:05 122, 09:10 119, 09:15 125, 09:20 120, 09:25 122, 09:30 118, 09:35 118, 09:40 120, 09:45 120, 09:50 118, 09:55 118",
+   "09:47:04 ERROR checkout-api: db pool exhausted: timed out after 30s waiting for connection (pool_size=50, in_use=50, waiting=21)"
+  ],
+  "suggested_fix": "Roll back checkout-api from v2.14.0 to v2.13.4 (deployctl rollback checkout-api --to v2.13.4), which is a write action that needs incident commander approval first. Afterwards, confirm that the pool drains and the 5xx rate returns to baseline. Then review orders/session.py in v2.14.0 for DB sessions that are not closed or returned on all code paths, and fix that before redeploying. No rollback has been executed by this investigation.",
+  "confidence": "medium"
+ }
+}
