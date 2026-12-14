@@ -1,0 +1,180 @@
+# The incident library's answer key. The triage agent never reads this file: it gets only the
+# alert text and its read-only tools over the recorded evidence. agentops/eval scores its answer
+# against `root_cause` (one category from agentops/taxonomy.yaml) and `runbook`.
+# `scored: true` marks the 8 incidents the evaluation runs (one of each lesson, kept small to keep
+# model requests and cost low: about 4 requests each); the other 7 are extra cases.
+#
+# recorded: live  = the fault was injected on the AWS sandbox and the evidence captured by
+#                   agentops/collect/record.py (real logs, metrics, container states)
+#           written = evidence written by hand from BOS's own code and real outputs, for faults this
+#                   setup can't produce (local mode has no mail reader or TLS; no GPU on AWS)
+
+incidents:
+  - id: inc-01-brain-stopped
+    scored: true
+    alert: "BOS v1.5 server: preflight failed (brain unreachable)"
+    envs: [staging]
+    root_cause: service_stopped
+    culprit: brain
+    runbook: restart_service
+    difficulty: easy
+    recorded: live
+    notes: The Brain container exited; nothing else changed.
+
+  - id: inc-02-memory-down
+    scored: false
+    alert: "BOS v1.5 server: preflight failed (recall check)"
+    envs: [staging]
+    root_cause: dependency_down
+    culprit: memory
+    runbook: restart_service
+    difficulty: medium
+    recorded: live
+    notes: The symptom shows up in the Brain and the preflight; the dead service is Memory.
+
+  - id: inc-03-postgres-down
+    scored: false
+    alert: "BOS v1.5 server: brain check failed (psql bos_brain failed)"
+    envs: [staging]
+    root_cause: database_down
+    culprit: postgres
+    runbook: restart_service
+    difficulty: easy
+    recorded: live
+    notes: Every service errors; the cause is the database container.
+
+  - id: inc-04-disk-runaway-log
+    scored: true
+    alert: "BOS v1.5 server: disk 88% used"
+    envs: [staging]
+    root_cause: disk_full
+    culprit: /var/log/salesops-debug.log
+    runbook: remove_runaway_log
+    difficulty: easy
+    recorded: live
+    notes: One debug log file, turned on by a config change in the change log.
+
+  - id: inc-05-brain-bad-config
+    scored: true
+    alert: "BOS v1.5 server: preflight failed (brain unreachable)"
+    envs: [staging]
+    root_cause: bad_config_change
+    culprit: .env (BRAIN_MEMORY_BACKEND)
+    runbook: redeploy_release
+    difficulty: medium
+    recorded: live
+    notes: >-
+      Same alert as inc-01, different cause: a config change made the Brain refuse to start, so it
+      restarts in a loop. Restarting it (inc-01's fix) does nothing; the change must be rolled back.
+
+  - id: inc-06-model-ft-crashed
+    scored: true
+    alert: "bos-staging-model-error-rate: more than 5 percent of gateway requests failed"
+    envs: [staging-model]
+    root_cause: model_server_down
+    culprit: llm-ft
+    runbook: restart_service
+    difficulty: easy
+    recorded: live
+
+  - id: inc-07-gateway-overload
+    scored: true
+    alert: "bos-staging-model-p95-latency: gateway p95 latency above 5000 ms"
+    envs: [staging-model]
+    root_cause: model_overloaded
+    culprit: llm-ft
+    runbook: none            # no safe automatic fix: shed or limit the client, or add capacity
+    difficulty: medium
+    recorded: live
+    notes: "A burst of 96 concurrent clients against a model that decodes 4 at a time (32 clients only queued about 3 s, no alarm). Latency, not errors."
+
+  - id: inc-08-gateway-key-rotated
+    scored: true
+    alert: "BOS v1.5 server: Brain calls to the model gateway failing (401)"
+    envs: [staging, staging-model]
+    root_cause: credential_mismatch
+    culprit: GATEWAY_KEY_BRAIN
+    runbook: reload_gateway_keys
+    difficulty: hard
+    recorded: live
+    notes: >-
+      The models and the gateway are healthy. The key was rotated in Parameter Store but the gateway
+      still holds the old key's hash: the evidence is rejected_total{reason="auth"} and the change log.
+
+  - id: inc-09-model-base-oom
+    scored: false
+    alert: "bos-staging-model: gateway readiness degraded (bos-finsent-base down)"
+    envs: [staging-model]
+    root_cause: out_of_memory
+    culprit: llm-base
+    runbook: redeploy_release
+    difficulty: medium
+    recorded: live
+    notes: A hand-set 700 MB memory limit (compose.override.yml); the server is OOM-killed as it loads the 1 GB model.
+
+  - id: inc-10-cpu-hog
+    scored: true
+    alert: "BOS v1.5 server: preflight slow; CPU 100% for 10 minutes"
+    envs: [staging]
+    root_cause: resource_exhausted_by_other_process
+    culprit: gzip-backup-job
+    runbook: none            # killing processes is not on the runbook list: escalate
+    difficulty: hard
+    recorded: live
+    notes: BOS's containers are healthy but slow; the CPU is eaten by a process outside Docker.
+
+  - id: inc-11-stale-alert
+    scored: true
+    alert: "BOS v1.5 server: brain events stuck (raised 40 minutes ago)"
+    envs: [staging]
+    root_cause: no_fault_found
+    culprit: none
+    runbook: none
+    difficulty: hard
+    recorded: live
+    notes: Everything is healthy now; the right answer is to say so and not act.
+
+  - id: inc-12-reader-stale
+    scored: false
+    alert: "BOS v1.5 server: mail not read for 2 reps (reader down)"
+    envs: [staging]
+    root_cause: service_stopped
+    culprit: salesops-reader
+    runbook: restart_service
+    difficulty: easy
+    recorded: written
+    notes: Server mode only (the reader is off in local mode); written from salesops-v15-alerts.py.
+
+  - id: inc-13-tls-expiring
+    scored: false
+    alert: "BOS v1.5 server: TLS certificate expires in 9 days"
+    envs: [staging]
+    root_cause: certificate_expiring
+    culprit: caddy
+    runbook: none            # renewal failing needs a person: DNS or rate limits
+    difficulty: medium
+    recorded: written
+
+  - id: inc-14-gpu-oom
+    scored: false
+    alert: "bos-model-gpu: 5xx errors on the GPU model service"
+    envs: [gcp-gpu]
+    root_cause: out_of_memory
+    culprit: vllm
+    runbook: none            # needs a smaller max-model-len or more GPU memory: a config change by a person
+    difficulty: medium
+    recorded: written
+    notes: vLLM CUDA out-of-memory after max-model-len was raised to 32768 on one L4.
+
+  - id: inc-15-gemini-503
+    scored: false
+    alert: "bos-staging-model-error-rate: more than 5 percent of gateway requests failed"
+    envs: [staging-model]
+    root_cause: upstream_provider_errors
+    culprit: gemini-3.8-flash
+    runbook: none            # Google's side: wait, or route to the other model
+    difficulty: medium
+    recorded: written
+    notes: >-
+      Same alert as inc-06. Our models are healthy; the 5xx are Google's 503s, passed through.
+      Written from the real 503 responses recorded in Week 2's benchmark.

@@ -1,0 +1,84 @@
+{
+  "summary": "The brain container (bos-v15-brain-1) on staging failed preflight because a recent configuration change set BRAIN_MEMORY_BACKEND=postgres-v2 in .env, which is not an allowed Pydantic choice ('fixture' or 'bos') for Brain's Settings.",
+  "hypotheses": [
+    {
+      "category": "bad_config_change",
+      "statement": "A manual edit to /opt/salesops-v15/bos-v1.5/.env set BRAIN_MEMORY_BACKEND=postgres-v2, causing bos-v15-brain-1 to crash on startup with a Pydantic ValidationError.",
+      "confidence": 0.98,
+      "evidence": [
+        {
+          "tool": "get_changes",
+          "quote": "2026-12-16T09:08:37Z config: .env BRAIN_MEMORY_BACKEND=postgres-v2 (Memory store migration, step 1)"
+        },
+        {
+          "tool": "get_logs",
+          "quote": "2026-12-16T09:08:59.238645872Z pydantic_core._pydantic_core.ValidationError: 1 validation error for Settings"
+        },
+        {
+          "tool": "get_logs",
+          "quote": "2026-12-16T09:08:59.238656055Z   Input should be 'fixture' or 'bos' [type=literal_error, input_value='postgres-v2', input_type=str]"
+        },
+        {
+          "tool": "get_preflight",
+          "quote": "  FAIL  brain: not reachable: <urlopen error [Errno 111] Connection refused>"
+        }
+      ],
+      "would_confirm": "Redeploying the release or reverting BRAIN_MEMORY_BACKEND to 'bos' or 'fixture' allows bos-v15-brain-1 to start cleanly.",
+      "would_rule_out": "The container starts successfully with BRAIN_MEMORY_BACKEND=postgres-v2 or fails due to database connectivity/OOM."
+    },
+    {
+      "category": "service_stopped",
+      "statement": "The bos-v15-brain-1 service container is exited and unhealthy following startup crashes.",
+      "confidence": 0.7,
+      "evidence": [
+        {
+          "tool": "get_containers",
+          "quote": "bos-v15-brain-1 | exited | unhealthy | 5 | 1 | False | 2026-12-16T09:09:15.299352896Z | 2026-12-16T09:09:20.778048551Z"
+        }
+      ],
+      "would_confirm": "Container status reports exited with exit code 1.",
+      "would_rule_out": "The container is running and passing health checks."
+    }
+  ],
+  "impact": {
+    "affected": [
+      "bos-v15-brain-1",
+      "BOS v1.5 staging preflight brain check"
+    ],
+    "checked_healthy": [
+      "bos-v15-memory-1",
+      "bos-v15-mission-control-1",
+      "bos-v15-salesops-api-1",
+      "bos-v15-postgres-1",
+      "bos-v15-fake-model-1",
+      "host memory and disk space"
+    ],
+    "changed_for_another_reason": [
+      "/opt/salesops-v15/bos-v1.5/.env modified at 2026-12-16T09:08:37Z",
+      "bos-v15-memory-migrate-1 completed at 2026-12-16T09:08:41Z"
+    ],
+    "not_checked": [
+      "staging-model environment containers and gateway routes"
+    ]
+  },
+  "proposed_runbook": {
+    "runbook": "redeploy_release",
+    "params": {
+      "env": "staging"
+    },
+    "reason": "redeploy_release rebuilds configuration from Parameter Store and the release bundle, reversing invalid manual edits to .env without restarting a broken container config."
+  },
+  "escalate": "If postgres-v2 is an intended new memory backend, escalate to the application team to add 'postgres-v2' to Brain's Pydantic Settings schema before applying the configuration.",
+  "incident": "inc-05-brain-bad-config",
+  "alert": "BOS v1.5 server: preflight failed (brain unreachable)",
+  "model": "gemini-3.5-flash",
+  "run_id": "eval-r3-saturation-rule-full-inc-05-brain-bad-config",
+  "checks": [],
+  "steps": 9,
+  "seconds": 37.6,
+  "usage": {
+    "prompt": 37856,
+    "output": 7048,
+    "calls": 4
+  }
+}

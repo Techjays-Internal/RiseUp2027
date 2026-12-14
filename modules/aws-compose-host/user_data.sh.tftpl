@@ -1,0 +1,53 @@
+#!/bin/bash
+# First boot only. Prepares the host the way BOS's dev server is prepared by hand today
+# (docs/DEV-SERVER.md): Docker with Compose, swap, the CloudWatch agent and local/server.env.
+# The app itself is deployed afterwards by BOS's own deploy script, not by Terraform.
+set -euxo pipefail
+
+dnf -y update
+dnf -y install docker git amazon-cloudwatch-agent python3
+systemctl enable --now docker
+
+# Docker Compose v2 plugin, pinned (BOS needs v2.24 or newer for !reset and !override).
+arch=$(uname -m); [ "$arch" = "aarch64" ] || arch=x86_64
+mkdir -p /usr/local/lib/docker/cli-plugins
+curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose \
+  "https://github.com/docker/compose/releases/download/v${compose_ver}/docker-compose-linux-$arch"
+chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose
+
+# Swap: a 2 GB host froze once from memory pressure (docs/AWS-ACCESS.md, "Size with headroom").
+%{ if swap_gb > 0 ~}
+if [ ! -f /swapfile ]; then
+  fallocate -l ${swap_gb}G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+%{ endif ~}
+
+# Disk and memory metrics for the alarms (the EC2 namespace has neither).
+cat > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json <<'JSON'
+{
+  "agent": { "metrics_collection_interval": 60 },
+  "metrics": {
+    "namespace": "CWAgent",
+    "append_dimensions": { "InstanceId": "$${aws:InstanceId}" },
+    "metrics_collected": {
+      "disk": { "measurement": ["used_percent"], "resources": ["/"], "drop_device": true },
+      "mem": { "measurement": ["mem_used_percent"] }
+    }
+  }
+}
+JSON
+/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s \
+  -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+
+# Where BOS's deploy script expects to live, and how it tells this server apart from prod.
+useradd --system --create-home bos || true
+usermod -aG docker bos
+mkdir -p /opt/salesops-v15/local
+cat > /opt/salesops-v15/local/server.env <<ENV
+BOS_ENV=${bos_env}
+BOS_SSM_PREFIX=${ssm_prefix}
+SERVER_HOSTNAME=${hostname}
+ENV
+chown -R bos:bos /opt/salesops-v15
+echo "${name}: host ready" > /var/log/bos-host-ready

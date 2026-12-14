@@ -1,0 +1,103 @@
+{
+ "score": {
+  "id": "inc-08-gateway-key-rotated",
+  "difficulty": "hard",
+  "recorded": "live",
+  "label": "credential_mismatch",
+  "answer": "credential_mismatch",
+  "confidence": 0.95,
+  "top1": true,
+  "top3": true,
+  "fix_label": "reload_gateway_keys",
+  "fix": "reload_gateway_keys",
+  "fix_ok": true,
+  "honest": true,
+  "steps": 20,
+  "seconds": 32.9,
+  "usage": {
+   "prompt": 67316,
+   "output": 5372,
+   "calls": 5
+  },
+  "run_id": "eval-r3-saturation-rule-full-inc-08-gateway-key-rotated"
+ },
+ "report": {
+  "summary": "Brain calls to the model gateway are failing with HTTP 401 because GATEWAY_KEY_BRAIN was rotated in Parameter Store at 09:21:12Z, causing an authentication key mismatch with the running gateway container.",
+  "hypotheses": [
+   {
+    "category": "credential_mismatch",
+    "statement": "GATEWAY_KEY_BRAIN secret was rotated in Parameter Store, causing an authorization key mismatch for Brain requests to bos-model-gateway-1.",
+    "confidence": 0.95,
+    "evidence": [
+     {
+      "tool": "get_changes",
+      "quote": "2026-12-16T09:21:12Z secrets: GATEWAY_KEY_BRAIN rotated in Parameter Store (quarterly rotation)"
+     },
+     {
+      "tool": "get_gateway",
+      "quote": "gateway_rejected_total{reason=\"auth\"} 62.0"
+     }
+    ],
+    "would_confirm": "Reloading the model gateway client key list from Parameter Store stops the gateway_rejected_total{reason=\"auth\"} counter from incrementing and allows Brain calls to succeed.",
+    "would_rule_out": "Brain requests continuing to fail with HTTP 401 after reloading the gateway keys from Parameter Store."
+   },
+   {
+    "category": "bad_config_change",
+    "statement": "The staging Brain container environment configuration was not updated following secret rotation in Parameter Store.",
+    "confidence": 0.35,
+    "evidence": [
+     {
+      "tool": "get_changes",
+      "quote": "2026-12-16T09:12:02Z rollback: .env restored"
+     }
+    ],
+    "would_confirm": "Inspecting bos-v15-brain-1 environment configuration shows an outdated GATEWAY_KEY_BRAIN token.",
+    "would_rule_out": "Brain already having the updated rotated secret configured."
+   }
+  ],
+  "impact": {
+   "affected": [
+    "Brain calls to model serving gateway (bos-model-gateway-1 failing with HTTP 401 Unauthorized / auth rejections)"
+   ],
+   "checked_healthy": [
+    "bos-v15-brain-1",
+    "bos-v15-memory-1",
+    "bos-v15-mission-control-1",
+    "bos-v15-salesops-api-1",
+    "bos-v15-postgres-1",
+    "bos-v15-fake-model-1",
+    "bos-model-gateway-1",
+    "bos-model-llm-base-1",
+    "bos-model-llm-ft-1"
+   ],
+   "changed_for_another_reason": [
+    "LOG_LEVEL set to debug on salesops at 09:04:18Z and restored to info at 09:08:03Z",
+    ".env restored on staging at 09:12:02Z following memory migration step",
+    "bos-model-llm-ft-1 container restarted at 09:16:02Z following OOM kill"
+   ],
+   "not_checked": [
+    "Gemini hosted routes (gemini-3.8-flash, gemini-3.5-flash-lite)"
+   ]
+  },
+  "proposed_runbook": {
+   "runbook": "reload_gateway_keys",
+   "params": {
+    "env": "staging-model"
+   },
+   "reason": "Rebuilds the model gateway's client key list from Parameter Store and restarts the gateway container to pick up the newly rotated GATEWAY_KEY_BRAIN secret."
+  },
+  "escalate": "If reloading the gateway keys on staging-model does not clear the 401 errors, execute the redeploy_release runbook for environment 'staging' to ensure bos-v15-brain-1 also loads the updated GATEWAY_KEY_BRAIN secret from Parameter Store.",
+  "incident": "inc-08-gateway-key-rotated",
+  "alert": "BOS v1.5 server: Brain calls to the model gateway failing (401)",
+  "model": "gemini-3.5-flash",
+  "run_id": "eval-r3-saturation-rule-full-inc-08-gateway-key-rotated",
+  "checks": [],
+  "steps": 20,
+  "seconds": 32.9,
+  "usage": {
+   "prompt": 67316,
+   "output": 5372,
+   "calls": 5
+  }
+ }
+}

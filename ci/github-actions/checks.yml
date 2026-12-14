@@ -1,0 +1,62 @@
+name: checks
+# Offline gates on every push and pull request. No cloud credentials: nothing here can
+# plan or apply. Plans happen on a person's machine (scripts/aws/tf.sh) and are committed
+# under evidence/plans/.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.11.4
+      - name: fmt and validate every root and module
+        run: scripts/ci-checks.sh
+
+  policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: install checkov
+        run: pip install checkov==3.4.14
+      - name: our rules catch a known-bad change
+        run: CHECKOV=checkov policy/run.sh --self-test
+      - name: policy gate (built-in checks + ours)
+        run: CHECKOV=checkov policy/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: policy-reports
+          path: policy/evidence/
+
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.11.4
+      - name: agent guardrail tests (no model call, no cloud)
+        run: |
+          pip install -r agent/requirements.txt pytest
+          cd agent && python -m pytest -q tests

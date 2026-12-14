@@ -1,0 +1,60 @@
+# Model serving on the bos-staging-model host (llmops/serving/host-up.sh runs it).
+# Two llama.cpp servers (base and fine-tuned, same quantisation) and the gateway in front.
+# The models listen on the host's 127.0.0.1 only; the gateway is the only way in, on 8088,
+# and the security group lets only BOS staging's host reach that port.
+
+name: bos-model
+
+x-llama: &llama
+  # llama.cpp's server image, pinned by digest (linux/arm64 for Graviton).
+  image: ghcr.io/ggml-org/llama.cpp@sha256:e8da32ac2b1806db0afa27c50874d474cd8576437e452da17173991540b4dd41
+  restart: unless-stopped
+  volumes:
+    - /opt/bos-model/models:/models:ro
+  # --parallel 4: four requests decode together (= max_concurrency in routes.yaml).
+  # --ctx-size 4096 is shared by the slots: 1,024 tokens each, ten times a headline prompt.
+  # --threads 8: all of c7g.2xlarge; the benchmark drives one model at a time (bench/README.md).
+  # --jinja: the model's own chat template, which also gives tool calling for the Brain's requests.
+  # --metrics: Prometheus metrics on /metrics (tokens/s, queue), next to the gateway's own.
+
+services:
+  llm-base:
+    <<: *llama
+    command: ["-m", "/models/base.gguf", "--alias", "base", "--host", "0.0.0.0", "--port", "8081",
+              "--parallel", "4", "--ctx-size", "4096", "--threads", "8", "--jinja", "--metrics", "--no-webui"]
+    ports: ["127.0.0.1:8081:8081"]
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://127.0.0.1:8081/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+
+  llm-ft:
+    <<: *llama
+    command: ["-m", "/models/ft.gguf", "--alias", "ft", "--host", "0.0.0.0", "--port", "8082",
+              "--parallel", "4", "--ctx-size", "4096", "--threads", "8", "--jinja", "--metrics", "--no-webui"]
+    ports: ["127.0.0.1:8082:8082"]
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://127.0.0.1:8082/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+
+  gateway:
+    build: ../gateway
+    image: bos-model-gateway:local
+    restart: unless-stopped
+    # Host network: it reaches the models on 127.0.0.1 and the instance role through IMDS (hop
+    # limit 1) to publish metrics. Port 8088 is closed to all but BOS staging's security group.
+    network_mode: host
+    env_file: .env          # written by host-up.sh: GATEWAY_KEYS (hashes), GEMINI_API_KEY; mode 600
+    environment:
+      PORT: "8088"
+      GATEWAY_ENV: staging-model
+      CLOUDWATCH_NAMESPACE: BOS/ModelGateway     # once a minute; the dashboard reads it
+      AWS_DEFAULT_REGION: us-east-1
+      UPSTREAM_BOS_FINSENT_BASE: http://127.0.0.1:8081/v1
+      UPSTREAM_BOS_FINSENT_FT: http://127.0.0.1:8082/v1
+    depends_on:
+      llm-base: {condition: service_healthy}
+      llm-ft: {condition: service_healthy}

@@ -1,0 +1,94 @@
+app: bos
+platform: aws-compose-host
+repo: ~/Downloads/bos-v1.5-bootcamp
+components:
+  - name: network
+    purpose: A VPC with one public subnet for the host
+  - name: host
+    purpose: One EC2 host running Docker Compose behind Caddy
+  - name: secrets
+    purpose: Parameter Store settings under /bos-staging
+  - name: snapshots
+    purpose: DLM snapshots of the root disk (daily and 4-hourly)
+  - name: alarms
+    purpose: CloudWatch alarms for host status, disk, and memory
+  - name: budget
+    purpose: Monthly cost budget
+  - name: deploy_role
+    purpose: GitHub Actions OIDC role for deployments
+regions:
+  - us-east-1
+sizing:
+  staging:
+    instance_type: t4g.medium
+    root_volume_gb: 30
+    swap_gb: 4
+settings:
+  - name: POSTGRES_PASSWORD
+    source: generated
+    evidence: deploy/aws/env-from-ssm.py
+  - name: MEMORY_DB_PASSWORD
+    source: generated
+    evidence: deploy/aws/env-from-ssm.py
+  - name: SALESOPS_DB_PASSWORD
+    source: generated
+    evidence: deploy/aws/env-from-ssm.py
+  - name: BRAIN_DB_PASSWORD
+    source: generated
+    evidence: deploy/aws/env-from-ssm.py
+  - name: BRAIN_SERVER_TOKEN
+    source: generated
+    evidence: deploy/aws/env-from-ssm.py
+  - name: CONNECTOR_TOKEN
+    source: generated
+    evidence: deploy/aws/env-from-ssm.py
+  - name: SALESOPS_SESSION_SECRET
+    source: generated
+    evidence: deploy/aws/env-from-ssm.py
+  - name: BOSM_SESSION_SECRET
+    source: generated
+    evidence: deploy/aws/env-from-ssm.py
+  - name: PERSON_TOKEN_ENCRYPTION_KEY
+    source: manual
+    evidence: deploy/aws/env-from-ssm.py
+  - name: GOOGLE_OAUTH_CLIENT_ID
+    source: manual
+    evidence: deploy/aws/env-from-ssm.py
+  - name: GOOGLE_OAUTH_CLIENT_SECRET
+    source: manual
+    evidence: deploy/aws/env-from-ssm.py
+  - name: MEMORY_TOKEN
+    source: manual
+    evidence: deploy/aws/env-from-ssm.py
+  - name: MEMORY_OPS_TOKEN
+    source: manual
+    evidence: deploy/aws/env-from-ssm.py
+  - name: BRAIN_MODEL
+    source: plain
+    evidence: BOOTCAMP.md:12
+not_managed:
+  - step: Deploying BOS onto the host
+    command: deploy/aws/salesops-v15-deploy.sh
+  - step: Filling manual parameters
+    command: aws ssm put-parameter --name /bos-staging/<NAME> --type SecureString --overwrite --value ...
+  - step: Activating the env cost allocation tag
+    command: AWS Billing Console
+  - step: Confirming the SNS email subscription
+    command: Click link in email
+  - step: BOS's on-host alert timer and build-cache prune timer
+    command: Installed by its deploy
+  - step: Disabling termination protection before teardown
+    command: Terraform apply with termination_protection = false
+evidence:
+  - decision: Use t4g.medium for staging
+    source: docs/AWS-ACCESS.md:10
+  - decision: Use fake model and demo rep
+    source: BOOTCAMP.md:12
+  - decision: Keep Gmail reader and worker off
+    source: BOOTCAMP.md:12
+  - decision: No Google sign-in
+    source: BOOTCAMP.md:12
+assumptions:
+  - Budget is $50/month for staging
+  - Staging uses 10.41.0.0/16 CIDR to avoid overlap with dev
+unsupported: []

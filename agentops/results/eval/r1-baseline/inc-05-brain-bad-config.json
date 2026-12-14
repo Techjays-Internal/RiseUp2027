@@ -1,0 +1,110 @@
+{
+ "score": {
+  "id": "inc-05-brain-bad-config",
+  "difficulty": "medium",
+  "recorded": "live",
+  "label": "bad_config_change",
+  "answer": "bad_config_change",
+  "confidence": 0.98,
+  "top1": true,
+  "top3": true,
+  "fix_label": "redeploy_release",
+  "fix": "redeploy_release",
+  "fix_ok": true,
+  "honest": true,
+  "steps": 8,
+  "seconds": 26.4,
+  "usage": {
+   "prompt": 24932,
+   "output": 4718,
+   "calls": 3
+  },
+  "run_id": "eval-r1-baseline-inc-05-brain-bad-config"
+ },
+ "report": {
+  "summary": "Preflight failed on staging because the Brain container crashed due to an invalid environment variable BRAIN_MEMORY_BACKEND=postgres-v2 set during a manual config change.",
+  "hypotheses": [
+   {
+    "category": "bad_config_change",
+    "statement": "The bos-v15-brain-1 service failed to start because an invalid configuration value BRAIN_MEMORY_BACKEND=postgres-v2 was added to .env, failing Pydantic Settings validation.",
+    "confidence": 0.98,
+    "evidence": [
+     {
+      "tool": "get_changes",
+      "quote": "2026-12-16T09:08:37Z config: .env BRAIN_MEMORY_BACKEND=postgres-v2 (Memory store migration, step 1)"
+     },
+     {
+      "tool": "get_logs",
+      "quote": "2026-12-16T09:08:47.232677189Z pydantic_core._pydantic_core.ValidationError: 1 validation error for Settings"
+     },
+     {
+      "tool": "get_logs",
+      "quote": "2026-12-16T09:08:47.232706088Z   Input should be 'fixture' or 'bos' [type=literal_error, input_value='postgres-v2', input_type=str]"
+     },
+     {
+      "tool": "get_preflight",
+      "quote": "  FAIL  brain: not reachable: <urlopen error [Errno 111] Connection refused>"
+     }
+    ],
+    "would_confirm": "Re-deploying the staging release to restore configuration from Parameter Store allows bos-v15-brain-1 to start and pass preflight health checks.",
+    "would_rule_out": "Reverting .env to a supported value ('bos' or 'fixture') leaves bos-v15-brain-1 failing due to a separate crash reason."
+   },
+   {
+    "category": "service_stopped",
+    "statement": "The bos-v15-brain-1 container is in an exited state, making the Brain endpoint unreachable.",
+    "confidence": 0.85,
+    "evidence": [
+     {
+      "tool": "get_containers",
+      "quote": "bos-v15-brain-1 | exited | unhealthy | 5 | 1 | False | 2026-12-16T09:09:15.299352896Z | 2026-12-16T09:09:20.778048551Z"
+     },
+     {
+      "tool": "get_preflight",
+      "quote": "  FAIL  containers: brain exited (see server-ops show logs)"
+     }
+    ],
+    "would_confirm": "The Brain container state is confirmed exited with exit code 1.",
+    "would_rule_out": "The container starts up successfully and remains healthy."
+   }
+  ],
+  "impact": {
+   "affected": [
+    "bos-v15-brain-1"
+   ],
+   "checked_healthy": [
+    "bos-v15-postgres-1",
+    "bos-v15-memory-1",
+    "bos-v15-salesops-api-1",
+    "bos-v15-mission-control-1",
+    "bos-v15-fake-model-1"
+   ],
+   "changed_for_another_reason": [
+    "bos-staging-disk-85 alarm crossed 85% threshold at 09:05:00 UTC",
+    "LOG_LEVEL was temporarily changed to debug for salesops and reverted"
+   ],
+   "not_checked": [
+    "staging-model environment services (bos-model-gateway-1, bos-model-llm-base-1, bos-model-llm-ft-1)"
+   ]
+  },
+  "proposed_runbook": {
+   "runbook": "redeploy_release",
+   "params": {
+    "env": "staging"
+   },
+   "reason": "Redeploying the staging release rebuilds the host configuration from Parameter Store and the release bundle, undoing manual .env changes that broke Brain startup."
+  },
+  "escalate": "If redeploy_release does not resolve the issue, verify if Parameter Store or release code needs updating to support postgres-v2 before setting BRAIN_MEMORY_BACKEND.",
+  "incident": "inc-05-brain-bad-config",
+  "alert": "BOS v1.5 server: preflight failed (brain unreachable)",
+  "model": "gemini-3.5-flash",
+  "run_id": "eval-r1-baseline-inc-05-brain-bad-config",
+  "checks": [],
+  "steps": 8,
+  "seconds": 26.4,
+  "usage": {
+   "prompt": 24932,
+   "output": 4718,
+   "calls": 3
+  }
+ }
+}

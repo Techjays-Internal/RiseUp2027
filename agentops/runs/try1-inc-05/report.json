@@ -1,0 +1,94 @@
+{
+  "summary": "The brain container (bos-v15-brain-1) exited and failed preflight because a recent configuration change set BRAIN_MEMORY_BACKEND=postgres-v2 in .env, which fails Pydantic validation on startup.",
+  "hypotheses": [
+    {
+      "category": "bad_config_change",
+      "statement": "A configuration edit to /opt/salesops-v15/bos-v1.5/.env set BRAIN_MEMORY_BACKEND=postgres-v2, which is rejected by Pydantic validation (memory_backend expects 'fixture' or 'bos'), causing bos-v15-brain-1 to crash on startup and fail preflight reachability checks.",
+      "confidence": 0.98,
+      "evidence": [
+        {
+          "tool": "get_changes",
+          "quote": "2026-12-16T09:08:37Z config: .env BRAIN_MEMORY_BACKEND=postgres-v2 (Memory store migration, step 1)"
+        },
+        {
+          "tool": "get_logs",
+          "quote": "pydantic_core._pydantic_core.ValidationError: 1 validation error for Settings"
+        },
+        {
+          "tool": "get_logs",
+          "quote": "Input should be 'fixture' or 'bos' [type=literal_error, input_value='postgres-v2', input_type=str]"
+        },
+        {
+          "tool": "get_containers",
+          "quote": "bos-v15-brain-1 | exited | unhealthy | 5 | 1 | False | 2026-12-16T09:09:15.299352896Z | 2026-12-16T09:09:20.778048551Z"
+        },
+        {
+          "tool": "get_preflight",
+          "quote": "FAIL  brain: not reachable: <urlopen error [Errno 111] Connection refused>"
+        }
+      ],
+      "would_confirm": "Reverting .env to a supported value ('bos' or 'fixture') or running redeploy_release allows bos-v15-brain-1 to start and pass health and preflight checks.",
+      "would_rule_out": "bos-v15-brain-1 continuing to fail startup even after setting a valid BRAIN_MEMORY_BACKEND value in .env."
+    },
+    {
+      "category": "service_stopped",
+      "statement": "bos-v15-brain-1 container crashed and exited due to repeated startup failures, resulting in port 5542 being closed.",
+      "confidence": 0.15,
+      "evidence": [
+        {
+          "tool": "get_containers",
+          "quote": "bos-v15-brain-1 | exited | unhealthy | 5 | 1 | False | 2026-12-16T09:09:15.299352896Z | 2026-12-16T09:09:20.778048551Z"
+        },
+        {
+          "tool": "get_preflight",
+          "quote": "FAIL  containers: brain exited (see server-ops show logs)"
+        }
+      ],
+      "would_confirm": "Starting the container directly if configuration were valid.",
+      "would_rule_out": "The root cause is invalid configuration (BRAIN_MEMORY_BACKEND=postgres-v2), so restarting without a config fix will fail again."
+    }
+  ],
+  "impact": {
+    "affected": [
+      "bos-v15-brain-1 container (status exited, unhealthy, exit code 1)",
+      "Brain preflight check (http://127.0.0.1:5542 connection refused)"
+    ],
+    "checked_healthy": [
+      "bos-v15-memory-1",
+      "bos-v15-salesops-api-1",
+      "bos-v15-mission-control-1",
+      "bos-v15-postgres-1",
+      "bos-v15-fake-model-1",
+      "Host memory (2676 MB available)",
+      "Host CPU (load 0.65)",
+      "Host disk (30.1% used)"
+    ],
+    "changed_for_another_reason": [
+      "2026-12-16T09:04:18Z config: LOG_LEVEL=debug enabled for salesops (temporary, for a support ticket)",
+      "2026-12-16T09:08:03Z config: LOG_LEVEL back to info; debug log removed"
+    ],
+    "not_checked": [
+      "staging-model environment"
+    ]
+  },
+  "proposed_runbook": {
+    "runbook": "redeploy_release",
+    "params": {
+      "env": "staging"
+    },
+    "reason": "Rebuilds the staging environment configuration from Parameter Store and the release bundle, undoing hand changes on the host (.env setting BRAIN_MEMORY_BACKEND=postgres-v2). restart_service is avoided because restarting with the broken configuration would cause the same startup crash."
+  },
+  "escalate": "If redeploying the release does not resolve the issue, escalate to the engineering team to confirm whether postgres-v2 memory backend support requires a code update or schema change before updating configuration.",
+  "incident": "inc-05-brain-bad-config",
+  "alert": "BOS v1.5 server: preflight failed (brain unreachable)",
+  "model": "gemini-3.5-flash",
+  "run_id": "try1-inc-05",
+  "checks": [],
+  "steps": 10,
+  "seconds": 81.3,
+  "usage": {
+    "prompt": 46156,
+    "output": 4738,
+    "calls": 6
+  }
+}

@@ -1,0 +1,84 @@
+{
+  "summary": "Preflight check failed on staging because the `bos-v15-brain-1` container has exited with status 0, leaving the Brain service unreachable at http://127.0.0.1:5542.",
+  "hypotheses": [
+    {
+      "category": "service_stopped",
+      "statement": "The `bos-v15-brain-1` container stopped/exited (exit code 0) and is not running, causing connection refused on port 5542.",
+      "confidence": 0.95,
+      "evidence": [
+        {
+          "tool": "get_containers",
+          "quote": "bos-v15-brain-1 | exited | unhealthy | 0 | 0 | False | 2026-12-16T08:46:21.6092205Z | 2026-12-16T08:50:50.149256099Z"
+        },
+        {
+          "tool": "get_preflight",
+          "quote": "  FAIL  containers: brain exited (see server-ops show logs)"
+        },
+        {
+          "tool": "get_preflight",
+          "quote": "  FAIL  brain: not reachable: <urlopen error [Errno 111] Connection refused>"
+        }
+      ],
+      "would_confirm": "Starting the container via `docker compose up -d brain` brings the service back online and green in preflight.",
+      "would_rule_out": "If restarting the container causes it to fail immediately on start due to missing configuration or database errors."
+    },
+    {
+      "category": "out_of_memory",
+      "statement": "The `bos-v15-brain-1` container exited due to host memory exhaustion.",
+      "confidence": 0.05,
+      "evidence": [
+        {
+          "tool": "get_containers",
+          "quote": "bos-v15-brain-1 | exited | unhealthy | 0 | 0 | False | 2026-12-16T08:46:21.6092205Z | 2026-12-16T08:50:50.149256099Z"
+        },
+        {
+          "tool": "get_host",
+          "quote": "\"MemAvailable\": 2653"
+        }
+      ],
+      "would_confirm": "Kernel dmesg or syslog shows an OOM killer event for process `brain` at 08:50:50Z.",
+      "would_rule_out": "Host metric shows 2653 MB available memory, `kernel_oom` list is empty, and container `oom_killed` flag is False."
+    }
+  ],
+  "impact": {
+    "affected": [
+      "bos-v15-brain-1 container status exited / unhealthy",
+      "Brain HTTP endpoint http://127.0.0.1:5542 unreachable"
+    ],
+    "checked_healthy": [
+      "bos-v15-postgres-1",
+      "bos-v15-memory-1",
+      "bos-v15-salesops-api-1",
+      "bos-v15-mission-control-1",
+      "bos-v15-fake-model-1",
+      "Host memory, disk, and CPU load"
+    ],
+    "changed_for_another_reason": [
+      "/opt/salesops-v15/bos-v1.5/.env modified at 2026-12-16T08:46:17Z"
+    ],
+    "not_checked": [
+      "staging-model environment containers and model server routes"
+    ]
+  },
+  "proposed_runbook": {
+    "runbook": "restart_service",
+    "params": {
+      "env": "staging",
+      "service": "brain"
+    },
+    "reason": "Container bos-v15-brain-1 is stopped and needs to be started again using docker compose up -d brain."
+  },
+  "escalate": "If restarting bos-v15-brain-1 fails or if the container exits immediately after restarting, escalate to sales-ops engineering to review the Brain application entrypoint and logs.",
+  "incident": "inc-01-brain-stopped",
+  "alert": "BOS v1.5 server: preflight failed (brain unreachable)",
+  "model": "gemini-3.5-flash",
+  "run_id": "try3-inc-01",
+  "checks": [],
+  "steps": 17,
+  "seconds": 120.4,
+  "usage": {
+    "prompt": 87891,
+    "output": 6455,
+    "calls": 10
+  }
+}
